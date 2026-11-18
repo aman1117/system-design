@@ -34,7 +34,7 @@ answer 43 interview problems at principal depth.
 | Figures generated from the simulations | 175 |
 | Mermaid diagrams, each parsed in CI | 229 |
 | Module interview questions, tagged senior/staff/principal, with answers and follow-ups | 517 |
-| Interview design docs at principal depth | 43, with 595 answered follow-ups and variants |
+| Interview design docs at principal depth | 43, with 596 answered follow-ups and variants |
 | Case studies | 151 in the modules, 19 postmortems, 17 end-to-end architectures |
 | Papers, each mapped to the code that implements it or the exercise where you do | 101, plus 12 books and long-form reads |
 
