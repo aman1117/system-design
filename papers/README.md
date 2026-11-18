@@ -262,13 +262,6 @@ when you can take the rest of each module's group at your own pace.
 | 23 | 37, 38, 39, 40 | Sculley et al., *Hidden Technical Debt in Machine Learning Systems* | What breaks in the ML-backed systems of this week (ads, fraud, moderation) after launch. |
 | 24 | 41, 42, 43, 32 | Verma et al., *Borg* | Problem 43 as Google built it: cells, priorities, quotas and preemption. |
 
--------|------|----------------|
-| 1–2 | Lamport 1978, Herlihy & Wing, FLP, Gilbert & Lynch, Abadi | The vocabulary every later paper uses: happened-before, linearizability, impossibility, CAP and PACELC. |
-| 3–4 | Bayer & McCreight, O'Neil, Bigtable, Berenson, Cahill / Ports | How one node stores bytes and isolates transactions. |
-| 5–6 | Karger, Dynamo, Bailis, Shapiro, Ongaro & Ousterhout, Chubby | How many nodes split, copy and agree. |
-| 7–8 | Kafka, MapReduce, Chandy & Lamport, Dataflow, Carbone | Logs and streams. |
-| 9–10 | Memcache, TinyLFU, Tail at Scale, Metastable failures, Dapper, Gorilla, CRISP, Zanzibar, Certificate Transparency | Staying fast and up, seeing inside, and controlling who may do what (with a tamper-evident record of it). |
-| 11–12 | Bloom, HyperLogLog, Count-Min, Reed & Solomon, f4, Aurora, DynamoDB | Building blocks and the production systems that combine them. |
 
 ---
 

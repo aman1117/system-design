@@ -365,9 +365,10 @@ makes a *total* overlap with a flooding tenant negligible ($1/\binom{256}{8} \ap
 probability $1 - \binom{248}{8}/\binom{256}{8} \approx 22.7\%$, so **~90 of the other 399
 tenants** have a lagging partition when one tenant floods
 ([`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py)). Shuffle sharding bounds
-the damage to 1/8 of a victim's partitions; **partition-lag-aware routing** removes it: gateways
-route each tenant's batch by **power of two choices** among its 8 partitions: sample 2 distinct
-ones and send to the less lagged (consumer lag in seconds, refreshed every few seconds; as in
+the damage to 1/8 of a victim's partitions; **partition-lag-aware routing** removes it: when a
+stream is assigned (its first batch, or when its partition's lag crosses the threshold), the
+gateway picks its partition by **power of two choices** among the tenant's 8: sample 2 distinct
+ones and take the less lagged (consumer lag in seconds, refreshed every few seconds; as in
 [`networking`](../networking/) section 8, this avoids every gateway stampeding onto the single
 least-lagged partition). A flooded partition loses every comparison, so a victim stops writing
 to it within seconds and only

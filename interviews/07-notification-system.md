@@ -236,7 +236,11 @@ labelled assumption of ~10 k such three-insert transactions/s per primary at tar
 of two to split later), primary + 2 replicas = 96 nodes. A commit waits for one
 **semi-synchronous replica's ack** before the API returns 202; with asynchronous replication a
 primary loss would drop requests that were already acknowledged. The ~10 k/s per primary assumption
-includes that extra intra-AZ round trip, which group commit amortizes across a batch. Storage is short-lived: ~5 B
+includes that extra **cross-AZ** round trip (~0.5–1 ms), which group commit amortizes across a
+batch: the 2 replicas sit in the 2 other AZs, so the acking replica is never in the primary's AZ
+and an AZ loss cannot take an acknowledged request with it. Set the semi-sync timeout very high
+(MySQL's `rpl_semi_sync_source_timeout` defaults to 10 s, after which it silently degrades to
+async) or alert on the fallback, because a silent fallback re-opens the loss window. Storage is short-lived: ~5 B
 requests/day × ~800 B for the three rows ≈ 4 TB/day, ~125 GB per shard, dropped by hourly
 partition after the 24 h idempotency window (the 30-day log lives in Cassandra). A 10-minute Kafka
 outage parks $300\text{k} \times 600 \approx 180$ M outbox rows (~110 GB, ~3.4 GB per shard),

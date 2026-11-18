@@ -758,7 +758,8 @@ Canonical prices from [`README.md`](README.md) section 5 and section 2 above: \$
 | Event archive (~1 KB × 650 events/s × 2.6M s ≈ 1.7 TB/month, kept 1 year ≈ 20 TB) | 20,000 GB × \$0.023 | ≈ \$0.5k |
 | **Total** | | **≈ \$12.7M**, control plane ≈ 0.25% |
 
-The levers, in order of size (all on the \$9.0M CPU fleet):
+The levers on a running fleet, in order of size (all on the \$9.0M CPU fleet): co-location
+(\$1.8–2.7M) ≳ right-sizing (\$1.6M) > reclamation (~\$0.8M) > packing (\$0.27–0.45M).
 
 1. **Co-locate prod and batch.** Borg estimates segregated cells would need 20–30% more machines in the
    median cell: \$1.8–2.7M/month avoided.
@@ -768,10 +769,13 @@ The levers, in order of size (all on the \$9.0M CPU fleet):
    **\$1.6M/month**.
 3. **Reclaim the remaining slack for batch.** Borg runs about 20% of its workload in reclaimed resources
    in the median cell; prod is scheduled on limits, batch on estimated reservations, and batch is killed
-   or throttled first if the estimate was wrong.
+   or throttled first if the estimate was wrong. After right-sizing, services reserve ~4,200
+   machines with 23% slack, ~970 machines reserved but idle; reclaiming most of it (~900 machines)
+   for batch is worth ≈ **\$0.8M/month**.
 4. **Packing quality.** 3–5% over best fit: \$270–450k/month.
-5. **Fine-grained shapes.** Avoiding power-of-two buckets: 30–50% in Borg's experiment, a cost you only
-   pay if you design it in.
+5. **Fine-grained shapes** (not ranked: already assumed in the baseline, a design-time choice rather
+   than a lever on a running fleet). Bucketing requests to power-of-two shapes would need 30–50% more
+   machines in Borg's experiment, a cost you only pay if you design it in.
 
 Notice the ranking: **policies about *what* to reserve beat algorithms about *where* to put it.**
 Chargeback must follow: bill accounts by reservation (or quota bought), and the incentive to

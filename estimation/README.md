@@ -716,8 +716,8 @@ configuration is an artifact of the run length, which is why the table refuses t
 for any hedge delay up to the p97 and jump back to ~1 s once the delay enters the slow mode,
 while the extra-request line falls from 50% (hedging at the median) to 1%. Right, the cluster
 with real queues: hedging halves the p99 at 20–40% load and still helps at 60–70%. From 75% the
-unbudgeted runs (red ×) are unstable (the same threshold as the table above and the 5-seed
-scan below): those points are wherever the 40,000-request run happened
+plotted 40,000-request unbudgeted runs (red ×) are unstable; at 70% this seed held, but 4 of 5
+longer runs tip (5-seed scan below), so the threshold is ~70%. The unstable points are wherever the 40,000-request run happened
 to stop, not steady-state values. The green line (a **hedge budget** capping hedges at 5% of
 requests, the same idea as a retry budget in [`../reliability/`](../reliability/)) stays finite
 at every load; near saturation even budgeted hedging is slightly worse than none, because there

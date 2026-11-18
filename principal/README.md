@@ -553,8 +553,9 @@ dwarf it: in the full design of `05-news-feed.md` the media CDN is ~60% of the b
 **[40:00] You (wrap-up):** SLOs: feed p99 < 300 ms at 99.95%; posts visible to followers within
 5 s for 99% of posts; alerts on burn rate of both (see [`../observability/`](../observability/)).
 Top risks: fan-out lag during viral events, and hot keys. Cost: the posts DB and the timeline
-cache dominate, then the feed servers; the fan-out workers are small; the inactive-user policy is
-a main lever in scope. At 10x I would split ranking into its own
+cache dominate, then the feed servers; the fan-out workers are small. The posts DB's lever is
+moving posts older than ~30 days to object storage behind the post cache (its hosts are sized by
+storage, so this cuts most of the 192); the timeline cache's lever is the inactive-user policy. At 10x I would split ranking into its own
 service with a candidate-generation step, and shard the follower graph more finely. If I had
 another week, I'd load-test the celebrity merge path, because it is the only read path that
 fans out.
@@ -1165,7 +1166,7 @@ Answer each one out loud in under two minutes, then open the answer.
     the budget, so pick the budget from the SLO that binds, then check reads: users follow ~20
     pull accounts, so the merge is cheap. It is a tunable config: a two-way door.
 
-    **Follow-up:** During the World Cup final, 300 pull-mode accounts post in the same minute. What breaks? — Not fan-out (pull costs one append each) but the read side: each `recent:{author}` list becomes a hot key at up to ~174k reads/s (≈35k/s at 20% follower reach). An in-process L1 with a ~1 s TTL turns that into ~one fetch per feed server per second per key; lower the push threshold temporarily only if fan-out has headroom.
+    **Follow-up:** During the World Cup final, 300 pull-mode accounts post in the same minute. What breaks? — Not fan-out (pull costs one append each) but the read side: each `recent:{author}` list becomes a hot key at up to ~174k reads/s (≈35k/s at 20% follower reach). An in-process L1 with a ~1 s TTL turns that into ~one fetch per feed server per second per key; raise the push threshold temporarily (push more of these accounts, taking load off the read side) only if fan-out has headroom.
 
     </details>
 15. [Senior] The interviewer says "it's up to you". What now?

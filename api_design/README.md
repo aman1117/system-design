@@ -34,7 +34,7 @@ see every line, and a check proves each claim next to a deliberately broken vari
 | `etag.py` | `DocumentStore` with strong ETags, `If-Match` → 412, required preconditions → 428, `If-None-Match` → 304; `simulate` counts lost updates and retries per write under random interleavings. |
 | `schema_evolution.py` | Varints, zigzag, a protobuf-style tag-length-value codec that skips and preserves unknown fields, four versions of a `User` message (add, remove with `reserved`, and the bug: reuse a number), a positional codec for contrast, `compatibility()` for the writer × reader matrix, and a schema registry: `registry_accepts`/`register_all` with Confluent's modes (BACKWARD, FORWARD, FULL, each optionally transitive). |
 | `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level; `per_key_limit=True` applies `first` per parent key in the query), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included); `count_nodes` vs the level-by-level `count_direct`. |
-| `api_check.py` | 42 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
+| `api_check.py` | 43 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
 | `idempotency_visual.py` | Terminal walkthrough with the real `PaymentServer`: lost response → replay, double-click → 409 → replay, key reuse → 422, crash after the charge → recovery without a second charge, and the same lost response without a key. |
 | `make_figures.py` → `images/` | The nine figures in this README, from the simulations above (~30 s). |
 

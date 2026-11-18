@@ -218,6 +218,7 @@ training_examples (lakehouse, by date/hour)    impression_id, features, labels{w
 | Item features | 1.3 × 10⁸ lookups/s | `item_id` | In-process L1 (top 1M items) → sharded item cache |
 | ANN query | 520k/s | user embedding | Replicated in-memory HNSW |
 | Seen check | 260k/s × 5,000 probes in memory | `user_id` | Both Bloom filters fetched once per request (6.2 KB average, 62 KB at p99) |
+| Seen update | 260k/s × ~10 items × 8 bit positions | `user_id` | Server-side bit OR on the current filter (Redis `SETBIT`/`BF.MADD`-style), never a blob rewrite |
 | Append impression rows | 2.6M/s × 150 B | `user_id` partition | Kafka |
 | Append engagement events | 2.6M/s × 150 B | `user_id` partition | Kafka |
 | Write feature snapshots | 2.6M/s × 2 KB = 5.2 GB/s | `(hour, user bucket)` files, `impression_id` inside | Object storage written from the orchestrator's own zone (no inter-zone charge), TTL 3 days |
@@ -328,6 +329,7 @@ sequenceDiagram
     O->>X: value score, diversity, freshness, policy
     X-->>O: 10 items now, 20 cached for next page
     O->>K: impression rows with model version, snapshots to the feature log
+    O-)F: set seen bits for the 10 served items (async)
     O-->>C: 10 items with signed rec tokens
 ```
 
@@ -806,8 +808,11 @@ for training storage.
    the heaviest users a ~99% FPR and an empty feed. Both are fetched once per request
    (~3.1 GB/s at peak, co-located with the user-feature row) and every candidate is checked in
    memory; a false positive drops an unseen item, which is harmless. Update the current filter at
-   serving time (served items), not only on viewable events, so two concurrent requests from two
-   devices do not race.
+   serving time (served items), not only on viewable events, and update it **server-side**: the
+   orchestrator sends ~10 items × 8 bit positions as bit-set operations (Redis `SETBIT`/`BF.MADD`
+   style) on the KV node, which commute, so two concurrent requests from two devices cannot lose
+   each other's bits. Fetching the blob, OR-ing locally and writing it back would race (last writer
+   wins); if the store only supports whole values, use compare-and-swap on a version.
 
    </details>
 

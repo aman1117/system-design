@@ -608,10 +608,10 @@ On 20,000 simulated checkouts (305 errors, 1.52%; p99 224.1 ms):
 
 | Policy | Traces stored | Error traces kept |
 |---|---|---|
-| head, $p = 0.01$ | 0.95% | 0.0% (expected ~3 of 305; got 0) |
-| head, $p = 0.1$ | 9.58% | 8.9% |
-| tail: errors + slower than p99, then $p = 0.01$ | 3.43% | **100%** |
-| tail: errors + slower than p99, then $p = 0.1$ | 11.82% | **100%** |
+| head, $p = 0.01$ | 0.92% | 1.3% (expected ~3 of 305; got 4) |
+| head, $p = 0.1$ | 9.68% | 10.8% |
+| tail: errors + slower than p99, then $p = 0.01$ | 3.38% | **100%** |
+| tail: errors + slower than p99, then $p = 0.1$ | 11.91% | **100%** |
 | independent coin per service, $p = 0.5$ | 99.9% have *some* span | complete: 0.08% ($0.5^{10} = 0.10\%$) |
 
 ![Head vs tail sampling](images/sampling.png)
@@ -1435,7 +1435,7 @@ Answer each one out loud in under two minutes, then open the answer.
 12. [Staff] Head vs tail sampling, and why must the decision be propagated?
     <details><summary>Answer</summary>
 
-    Head: cheap, consistent, blind (keeps 8.9% of errors at $p = 0.1$). Tail: buffers whole traces,
+    Head: cheap, consistent, blind (keeps 10.8% of errors at $p = 0.1$). Tail: buffers whole traces,
     keeps 100% of errors and slow traces at 3.4% of volume, costs collector memory (~1.5 GB for 30 s
     at 50 MB/s) and trace-id routing. Independent coins give complete traces with probability $p^k$
     (0.08% at $p = 0.5$, 10 spans).

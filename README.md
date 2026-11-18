@@ -224,11 +224,12 @@ problems you list, and with both, the union.
   groups them by module, and its "suggested order" picks one row for each week of this plan); log
   what you implemented.
 - [`projects/`](projects/): larger builds you do yourself, one at a time. Realistically each takes
-  40–120 hours, so at +4 h/week one project takes 10–15 weeks: run project 1 (URL shortener
+  40–120 hours, so at +4 h/week one project takes 10–30 weeks (a 40–60-hour project like project 1
+  takes 10–15): run project 1 (URL shortener
   service) alongside the plan from about week 7, once its modules are done, and start project 2
   (Raft KV store) and the rest after week 24.
 
-**Fast track (interview in ~9 weeks, ~15 h/week).** Every problem below comes after the module
+**Fast track (interview in ~9 weeks, ~15 h/week, 10–18 h).** Every problem below comes after the module
 sections it needs:
 
 | Week | Read | Practice |
@@ -238,12 +239,14 @@ sections it needs:
 | 2 | `caching`; `databases` sections on isolation anomalies and contended updates | — |
 | 3 | `partitioning`; `replication` sections 1–5 and 9 (clocks) | 01, 25 |
 | 4 | `consensus` sections 1–9 and 13 (Raft, leases, fencing); `networking` sections 7–9 and 13–14 (load balancing, WebSockets and fan-out); `principal` sections 8–9 | 04 |
-| 5 | `messaging`; `storage_engines` sections 1–3 (logs, the WAL, `fsync`) | 05, 06 |
+| 5 | `messaging`; `storage_engines` sections 1–3 and 5 (logs, `fsync`, the WAL) | 05, 06 |
 | 6 | `reliability`; `observability` sections on SLOs and burn-rate alerts | 02, 15 |
 | 7 | `architecture` sections on event sourcing, sagas and the outbox; ML repo `serving` sections 1–5 | 14, 17, 24 |
 | 8 | `principal` (the rest) | mocks; redo your two weakest |
 
-Mock twice a week from week 5 of the fast track.
+Mock twice a week from week 5 of the fast track. `--upto-week` follows the 24-week plan, so draw
+fast-track mocks with `python principal/mock_interview.py --studied <problems you finished at least
+a week ago>`.
 
 ### You are ready when
 

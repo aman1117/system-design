@@ -462,7 +462,10 @@ measures **2.93x** the limit admitted (100/s limit, 300/s demand, 10 nodes). Aga
 minute's budget: with demand at 3x the limit, that is 3 × TPM ÷ 60 = **5% of TPM** per minute,
 the target of section 1. The rule is a sync interval short relative to the limit's window; a
 tenant whose demand is 10x its limit overshoots ~17% per minute, which is why the gateway also
-lowers local shares for tenants that are persistently over.
+lowers local shares for tenants that are persistently over. Overshoot is measured against what an
+*exact* global bucket would admit, not against TPM itself: a bucket of one minute's capacity starting
+full admits up to capacity + 60 s of refill (2x TPM) in a 60 s window on its own, so if a provider
+enforces on sub-minute windows, set the capacity to a few seconds of TPM.
 
 **Supply allocation is weighted fair sharing.** When 1,000 apps share 30M TPM, give each tenant a
 guaranteed share (its contract) plus a weighted share of whatever is idle, recomputed every few

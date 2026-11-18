@@ -44,7 +44,7 @@ that found my stale-read bug, and the fix".
 - **One project at a time, with a fixed scope and date.** Budget honestly: a project here is
   40–120 hours (the Raft store with its nemesis and linearizability harness is at the top of that
   range). At +4 hours a week alongside the root README's 24-week plan that is one project every
-  10–15 weeks (in practice: project 1 alongside the plan from about week 7, once its modules are
+  10–30 weeks (10–15 for a 40–60-hour project like project 1; in practice: project 1 alongside the plan from about week 7, once its modules are
   done; project 2 and the rest after week 24); full-time, one every 1–3 weeks. Cut features,
   never the checker, the load test or the fault injection.
 - **Design doc first, with SLOs.** Numbers, not adjectives: "p99 GET ≤ 10 ms at 5,000 req/s on

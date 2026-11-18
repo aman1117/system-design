@@ -213,7 +213,8 @@ random logs).
 It cannot delete part of a segment, so a segment whose newest record is fresh keeps all its old
 records too. The active segment closes only when an append finds it past `segment.bytes` (1 GiB by
 default) or older than `segment.ms` (also 7 days by default, measured from its first record); the
-roll happens on a write, never on a timer. Two cases follow:
+`segment.ms` roll happens on a write, never on a timer (retention rolling an expired active
+segment, below, is the one exception). Two cases follow:
 
 - **A trickle of writes** (the common case for low-volume topics) keeps refreshing the active
   segment's newest timestamp, so its first record survives until the segment rolls at `segment.ms`

@@ -135,6 +135,13 @@ class Tracer:
         return self.ids.getrandbits(bits) or 1
 
 
+def id_sampled(trace_id: int, p: float) -> bool:
+    """Consistent sampling decision from the trace id alone, so every service agrees.
+    Uses the rightmost 56 bits (the random part in W3C Trace Context Level 2) as an integer
+    compared with p * 2**56: no float rounding, so p = 1.0 keeps every trace."""
+    return (trace_id & ((1 << 56) - 1)) < p * 2 ** 56
+
+
 def execute(plan: PlanNode, start: float, header: Optional[str], tracer: Tracer,
             sample_rate: float = 1.0, client_spans: bool = True) -> Tuple[float, bool]:
     """Serve one call sent at `start`: returns (time the caller gets the response, error).
@@ -148,7 +155,7 @@ def execute(plan: PlanNode, start: float, header: Optional[str], tracer: Tracer,
     root = ctx is None
     if root:                                           # we are the root: start a trace
         trace_id = tracer.new_id(128)
-        sampled = (trace_id >> 64) / 2 ** 64 < sample_rate   # head decision, from the id
+        sampled = id_sampled(trace_id, sample_rate)        # head decision, from the id
         ctx = SpanContext(trace_id, 0, sampled)
     leg = 0.0 if root else plan.net / 2
     span = Span(ctx.trace_id, tracer.new_id(64), ctx.span_id or None, plan.service, plan.op,
@@ -291,7 +298,7 @@ def root_of(trace: Sequence[Span]) -> Span:
 def head_sample(traces: Sequence[Sequence[Span]], p: float) -> List[Sequence[Span]]:
     """Decision made once at the root from the trace id, propagated in the sampled flag,
     so every service agrees: complete traces, chosen blind to how the request will end."""
-    return [tr for tr in traces if (tr[0].trace_id >> 64) / 2 ** 64 < p]
+    return [tr for tr in traces if id_sampled(tr[0].trace_id, p)]
 
 
 def tail_sample(traces: Sequence[Sequence[Span]], p: float, slow_ms: float
@@ -302,7 +309,7 @@ def tail_sample(traces: Sequence[Sequence[Span]], p: float, slow_ms: float
     for tr in traces:
         root = root_of(tr)
         if any(s.error for s in tr) or root.duration > slow_ms \
-                or (root.trace_id >> 64) / 2 ** 64 < p:
+                or id_sampled(root.trace_id, p):
             kept.append(tr)
     return kept
 

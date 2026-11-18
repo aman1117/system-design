@@ -584,6 +584,8 @@ def main(argv=None):
     if any(not 1 <= n <= len(PROBLEMS) for n in studied):
         sys.exit(f"--studied takes problem numbers 1..{len(PROBLEMS)}")
     try:
+        if not 0 <= args.problem <= len(PROBLEMS):
+            raise ValueError(f"--problem must be 1..{len(PROBLEMS)} (or omitted), got {args.problem}")
         run(seed, args.minutes, args.problem, pause, args.upto_week, studied)
     except ValueError as e:
         sys.exit(str(e))

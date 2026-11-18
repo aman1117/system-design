@@ -211,6 +211,9 @@ def stubbed(folder, spec):
 
 
 def cmd_list(modules):
+    unknown = [m for m in modules if m not in TARGETS]
+    if unknown:
+        sys.exit(f"unknown module(s): {', '.join(unknown)}; modules: {', '.join(sorted(TARGETS))}")
     for m in modules or sorted(TARGETS):
         print(f"{m}:")
         for spec in TARGETS.get(m, []):
@@ -322,7 +325,7 @@ def main():
     cmd, rest = args[0], args[1:]
     if cmd in {"start", "check", "hint"} and not rest:
         raise SystemExit(f"usage: python tools/build_mode.py {cmd} <module>"
-                         f"{' [targets...]' if cmd != 'check' else ''}; modules: "
+                         f"{' [targets...]' if cmd == 'start' else ' <target>' if cmd == 'hint' else ''}; modules: "
                          f"{', '.join(sorted(TARGETS))}")
     if cmd == "list":
         cmd_list(rest)

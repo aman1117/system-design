@@ -37,7 +37,7 @@ nginx, no Envoy, no WebRTC stack: you see every line, and a check proves each on
 | `cdn.py` | TTL-cache hit ratio `λT/(1+λT)` (CDN and DNS), `origin_rate_analytic`, `simulate_cdn` (Zipf objects, P PoPs, optional origin shield). |
 | `ws_fanout.py` | Real-time tier: `servers_needed` (memory, fds, fan-out CPU, N+2), `Cluster` (connection servers + topic pub/sub), `fanout_experiment`, `reconnect_storm` (lockstep vs jittered). |
 | `rtc.py` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month` (extra egress per relayed participant: (1 + (n − 1)) streams via third-party TURN, 0 co-located with the SFU, 2 for P2P 1:1) checked against `turn_extra_egress_kbps_from_flows`. |
-| `networking_check.py` | 39 checks in ~5 s against theory, brute force and invariants, with six **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control). |
+| `networking_check.py` | 40 checks in ~5 s against theory, brute force and invariants, with seven **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control, billing co-located SFU↔relay legs). |
 | `request_visual.py` | Terminal walkthrough of typing a URL: DNS, TCP, TLS 1.3, slow start, where 670 ms went, other protocols, then Maglev and P2C inside the data center. |
 | `make_figures.py` → `images/` | Draws the eleven figures below from the module's own simulations (~35 s). |
 
@@ -254,7 +254,7 @@ network's first window, which is less true than it was:
   validated, a server may send at most three times the bytes it has received. The client pads
   its Initial to at least 1,200 bytes, so a ~3.6 KB budget; a server flight bigger than that
   stalls for one RTT until the client replies. Compressed certificates matter even more here
-  (a two-packet post-quantum ClientHello raises the budget a little).
+  (a two-packet post-quantum ClientHello roughly doubles the budget, to ~7.2 KB).
 
 **0-RTT's catch: replay.** Early data is not protected against replay: an attacker who records
 the first flight can send it again, and the server may process the request twice. RFC 8446
