@@ -782,112 +782,112 @@ the last few seconds" is a contract too.
 
 ### 15.1 Stripe: idempotency keys for payments
 
-- **Context** — an API that moves money for millions of businesses, called over every kind of
+- **Context:** an API that moves money for millions of businesses, called over every kind of
   network, by SDKs that retry.
-- **Problem** — a timed-out `POST` is ambiguous (section 3): not retrying loses revenue,
+- **Problem:** a timed-out `POST` is ambiguous (section 3): not retrying loses revenue,
   retrying blindly double-charges.
-- **What they did** — mutating requests accept an `Idempotency-Key`; the first result is saved
+- **What they did:** mutating requests accept an `Idempotency-Key`; the first result is saved
   once the endpoint starts executing and replayed for retries; parameters are compared with the
   original; keys can be pruned after 24 h; SDKs generate keys and retry with backoff and jitter.
   Brandur Leach's Postgres design adds atomic phases and recovery points (3.2). Toy version:
   `IdempotencyStore`, `PaymentServer`.
-- **Trade-off / what it cost** — a key store on the write path, a bounded retry window, and the
+- **Trade-off / what it cost:** a key store on the write path, a bounded retry window, and the
   need for every downstream call to be idempotent too.
-- **Lesson for your interviews** — "Every mutating endpoint takes a client-generated key, inserted
+- **Lesson for your interviews:** "Every mutating endpoint takes a client-generated key, inserted
   atomically in the same database as the effect and passed downstream."
-- **Source** — Brandur Leach, *Designing robust and predictable APIs with idempotency*, Stripe
+- **Source:** Brandur Leach, *Designing robust and predictable APIs with idempotency*, Stripe
   blog, 2017; *Implementing Stripe-like Idempotency Keys in Postgres*, brandur.org, 2017; Stripe
   API reference, "Idempotent requests".
 
 ### 15.2 Amazon EC2: client tokens
 
-- **Context** — `RunInstances` launches virtual machines: a duplicate is a real bill.
-- **Problem** — SDKs and customers retry on timeouts.
-- **What they did** — the API accepts a caller-provided `ClientToken`; a retry with the same
+- **Context:** `RunInstances` launches virtual machines: a duplicate is a real bill.
+- **Problem:** SDKs and customers retry on timeouts.
+- **What they did:** the API accepts a caller-provided `ClientToken`; a retry with the same
   token returns the original result, and reusing it with different parameters fails with
   `IdempotentParameterMismatch` (our 422). The Builders' Library article generalises it: the
   caller supplies a request identifier, the service records it atomically with the mutation and
   returns a semantically equivalent response to retries.
-- **Trade-off / what it cost** — an extra parameter on every mutating call and a token store;
+- **Trade-off / what it cost:** an extra parameter on every mutating call and a token store;
   callers must keep the token across their own crashes.
-- **Lesson for your interviews** — "Idempotency is designed into the contract, not bolted onto a
+- **Lesson for your interviews:** "Idempotency is designed into the contract, not bolted onto a
   retry library."
-- **Source** — Malcolm Featonby, *Making retries safe with idempotent APIs*, Amazon Builders'
+- **Source:** Malcolm Featonby, *Making retries safe with idempotent APIs*, Amazon Builders'
   Library; Amazon EC2 API reference, "Ensuring idempotency".
 
 ### 15.3 Slack: from offsets to cursors
 
-- **Context** — list methods (channels, users, messages) over workspaces that grew from dozens to
+- **Context:** list methods (channels, users, messages) over workspaces that grew from dozens to
   hundreds of thousands of members.
-- **Problem** — offset/page pagination got slower with depth and inconsistent under change.
-- **What they did** — cursor-based pagination: a `limit` parameter and an opaque `next_cursor`
+- **Problem:** offset/page pagination got slower with depth and inconsistent under change.
+- **What they did:** cursor-based pagination: a `limit` parameter and an opaque `next_cursor`
   in `response_metadata`, empty on the last page (toy: `CursorCodec`, `list_items`).
-- **Trade-off / what it cost** — no random page access; a migration with both styles live.
-- **Lesson for your interviews** — "Lists are cursor-paginated from day one with opaque tokens."
-- **Source** — *Evolving API Pagination at Slack*, Slack Engineering blog, 2017.
+- **Trade-off / what it cost:** no random page access; a migration with both styles live.
+- **Lesson for your interviews:** "Lists are cursor-paginated from day one with opaque tokens."
+- **Source:** *Evolving API Pagination at Slack*, Slack Engineering blog, 2017.
 
 ### 15.4 Stripe: date-based versions with a compatibility layer
 
-- **Context** — tens of thousands of integrations written once and rarely touched again.
-- **Problem** — keep improving the API without breaking anyone and without a big-bang `/v2`.
-- **What they did** — versions are named by date; an account is pinned to the version current at
+- **Context:** tens of thousands of integrations written once and rarely touched again.
+- **Problem:** keep improving the API without breaking anyone and without a big-bang `/v2`.
+- **What they did:** versions are named by date; an account is pinned to the version current at
   its first request and can override per request with `Stripe-Version`. The code implements only
   the latest version; each breaking change is a "version change" module that transforms
   responses back to older versions, applied in sequence. Webhooks render at the account's
   version.
-- **Trade-off / what it cost** — an ever-growing chain of transformations to maintain and test;
+- **Trade-off / what it cost:** an ever-growing chain of transformations to maintain and test;
   behaviour changes are harder to express than shape changes.
-- **Lesson for your interviews** — "Pin clients to the version they integrated against and
+- **Lesson for your interviews:** "Pin clients to the version they integrated against and
   translate at the edge: breaking changes become opt-in upgrades."
-- **Source** — Brandur Leach, *APIs as infrastructure: future-proofing Stripe with versioning*,
+- **Source:** Brandur Leach, *APIs as infrastructure: future-proofing Stripe with versioning*,
   Stripe blog, 2017.
 
 ### 15.5 Facebook and Netflix: GraphQL, DataLoader and federation
 
-- **Context** — Facebook's native iOS News Feed (around 2012) needed nested data in one round
+- **Context:** Facebook's native iOS News Feed (around 2012) needed nested data in one round
   trip; Netflix's studio apps later needed one graph over many domain services.
-- **Problem** — REST over-fetched or needed many sequential mobile round trips; later a single
+- **Problem:** REST over-fetched or needed many sequential mobile round trips; later a single
   GraphQL server owned by one team became a bottleneck.
-- **What they did** — Facebook created GraphQL (open-sourced 2015, GraphQL Foundation 2018) and
+- **What they did:** Facebook created GraphQL (open-sourced 2015, GraphQL Foundation 2018) and
   open-sourced DataLoader (`execute_batched`). Netflix, after a 2012 redesign around
   device-specific API adapters, moved its studio API to federated GraphQL: domain teams own
   subgraphs composed by a gateway.
-- **Trade-off / what it cost** — query-cost limits, persisted queries and resolver authorization
+- **Trade-off / what it cost:** query-cost limits, persisted queries and resolver authorization
   become mandatory; HTTP caching mostly disappears; federation adds governance.
-- **Lesson for your interviews** — "GraphQL moves the N+1 from the client's network to my
+- **Lesson for your interviews:** "GraphQL moves the N+1 from the client's network to my
   database: I batch with DataLoader and bound cost before executing."
-- **Source** — *GraphQL: A data query language*, Facebook Engineering, 2015; graphql/dataloader;
+- **Source:** *GraphQL: A data query language*, Facebook Engineering, 2015; graphql/dataloader;
   *How Netflix Scales its API with GraphQL Federation*, Netflix TechBlog, 2020; Daniel Jacobson,
   *Embracing the Differences: Inside the Netflix API Redesign*, Netflix TechBlog, 2012.
 
 ### 15.6 Outage: the Facebook iOS SDK crashes of 2020
 
-- **Context** — the Facebook SDK for iOS, embedded in many popular apps, fetches configuration
+- **Context:** the Facebook SDK for iOS, embedded in many popular apps, fetches configuration
   from Facebook's servers at app start.
-- **Problem** — in May 2020, and again in July 2020, a server-side change delivered data the SDK
+- **Problem:** in May 2020, and again in July 2020, a server-side change delivered data the SDK
   did not handle, and apps embedding it (widely reported examples: Spotify, Pinterest, TikTok)
   crashed at launch for many iOS users, though the apps themselves had changed nothing.
-- **What they did** — reverted the server-side change within hours; the incidents fuelled an
+- **What they did:** reverted the server-side change within hours; the incidents fuelled an
   industry discussion about SDKs that trust server responses.
-- **Trade-off / what it cost** — hours of outage for third-party apps.
-- **Lesson for your interviews** — "A response shape that clients parse is a contract, even for
+- **Trade-off / what it cost:** hours of outage for third-party apps.
+- **Lesson for your interviews:** "A response shape that clients parse is a contract, even for
   config endpoints: clients treat unexpected data as recoverable, and servers roll out shape
   changes gradually, like code." (Section 9.)
-- **Source** — facebook-ios-sdk GitHub issues and Facebook's public statements, May and July
+- **Source:** facebook-ios-sdk GitHub issues and Facebook's public statements, May and July
   2020 (no formal public postmortem; treat the mechanism as reported).
 
 ### 15.7 Security incident class: JWT `alg: none` and key confusion
 
-- **Context** — a JSON Web Token names its own signature algorithm in its header.
-- **Problem** — in 2015 Tim McLean showed that several JWT libraries trusted that header: tokens
+- **Context:** a JSON Web Token names its own signature algorithm in its header.
+- **Problem:** in 2015 Tim McLean showed that several JWT libraries trusted that header: tokens
   with `alg: none` were accepted unsigned, and tokens HMAC-"signed" with the server's RSA
   *public* key were accepted by servers expecting RS256.
-- **What they did** — libraries began requiring the caller to specify the allowed algorithms;
+- **What they did:** libraries began requiring the caller to specify the allowed algorithms;
   the lessons are collected in RFC 8725 (JWT Best Current Practices, 2020).
-- **Trade-off / what it cost** — breaking library changes and coordinated upgrades.
-- **Lesson for your interviews** — "The server decides how a token is verified and checks
+- **Trade-off / what it cost:** breaking library changes and coordinated upgrades.
+- **Lesson for your interviews:** "The server decides how a token is verified and checks
   `aud`, `iss` and `exp`; the token never chooses." (Section 11.)
-- **Source** — Tim McLean, *Critical vulnerabilities in JSON Web Token libraries*, Auth0 blog,
+- **Source:** Tim McLean, *Critical vulnerabilities in JSON Web Token libraries*, Auth0 blog,
   2015; RFC 8725.
 
 ## 16. Principal-level lens

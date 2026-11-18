@@ -777,141 +777,141 @@ provision disk bandwidth for it").
 
 ### Google Bigtable: the LSM-tree goes mainstream
 
-- **Context** — Bigtable served structured data for many Google products (the paper names web
+- **Context:** Bigtable served structured data for many Google products (the paper names web
   indexing, Google Earth and Google Finance) as tablets on tablet servers, on top of GFS.
-- **Problem** — high write throughput on a file system that is good at appending and reading
+- **Problem:** high write throughput on a file system that is good at appending and reading
   immutable files and bad at in-place updates.
-- **What they did** — sections 5–8: commit log + memtable; *minor compactions* flush memtables to
+- **What they did:** sections 5–8: commit log + memtable; *minor compactions* flush memtables to
   SSTables (blocks, typically 64 KB, plus a block index loaded at open); *merging* compactions
   bound the file count; a *major* compaction rewrites everything and finally drops deleted
   data; optional bloom filters skip disk reads for absent rows. Each tablet server writes **one**
   commit log for all its tablets (fewer files), and recovery sorts it by tablet first. `lsm.py`
   is a one-tablet toy.
-- **Trade-off / what it cost** — reads merge several SSTables; the shared log complicates recovery.
-- **Lesson for your interviews** — "Memtable plus immutable sorted files turn random writes into
+- **Trade-off / what it cost:** reads merge several SSTables; the shared log complicates recovery.
+- **Lesson for your interviews:** "Memtable plus immutable sorted files turn random writes into
   sequential ones; compaction and bloom filters buy back the reads."
-- **Source** — Chang et al., *Bigtable: A Distributed Storage System for Structured Data*, OSDI 2006.
+- **Source:** Chang et al., *Bigtable: A Distributed Storage System for Structured Data*, OSDI 2006.
 
 ### Meta: RocksDB and MyRocks replace InnoDB for the social graph
 
-- **Context** — RocksDB was forked from LevelDB at Facebook for server workloads on flash; MyRocks
+- **Context:** RocksDB was forked from LevelDB at Facebook for server workloads on flash; MyRocks
   is MySQL on RocksDB. Meta migrated its main MySQL tier for the social graph (UDB) to it.
-- **Problem** — the fleet was bound by flash space and endurance, not CPU: InnoDB leaves pages
+- **Problem:** the fleet was bound by flash space and endurance, not CPU: InnoDB leaves pages
   partly empty (section 9), compresses pages awkwardly and rewrites whole pages per update.
-- **What they did** — leveled compaction tuned for space (dynamic level sizing, space amp near
+- **What they did:** leveled compaction tuned for space (dynamic level sizing, space amp near
   1.1), stronger compression on the bottom level, bloom filters, and a long migration with shadow
   traffic and data checks. They reported roughly halving storage versus compressed InnoDB, with
   much lower write amplification.
-- **Trade-off / what it cost** — more CPU for compaction and compression, more tuning knobs,
+- **Trade-off / what it cost:** more CPU for compaction and compression, more tuning knobs,
   behaviour differences from InnoDB.
-- **Lesson for your interviews** — "For space-bound OLTP on flash an LSM engine can halve storage;
+- **Lesson for your interviews:** "For space-bound OLTP on flash an LSM engine can halve storage;
   the price is CPU and compaction management: a \$/GB decision."
-- **Source** — Matsunobu, Dong & Lee, *MyRocks: LSM-Tree Database Storage Engine Serving
+- **Source:** Matsunobu, Dong & Lee, *MyRocks: LSM-Tree Database Storage Engine Serving
   Facebook's Social Graph*, VLDB 2020; Dong et al., *Optimizing Space Amplification in RocksDB*,
   CIDR 2017.
 
 ### Discord: tombstones in Cassandra, then ScyllaDB
 
-- **Context** — messages moved from MongoDB to Cassandra in 2016 (described in a 2017 post),
+- **Context:** messages moved from MongoDB to Cassandra in 2016 (described in a 2017 post),
   partitioned by `(channel_id, time bucket)`; the cluster grew from 12 nodes in 2017 to 177 nodes
   holding trillions of messages by 2022.
-- **Problem** — about six months after the move, reading a channel whose messages had been
+- **Problem:** about six months after the move, reading a channel whose messages had been
   bulk-deleted meant scanning millions of tombstones (section 7): one channel with a single
   live message took 20 s to load, with constant 10 s stop-the-world GC pauses. By 2022, hot
   partitions, compaction falling behind and GC pauses made latency unpredictable and on-call
   heavy.
-- **What they did** — first: cut the tombstone lifetime (`gc_grace_seconds`) from 10 to 2 days,
+- **What they did:** first: cut the tombstone lifetime (`gc_grace_seconds`) from 10 to 2 days,
   since repairs ran nightly, and stopped scanning empty buckets. 2023: moved to ScyllaDB (a
   Cassandra-compatible LSM engine in C++, no JVM GC, shard per core) behind Rust data services
   that coalesce identical concurrent reads. They report 177 Cassandra nodes becoming 72 ScyllaDB
   nodes, and p99 historical-message reads going from 40–125 ms to about 15 ms. Fittingly, the
   migration stalled at 99.9999% on token ranges full of never-compacted tombstones until they
   compacted them.
-- **Trade-off / what it cost** — migrating trillions of rows, new services to own; still an
+- **Trade-off / what it cost:** migrating trillions of rows, new services to own; still an
   LSM-tree, so tombstones and compaction still need design.
-- **Lesson for your interviews** — "An LSM delete is a write that reads must step over until
+- **Lesson for your interviews:** "An LSM delete is a write that reads must step over until
   compaction; design partitions and tombstone lifetimes for delete-heavy patterns."
-- **Source** — Discord engineering blog, *How Discord Stores Billions of Messages* (2017) and
+- **Source:** Discord engineering blog, *How Discord Stores Billions of Messages* (2017) and
   *How Discord Stores Trillions of Messages* (2023).
 
 ### InnoDB: clustered B+trees and the doublewrite buffer
 
-- **Context** — MySQL's default engine: a table *is* a B+tree on the primary key (16 KB pages,
+- **Context:** MySQL's default engine: a table *is* a B+tree on the primary key (16 KB pages,
   rows in the leaves); secondary-index leaves store the primary key.
-- **Problem** — a 16 KB page write can be torn by a power cut, and redo records assume a valid
+- **Problem:** a 16 KB page write can be torn by a power cut, and redo records assume a valid
   base page, so redo alone cannot repair it.
-- **What they did** — redo log plus the **doublewrite buffer**: dirty pages are written to a
+- **What they did:** redo log plus the **doublewrite buffer**: dirty pages are written to a
   doublewrite area and synced *before* the in-place write; recovery restores a torn page from
   its copy, then applies redo (section 9).
-- **Trade-off / what it cost** — pages are written twice (the doublewrite part sequentially);
+- **Trade-off / what it cost:** pages are written twice (the doublewrite part sequentially);
   random primary keys (UUIDv4) split leaves all over the index; secondary lookups descend twice.
-- **Lesson for your interviews** — "Random UUID primary keys hurt clustered B-trees; prefer
+- **Lesson for your interviews:** "Random UUID primary keys hurt clustered B-trees; prefer
   time-ordered IDs" ([`../partitioning/`](../partitioning/) covers Snowflake-style IDs).
-- **Source** — MySQL Reference Manual, *Doublewrite Buffer* and *Clustered and Secondary Indexes*.
+- **Source:** MySQL Reference Manual, *Doublewrite Buffer* and *Clustered and Secondary Indexes*.
 
 ### Uber: write amplification moves a company from Postgres to MySQL
 
-- **Context** — Uber's 2016 post on moving its core storage (the Schemaless layer) from
+- **Context:** Uber's 2016 post on moving its core storage (the Schemaless layer) from
   PostgreSQL to MySQL.
-- **Problem** — a PostgreSQL UPDATE writes a new tuple version and index entries point at
+- **Problem:** a PostgreSQL UPDATE writes a new tuple version and index entries point at
   physical tuple locations, so an update could need new entries in every index (unless the
   heap-only-tuple optimization applies), all WAL-logged, and the physical WAL shipped it all to
   replicas across data centers. The post also cites replica MVCC and upgrade pain.
-- **What they did** — moved to MySQL/InnoDB, whose secondary indexes point at the primary key, so
+- **What they did:** moved to MySQL/InnoDB, whose secondary indexes point at the primary key, so
   an update that does not touch indexed columns rewrites only the clustered row; logical
   row-based replication.
-- **Trade-off / what it cost** — secondary lookups descend twice; the post was widely debated and
+- **Trade-off / what it cost:** secondary lookups descend twice; the post was widely debated and
   the answer depends on index count and how often indexed columns change.
-- **Lesson for your interviews** — "Physical vs logical row pointers in indexes decide the write
+- **Lesson for your interviews:** "Physical vs logical row pointers in indexes decide the write
   amplification of updates: count your indexes before your QPS."
-- **Source** — Evan Klitzke, *Why Uber Engineering Switched from Postgres to MySQL*, Uber
+- **Source:** Evan Klitzke, *Why Uber Engineering Switched from Postgres to MySQL*, Uber
   Engineering blog, 2016.
 
 ### Amazon Aurora: the log is the database
 
-- **Context** — AWS's MySQL- and PostgreSQL-compatible database on storage spread across
+- **Context:** AWS's MySQL- and PostgreSQL-compatible database on storage spread across
   availability zones.
-- **Problem** — a classic engine on networked storage turns each write into many network I/Os
+- **Problem:** a classic engine on networked storage turns each write into many network I/Os
   (redo, pages, doublewrite, binlog), mirrored again for replication.
-- **What they did** — the database sends only **redo log records** to storage; storage is split
+- **What they did:** the database sends only **redo log records** to storage; storage is split
   into 10 GB segments replicated 6 ways across 3 AZs (write quorum 4/6, read quorum 3/6); storage
   nodes apply the log to materialize pages in the background, so the database writes no pages,
   does no checkpoints and does not replay the log before serving after a crash.
-- **Trade-off / what it cost** — a purpose-built storage service, one writer per cluster, platform
+- **Trade-off / what it cost:** a purpose-built storage service, one writer per cluster, platform
   lock-in.
-- **Lesson for your interviews** — "If the WAL is durable and replicated, pages are a cache you
+- **Lesson for your interviews:** "If the WAL is durable and replicated, pages are a cache you
   can rebuild" (section 5 plus the quorums of [`../replication/`](../replication/)).
-- **Source** — Verbitski et al., *Amazon Aurora: Design Considerations for High Throughput
+- **Source:** Verbitski et al., *Amazon Aurora: Design Considerations for High Throughput
   Cloud-Native Relational Databases*, SIGMOD 2017.
 
 ### Basho Riak: Bitcask as the default backend
 
-- **Context** — Riak, a Dynamo-style key-value store, shipped Bitcask as its default per-node engine.
-- **Problem** — predictable low latency, high write throughput, trivial crash recovery.
-- **What they did** — section 4 exactly: append-only files with CRCs, an in-memory keydir, merge
+- **Context:** Riak, a Dynamo-style key-value store, shipped Bitcask as its default per-node engine.
+- **Problem:** predictable low latency, high write throughput, trivial crash recovery.
+- **What they did:** section 4 exactly: append-only files with CRCs, an in-memory keydir, merge
   with hint files.
-- **Trade-off / what it cost** — all keys in RAM, no ordered scans; Riak also offered a LevelDB
+- **Trade-off / what it cost:** all keys in RAM, no ordered scans; Riak also offered a LevelDB
   backend for larger keyspaces and for its secondary indexes.
-- **Lesson for your interviews** — "Log plus hash index is the simplest fast engine; do the keydir
+- **Lesson for your interviews:** "Log plus hash index is the simplest fast engine; do the keydir
   RAM math first."
-- **Source** — Sheehy & Smith, *Bitcask: A Log-Structured Hash Table for Fast Key/Value Data*,
+- **Source:** Sheehy & Smith, *Bitcask: A Log-Structured Hash Table for Fast Key/Value Data*,
   Basho, 2010.
 
 ### PostgreSQL "fsyncgate" (2018): when fsync does not mean what you think
 
-- **Context** — PostgreSQL writes data files through the page cache and fsyncs them at each
+- **Context:** PostgreSQL writes data files through the page cache and fsyncs them at each
   checkpoint, after which the WAL that could rebuild them may be recycled.
-- **Problem** — in 2018 developers found that on Linux, after a failed writeback, `fsync` reports
+- **Problem:** in 2018 developers found that on Linux, after a failed writeback, `fsync` reports
   the error once and the kernel may then treat the pages as clean. PostgreSQL retried at the next
   checkpoint, the retry "succeeded", the checkpoint completed while the data had never reached
   disk: silent data loss without a bug in PostgreSQL's own logic.
-- **What they did** — PANIC on fsync failure and recover from the WAL instead of retrying (minor
+- **What they did:** PANIC on fsync failure and recover from the WAL instead of retrying (minor
   releases in early 2019, with a `data_sync_retry` setting). Later research found many storage
   systems mishandling fsync errors.
-- **Trade-off / what it cost** — a crash-restart on storage errors instead of limping on.
-- **Lesson for your interviews** — "On any fsync failure, crash and recover from the log; never
+- **Trade-off / what it cost:** a crash-restart on storage errors instead of limping on.
+- **Lesson for your interviews:** "On any fsync failure, crash and recover from the log; never
   retry and continue."
-- **Source** — Jonathan Corbet, *PostgreSQL's fsync() surprise*, LWN.net, 2018; PostgreSQL
+- **Source:** Jonathan Corbet, *PostgreSQL's fsync() surprise*, LWN.net, 2018; PostgreSQL
   release notes, 2019; Rebello et al., *Can Applications Recover from fsync Failures?*, USENIX
   ATC 2020.
 

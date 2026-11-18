@@ -739,148 +739,148 @@ dependency they reveal (see [`../observability/`](../observability/) for inciden
 
 ### AWS: retries, jitter and load shedding as a discipline
 
-- **Context** — AWS services call each other in deep chains and every AWS SDK retries.
-- **Problem** — retries from many clients synchronise after a blip, and retries at every layer
+- **Context:** AWS services call each other in deep chains and every AWS SDK retries.
+- **Problem:** retries from many clients synchronise after a blip, and retries at every layer
   multiply load exactly when a service is struggling; an overloaded service's latency passes its
   clients' timeouts and it ends up doing only useless work.
-- **What they did** — exponential backoff with jitter in the SDKs (section 3), retrying at a
+- **What they did:** exponential backoff with jitter in the SDKs (section 3), retrying at a
   single layer, client-side retry quotas (a token bucket that retries drain and successes refill,
   like `RetryBudget`), timeouts derived from downstream latency percentiles (section 2), and
   server-side load shedding that measures goodput rather than throughput, rejects cheaply and
   early, and prioritises (section 6). Toy versions: `backoff`, `simulate_contention`,
   `metastable.py`'s `shed`.
-- **Trade-off / what it cost** — rejected requests and longer client-visible latency during
+- **Trade-off / what it cost:** rejected requests and longer client-visible latency during
   overload; tuning work per service; capacity kept in reserve.
-- **Lesson for your interviews** — "Retries are a load multiplier: jitter them, budget them,
+- **Lesson for your interviews:** "Retries are a load multiplier: jitter them, budget them,
   retry at one layer, and make the server reject early when it cannot answer in time."
-- **Source** — Marc Brooker, *Exponential Backoff And Jitter*, AWS Architecture Blog, 2015;
+- **Source:** Marc Brooker, *Exponential Backoff And Jitter*, AWS Architecture Blog, 2015;
   Marc Brooker, *Timeouts, retries, and backoff with jitter*, and David Yanacek, *Using load
   shedding to avoid overload*, Amazon Builders' Library, 2019.
 
 ### AWS Route 53: shuffle sharding
 
-- **Context** — a DNS service hosting a very large number of customer domains, a natural
+- **Context:** a DNS service hosting a very large number of customer domains, a natural
   target for DDoS floods aimed at one customer.
-- **Problem** — an attack on (or a poison request from) one domain must not take down the name
+- **Problem:** an attack on (or a poison request from) one domain must not take down the name
   servers that everyone else's domains depend on.
-- **What they did** — each hosted zone is served by its own shuffle shard of 4 name servers out
+- **What they did:** each hosted zone is served by its own shuffle shard of 4 name servers out
   of a pool of 2,048 virtual name servers; resolvers retry the other servers in the set. A
   flood against one domain saturates only its 4, and $\binom{2048}{4} \approx 7.3 \times 10^{11}$
   shards make a full overlap with another customer vanishingly rare (section 14,
   `shuffle_sharding.py`).
-- **Trade-off / what it cost** — more customers are partially affected by any single failure;
+- **Trade-off / what it cost:** more customers are partially affected by any single failure;
   clients must retry across the shard; routing and capacity planning get more complex.
-- **Lesson for your interviews** — "Cells bound the blast radius to k/n; shuffle sharding bounds
+- **Lesson for your interviews:** "Cells bound the blast radius to k/n; shuffle sharding bounds
   the chance of a *full* outage for another tenant to 1/C(n,k)."
-- **Source** — Colm MacCárthaigh, *Workload isolation using shuffle-sharding*, Amazon
+- **Source:** Colm MacCárthaigh, *Workload isolation using shuffle-sharding*, Amazon
   Builders' Library, 2019.
 
 ### Google: handling overload and cascading failures
 
-- **Context** — Google's production services, where one backend serves many client jobs.
-- **Problem** — backends spent significant CPU rejecting requests; retries and slow paths turned
+- **Context:** Google's production services, where one backend serves many client jobs.
+- **Problem:** backends spent significant CPU rejecting requests; retries and slow paths turned
   local overload into cascading failures across services.
-- **What they did** — client-side adaptive throttling with
+- **What they did:** client-side adaptive throttling with
   $p = \max(0, (\text{requests} - K \cdot \text{accepts})/(\text{requests} + 1))$, $K = 2$
   (`AdaptiveThrottle`); request criticality levels shed from the bottom; per-request retry limit
   of 3 and a per-client retry ratio below 10%; deadline propagation; utilisation-based admission
   control rather than QPS limits (sections 2, 3, 6).
-- **Trade-off / what it cost** — some requests are rejected locally even when the backend might
+- **Trade-off / what it cost:** some requests are rejected locally even when the backend might
   have had capacity; every client library must implement the same rules.
-- **Lesson for your interviews** — "Make the client stop sending what the backend will reject,
+- **Lesson for your interviews:** "Make the client stop sending what the backend will reject,
   using only locally observed accept rates: no coordination needed."
-- **Source** — Alejandro Forero Cuervo, *Handling Overload*, and Mike Ulrich, *Addressing
+- **Source:** Alejandro Forero Cuervo, *Handling Overload*, and Mike Ulrich, *Addressing
   Cascading Failures*, in *Site Reliability Engineering* (Google, O'Reilly 2016).
 
 ### Netflix: Hystrix and Chaos Monkey
 
-- **Context** — the Netflix streaming service, a large microservice architecture on AWS.
-- **Problem** — with dozens of dependencies per request, one slow dependency could exhaust the
+- **Context:** the Netflix streaming service, a large microservice architecture on AWS.
+- **Problem:** with dozens of dependencies per request, one slow dependency could exhaust the
   threads of the API tier and take everything down; and failures in the cloud were frequent.
-- **What they did** — Hystrix (open-sourced 2012): a timeout, a circuit breaker, a per-dependency
+- **What they did:** Hystrix (open-sourced 2012): a timeout, a circuit breaker, a per-dependency
   thread-pool bulkhead and a fallback around every remote call (sections 4, 5, 12). Chaos Monkey
   (in use by 2010, described in the 2011 "Simian Army" post) terminated production instances at
   random so that every team built for instance failure. Later Netflix put Hystrix into
   maintenance mode (2018) and moved towards adaptive concurrency limits that react to measured
   latency.
-- **Trade-off / what it cost** — thread hand-offs and per-dependency tuning; static thresholds
+- **Trade-off / what it cost:** thread hand-offs and per-dependency tuning; static thresholds
   that needed constant re-tuning (the reason for the move to adaptive limits).
-- **Lesson for your interviews** — "Isolate every dependency, assume it fails, and prove it by
+- **Lesson for your interviews:** "Isolate every dependency, assume it fails, and prove it by
   breaking it in production on purpose."
-- **Source** — Netflix Technology Blog, *Introducing Hystrix for Resilience Engineering* (2012)
+- **Source:** Netflix Technology Blog, *Introducing Hystrix for Resilience Engineering* (2012)
   and *The Netflix Simian Army* (2011); Hystrix GitHub README (maintenance-mode notice, 2018).
 
 ### Stripe: four kinds of limiters
 
-- **Context** — a payments API where a single misbehaving integration can flood shared
+- **Context:** a payments API where a single misbehaving integration can flood shared
   infrastructure.
-- **Problem** — protect the API from both individual users and global overload while keeping
+- **Problem:** protect the API from both individual users and global overload while keeping
   the most important traffic (payments) flowing.
-- **What they did** — four mechanisms: a per-user request-rate limiter (token bucket), a
+- **What they did:** four mechanisms: a per-user request-rate limiter (token bucket), a
   per-user concurrent-requests limiter, a fleet-usage load shedder that reserves capacity for
   critical requests, and a worker-utilisation load shedder that sheds traffic by priority
   class when workers are saturated. Built on Redis (sections 6, 8, 9).
-- **Trade-off / what it cost** — a dependency on Redis in the request path; legitimate bursts
+- **Trade-off / what it cost:** a dependency on Redis in the request path; legitimate bursts
   sometimes limited; rolling out "dark" first to measure what would have been limited.
-- **Lesson for your interviews** — "Rate limits protect you from one client; load shedders
+- **Lesson for your interviews:** "Rate limits protect you from one client; load shedders
   protect you from all of them; you need both, plus priorities."
-- **Source** — Paul Tarjan, *Scaling your API with rate limiters*, Stripe blog, 2017.
+- **Source:** Paul Tarjan, *Scaling your API with rate limiters*, Stripe blog, 2017.
 
 ### AWS us-east-1, December 7, 2021: congestion that would not clear
 
-- **Context** — AWS's internal network in us-east-1, which hosts foundational internal
+- **Context:** AWS's internal network in us-east-1, which hosts foundational internal
   services (monitoring, DNS, authorisation, parts of EC2's control plane).
-- **Problem** — an automated activity to scale capacity of a service on the main AWS network
+- **Problem:** an automated activity to scale capacity of a service on the main AWS network
   triggered unexpected behaviour from a large number of clients on the internal network: a surge
   of connection activity overwhelmed the devices between the two networks. Rising latency and
   errors caused more connection attempts and retries, which sustained the congestion; AWS wrote
   that a latent issue prevented clients from backing off as designed. Internal monitoring was
   impaired too, slowing diagnosis; the impact lasted many hours.
-- **What they did** — engineers moved internal DNS traffic off the congested path and worked
+- **What they did:** engineers moved internal DNS traffic off the congested path and worked
   through other remediations to reduce load; afterwards they disabled the triggering scaling
   activity, fixed the client back-off behaviour and added network-level protections.
-- **Trade-off / what it cost** — hours of degraded EC2 APIs, Lambda, Connect and many customer
+- **Trade-off / what it cost:** hours of degraded EC2 APIs, Lambda, Connect and many customer
   workloads; the status dashboard itself was hard to update.
-- **Lesson for your interviews** — "A metastable failure: a trigger plus retries that outlived
+- **Lesson for your interviews:** "A metastable failure: a trigger plus retries that outlived
   it. Back-off logic that is not exercised under real congestion is back-off logic you don't have."
-- **Source** — *Summary of the AWS Service Event in the Northern Virginia (US-EAST-1) Region*,
+- **Source:** *Summary of the AWS Service Event in the Northern Virginia (US-EAST-1) Region*,
   AWS, December 2021.
 - **Full analysis:** [`case_studies/postmortems.md`, incident 17](../case_studies/postmortems.md#17-aws-network-congestion-sustained-by-retries-2021-12-07): timeline, contributing factors and every fix.
 
 ### Facebook, October 4, 2021: health checks that withdrew everything
 
-- **Context** — Facebook's global backbone connecting its data centres, and its edge DNS servers.
-- **Problem** — during routine maintenance a command meant to assess backbone capacity
+- **Context:** Facebook's global backbone connecting its data centres, and its edge DNS servers.
+- **Problem:** during routine maintenance a command meant to assess backbone capacity
   unintentionally disconnected all backbone links; an audit tool that should have blocked it had
   a bug. The DNS servers, seeing they could no longer reach the data centres, withdrew their BGP
   advertisements by design, so facebook.com stopped resolving worldwide. Remote tools were down
   with it; engineers needed physical access to data centres. Facebook, Instagram and WhatsApp
   were unavailable for roughly six hours.
-- **What they did** — restored the backbone on site, then brought services back gradually,
+- **What they did:** restored the backbone on site, then brought services back gradually,
   because switching everything on at once risked power surges and cache-cold overload; they had
   rehearsed such "storm" drills.
-- **Trade-off / what it cost** — a health-check design that is correct for one bad data centre
+- **Trade-off / what it cost:** a health-check design that is correct for one bad data centre
   turned a backbone failure into a total one (section 12); out-of-band access had to be physical.
-- **Lesson for your interviews** — "Automated health-based withdrawal must not be able to remove
+- **Lesson for your interviews:** "Automated health-based withdrawal must not be able to remove
   100% of capacity; and recovery from total failure needs its own load management."
-- **Source** — Santosh Janardhan, *More details about the October 4 outage*, Engineering at Meta,
+- **Source:** Santosh Janardhan, *More details about the October 4 outage*, Engineering at Meta,
   October 2021.
 - **Full analysis:** [`case_studies/postmortems.md`, incident 15](../case_studies/postmortems.md#15-facebook-backbone-down-dns-withdrawn-doors-locked-2021-10-04): timeline, contributing factors and every fix.
 
 ### Metastable failures (HotOS 2021)
 
-- **Context** — a paper by Bronson, Aghayev, Charapko and Zhu that collects failure reports from
+- **Context:** a paper by Bronson, Aghayev, Charapko and Zhu that collects failure reports from
   large operators and gives them a common model.
-- **Problem** — many outages persist after their trigger is removed; teams fix the trigger and
+- **Problem:** many outages persist after their trigger is removed; teams fix the trigger and
   are surprised the system does not recover.
-- **What they did** — defined the stable / vulnerable / metastable states, triggers and
+- **What they did:** defined the stable / vulnerable / metastable states, triggers and
   sustaining effects (retries, cache loss, slow error paths), and argued for designing systems
   whose work per request does not grow under overload (section 7, `metastable.py`).
-- **Trade-off / what it cost** — the fixes (retry budgets, shedding, LIFO) reject or delay
+- **Trade-off / what it cost:** the fixes (retry budgets, shedding, LIFO) reject or delay
   some work in the good state to stay recoverable in the bad one.
-- **Lesson for your interviews** — "Ask what happens after the spike is gone: does the system
+- **Lesson for your interviews:** "Ask what happens after the spike is gone: does the system
   come back by itself? Load-test past capacity and then drop the load."
-- **Source** — Nathan Bronson, Abutalib Aghayev, Aleksey Charapko, Timothy Zhu, *Metastable
+- **Source:** Nathan Bronson, Abutalib Aghayev, Aleksey Charapko, Timothy Zhu, *Metastable
   Failures in Distributed Systems*, HotOS 2021.
 
 ## 17. Principal-level lens

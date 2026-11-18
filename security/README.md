@@ -800,120 +800,120 @@ store in another account, anchor the head, and never log secrets or full tokens.
 
 ### 18.1 Google Zanzibar: one authorization system for every product
 
-- **Context** — authorization for Calendar, Cloud, Drive, Maps, Photos, YouTube and more; the
+- **Context:** authorization for Calendar, Cloud, Drive, Maps, Photos, YouTube and more; the
   paper reports trillions of tuples, millions of checks/s, p95 under 10 ms and over 99.999%
   availability across 3 years.
-- **Problem** — per-product ACL systems with inconsistent semantics, and correctness under
+- **Problem:** per-product ACL systems with inconsistent semantics, and correctness under
   replication (the new-enemy problem) at global scale.
-- **What they did** — relation tuples and userset rewrites (section 8, `zanzibar.py`), Spanner
+- **What they did:** relation tuples and userset rewrites (section 8, `zanzibar.py`), Spanner
   snapshot reads with **zookies** (section 9), distributed caching, the **Leopard** index.
-- **Trade-off / what it cost** — a tier-0 service on every request path; clients store zookies;
+- **Trade-off / what it cost:** a tier-0 service on every request path; clients store zookies;
   deep nesting needs a separate index.
-- **Lesson for your interviews** — "Sharing is a graph: tuples, rewrites, and checks at a
+- **Lesson for your interviews:** "Sharing is a graph: tuples, rewrites, and checks at a
   snapshot at least as fresh as the content's zookie."
-- **Source** — Pang et al., *Zanzibar: Google's Consistent, Global Authorization System*,
+- **Source:** Pang et al., *Zanzibar: Google's Consistent, Global Authorization System*,
   USENIX ATC 2019.
 
 ### 18.2 Google BeyondCorp: no trusted network
 
-- **Context** — employee access to Google's internal applications.
-- **Problem** — a perimeter trusts everything inside it; one compromised machine reaches all.
-- **What they did** — device inventory and device certificates, an access proxy in front of
+- **Context:** employee access to Google's internal applications.
+- **Problem:** a perimeter trusts everything inside it; one compromised machine reaches all.
+- **What they did:** device inventory and device certificates, an access proxy in front of
   every internal app, per-request decisions from user, device state and context; users moved
   gradually to an unprivileged network (section 6).
-- **Trade-off / what it cost** — years of migration; the proxy and policy engine become critical.
-- **Lesson for your interviews** — "Network location is not identity: authenticate and authorize
+- **Trade-off / what it cost:** years of migration; the proxy and policy engine become critical.
+- **Lesson for your interviews:** "Network location is not identity: authenticate and authorize
   every request at every hop."
-- **Source** — Ward and Beyer, *BeyondCorp: A New Approach to Enterprise Security*, ;login:
+- **Source:** Ward and Beyer, *BeyondCorp: A New Approach to Enterprise Security*, ;login:
   (USENIX), December 2014, and the follow-up BeyondCorp papers.
 
 ### 18.3 Breach: Capital One 2019, SSRF to the metadata service
 
-- **Context** — a bank running applications on AWS EC2 with data in S3.
-- **Problem** — per the public criminal complaint, a misconfigured web application firewall let
+- **Context:** a bank running applications on AWS EC2 with data in S3.
+- **Problem:** per the public criminal complaint, a misconfigured web application firewall let
   the attacker make the server fetch instance-role credentials from the EC2 metadata service and
   copy S3 data on about 100 million people in the US and 6 million in Canada; the OCC later
   fined the bank \$80 million.
-- **What they did** — AWS released **IMDSv2** (session tokens, hop limits) in November 2019, widely
+- **What they did:** AWS released **IMDSv2** (session tokens, hop limits) in November 2019, widely
   seen as the answer to this attack class (section 15).
-- **Trade-off / what it cost** — IMDSv2 migrations across SDKs and containers; ongoing IAM work.
-- **Lesson for your interviews** — "Server-side URL fetches go through an egress proxy that blocks
+- **Trade-off / what it cost:** IMDSv2 migrations across SDKs and containers; ongoing IAM work.
+- **Lesson for your interviews:** "Server-side URL fetches go through an egress proxy that blocks
   internal and metadata addresses; instance roles get least privilege."
-- **Source** — US v. Thompson criminal complaint (2019); Capital One statements (July 2019); OCC
+- **Source:** US v. Thompson criminal complaint (2019); Capital One statements (July 2019); OCC
   enforcement action (2020); AWS IMDSv2 announcement (November 2019).
 
 ### 18.4 Breach: Equifax 2017, an unpatched framework and a blind monitor
 
-- **Context** — a credit bureau's dispute portal built on Apache Struts.
-- **Problem** — CVE-2017-5638 was fixed in March 2017; the portal stayed unpatched, attackers got
+- **Context:** a credit bureau's dispute portal built on Apache Struts.
+- **Problem:** CVE-2017-5638 was fixed in March 2017; the portal stayed unpatched, attackers got
   in from May and took data on about 147 million people. GAO and House Oversight reports describe
   an asset inventory that missed Struts and an expired certificate that left a traffic-inspection
   device blind to the exfiltration for months.
-- **What they did** — patched, replaced tooling and leadership; settled with US regulators for up
+- **What they did:** patched, replaced tooling and leadership; settled with US regulators for up
   to about \$700 million (2019).
-- **Trade-off / what it cost** — skipped hygiene cost far more than the hygiene.
-- **Lesson for your interviews** — "Inventory and SBOMs find every copy of a vulnerable library in
+- **Trade-off / what it cost:** skipped hygiene cost far more than the hygiene.
+- **Lesson for your interviews:** "Inventory and SBOMs find every copy of a vulnerable library in
   hours, and monitoring alerts when it goes blind."
-- **Source** — US GAO-18-559 (2018); House Committee on Oversight report (December 2018).
+- **Source:** US GAO-18-559 (2018); House Committee on Oversight report (December 2018).
 
 ### 18.5 Certificate Transparency: Merkle logs for the web PKI
 
-- **Context** — hundreds of certificate authorities can each issue for any domain.
-- **Problem** — misissued certificates (the 2011 DigiNotar compromise) could be used silently.
-- **What they did** — public append-only **Merkle logs** (RFC 6962, 2013; RFC 9162, 2021): CAs
+- **Context:** hundreds of certificate authorities can each issue for any domain.
+- **Problem:** misissued certificates (the 2011 DigiNotar compromise) could be used silently.
+- **What they did:** public append-only **Merkle logs** (RFC 6962, 2013; RFC 9162, 2021): CAs
   log certificates and get signed timestamps, Chrome requires them for certificates issued since
   2018, monitors watch their domains and auditors check inclusion and consistency proofs
   (section 16, `audit_log.py`). Logs helped expose Symantec's unauthorized google.com test
   certificates in 2015.
-- **Trade-off / what it cost** — log operators to run; every certificate (and hostname) public.
-- **Lesson for your interviews** — "When a party must be trusted, make its actions auditable: an
+- **Trade-off / what it cost:** log operators to run; every certificate (and hostname) public.
+- **Lesson for your interviews:** "When a party must be trusted, make its actions auditable: an
   append-only Merkle log with inclusion and consistency proofs."
-- **Source** — RFC 6962 (Laurie, Langley, Kasper, 2013); RFC 9162 (2021);
+- **Source:** RFC 6962 (Laurie, Langley, Kasper, 2013); RFC 9162 (2021);
   certificate.transparency.dev.
 
 ### 18.6 Incident: Cloudbleed (Cloudflare, 2017)
 
-- **Context** — an edge proxy rewriting HTML for a large share of the web.
-- **Problem** — Project Zero's Tavis Ormandy found responses containing other customers' memory
+- **Context:** an edge proxy rewriting HTML for a large share of the web.
+- **Problem:** Project Zero's Tavis Ormandy found responses containing other customers' memory
   (cookies, tokens): an HTML parser's end-of-buffer check missed a pointer that jumped past the
   end, reachable once features using a new parser were enabled. Cloudflare estimated about 1 in
   3.3 million requests leaked at peak; search engines had cached some pages.
-- **What they did** — killed the features globally within hours, fixed the parser, purged search
+- **What they did:** killed the features globally within hours, fixed the parser, purged search
   caches with the search engines, published a detailed report.
-- **Trade-off / what it cost** — in a shared multi-tenant process one memory-safety bug crosses
+- **Trade-off / what it cost:** in a shared multi-tenant process one memory-safety bug crosses
   tenant boundaries.
-- **Lesson for your interviews** — "Multi-tenant hot paths need memory-safe code, per-feature
+- **Lesson for your interviews:** "Multi-tenant hot paths need memory-safe code, per-feature
   kill switches and a plan to rotate customer secrets."
-- **Source** — John Graham-Cumming, *Incident report on memory leak caused by Cloudflare parser
+- **Source:** John Graham-Cumming, *Incident report on memory leak caused by Cloudflare parser
   bug*, Cloudflare blog, February 2017.
 
 ### 18.7 GitHub: token formats built for secret scanning
 
-- **Context** — credentials pushed to public repositories are found by attackers within minutes.
-- **Problem** — opaque 40-hex tokens look like any hash: scanners miss them or drown in noise.
-- **What they did** — in 2021, identifiable prefixes (`ghp_`, `gho_`, …) with a checksum, so
+- **Context:** credentials pushed to public repositories are found by attackers within minutes.
+- **Problem:** opaque 40-hex tokens look like any hash: scanners miss them or drown in noise.
+- **What they did:** in 2021, identifiable prefixes (`ghp_`, `gho_`, …) with a checksum, so
   scanners find tokens with near-zero false positives; partner providers are notified when their
   keys appear in public code; push protection blocks pushes containing secrets (section 13).
-- **Trade-off / what it cost** — a token-format migration for every integration.
-- **Lesson for your interviews** — "Design secrets to be detectable: prefix, checksum, and a
+- **Trade-off / what it cost:** a token-format migration for every integration.
+- **Lesson for your interviews:** "Design secrets to be detectable: prefix, checksum, and a
   revocation endpoint a scanner can call."
-- **Source** — *Behind GitHub's new authentication token formats*, GitHub Blog, April 2021;
+- **Source:** *Behind GitHub's new authentication token formats*, GitHub Blog, April 2021;
   GitHub Docs, *About secret scanning*.
 
 ### 18.8 Supply chain: the xz utils backdoor (2024)
 
-- **Context** — liblzma, present in most Linux distributions and loaded by some distributions'
+- **Context:** liblzma, present in most Linux distributions and loaded by some distributions'
   sshd builds through libsystemd.
-- **Problem** — a contributor persona spent about two years earning maintainer trust, then
+- **Problem:** a contributor persona spent about two years earning maintainer trust, then
   shipped 5.6.0 and 5.6.1 whose *release tarballs* (not the git repository) injected a backdoor
   into sshd authentication (CVE-2024-3094).
-- **What they did** — Andres Freund noticed sshd logins using more CPU and taking about half a
+- **What they did:** Andres Freund noticed sshd logins using more CPU and taking about half a
   second longer, traced it to liblzma and disclosed it in March 2024; distributions reverted,
   mostly before stable releases shipped it.
-- **Trade-off / what it cost** — trust in signed, official artifacts.
-- **Lesson for your interviews** — "Build from source reproducibly with provenance, minimise
+- **Trade-off / what it cost:** trust in signed, official artifacts.
+- **Lesson for your interviews:** "Build from source reproducibly with provenance, minimise
   dependencies, and treat performance anomalies as security signals."
-- **Source** — Andres Freund, oss-security mailing list, March 29, 2024; CVE-2024-3094.
+- **Source:** Andres Freund, oss-security mailing list, March 29, 2024; CVE-2024-3094.
 
 ## 19. Principal-level lens
 

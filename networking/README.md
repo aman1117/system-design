@@ -851,116 +851,116 @@ when it is down (static stability).
 
 ### Google Maglev: software L4 load balancing on commodity servers
 
-- **Context.** Google's front-end traffic enters through Maglev, a distributed software L4
+- **Context:** Google's front-end traffic enters through Maglev, a distributed software L4
   balancer on ordinary Linux servers; the paper reports it serving Google since 2008.
-- **Problem.** Hardware balancers scale up, not out, run as active-passive pairs (half idle) and
+- **Problem:** Hardware balancers scale up, not out, run as active-passive pairs (half idle) and
   are slow to change.
-- **What they did.** Routers spread a VIP's packets over many Maglev machines with ECMP; each picks
+- **What they did:** Routers spread a VIP's packets over many Maglev machines with ECMP; each picks
   a backend with the Maglev table (section 9, `maglev_table`) plus local connection tracking, so
   a flow's packets reach the same backend even via different Maglevs or after backend changes.
   Packet processing bypasses the kernel.
-- **Trade-off / what it cost.** Slightly more than minimal disruption, in exchange for balance and
+- **Trade-off / what it cost:** Slightly more than minimal disruption, in exchange for balance and
   O(1) lookup; load-blind, so load-aware choices live in the L7 tier behind it.
-- **Lesson for your interviews.** "At L4 every balancer must agree where a flow goes: consistent
+- **Lesson for your interviews:** "At L4 every balancer must agree where a flow goes: consistent
   hashing + connection tracking. I balance *requests* by load one tier later."
-- **Source.** Eisenbud et al., *Maglev: A Fast and Reliable Software Network Load Balancer*,
+- **Source:** Eisenbud et al., *Maglev: A Fast and Reliable Software Network Load Balancer*,
   USENIX NSDI 2016.
 
 ### Cloudflare: anycast at the edge, a load balancer on every server
 
-- **Context.** Cloudflare announces the same IP prefixes from data centers in hundreds of cities
+- **Context:** Cloudflare announces the same IP prefixes from data centers in hundreds of cities
   (section 11) and runs every service on every server.
-- **Problem.** Reach a nearby location, absorb volumetric DDoS, and balance inside a location
+- **Problem:** Reach a nearby location, absorb volumetric DDoS, and balance inside a location
   without dedicated balancer hardware.
-- **What they did.** BGP anycast spreads users and attacks over all locations. Inside one, Unimog,
+- **What they did:** BGP anycast spreads users and attacks over all locations. Inside one, Unimog,
   an XDP-based L4 balancer on every server, forwards packets via a consistent hash table whose
   weights a control plane adjusts from measured load, keeping existing connections intact when
   the table changes.
-- **Trade-off / what it cost.** BGP routes by policy, not latency, so some users land farther away;
+- **Trade-off / what it cost:** BGP routes by policy, not latency, so some users land farther away;
   connection persistence across table changes adds forwarding complexity.
-- **Lesson for your interviews.** "Anycast gets users to a nearby edge and dilutes DDoS; a
+- **Lesson for your interviews:** "Anycast gets users to a nearby edge and dilutes DDoS; a
   consistent-hash L4 layer keeps flows stable while weights follow load."
-- **Source.** Cloudflare blog, *Unimog: Cloudflare's edge load balancer*, 2020.
+- **Source:** Cloudflare blog, *Unimog: Cloudflare's edge load balancer*, 2020.
 
 ### Netflix Open Connect: a push CDN inside ISP networks
 
-- **Context.** Video is the bulk of Netflix's traffic; Open Connect is its own CDN of Open Connect
+- **Context:** Video is the bulk of Netflix's traffic; Open Connect is its own CDN of Open Connect
   Appliances (OCAs) inside ISP networks and at internet exchange points.
-- **Problem.** Serving a huge catalog at evening peak through third-party CDNs or ISP transit links
+- **Problem:** Serving a huge catalog at evening peak through third-party CDNs or ISP transit links
   is costly and leaves quality outside Netflix's control.
-- **What they did.** A **push** CDN (section 12): OCAs are filled off-peak with the content
+- **What they did:** A **push** CDN (section 12): OCAs are filled off-peak with the content
   predicted to be popular locally; a control plane in AWS steers each client to healthy, nearby
   OCAs holding the file (section 11), and the client streams directly from them.
-- **Trade-off / what it cost.** Own hardware and ISP partnerships; prediction misses need
+- **Trade-off / what it cost:** Own hardware and ISP partnerships; prediction misses need
   fallbacks; it fits a catalog known in advance, not user-generated long tails.
-- **Lesson for your interviews.** "For predictable heavy content I push to the edge off-peak and
+- **Lesson for your interviews:** "For predictable heavy content I push to the edge off-peak and
   steer clients to a replica that has the file."
-- **Source.** Netflix, *Open Connect Overview* (openconnect.netflix.com); Netflix Tech Blog.
+- **Source:** Netflix, *Open Connect Overview* (openconnect.netflix.com); Netflix Tech Blog.
 
 ### Discord: fan-out to millions of WebSocket sessions with Elixir
 
-- **Context.** Discord's gateway keeps a WebSocket per connected client; in 2017 it described
+- **Context:** Discord's gateway keeps a WebSocket per connected client; in 2017 it described
   scaling Elixir to 5 million concurrent users.
-- **Problem.** Each guild message must reach every connected member's session; for big guilds one
+- **Problem:** Each guild message must reach every connected member's session; for big guilds one
   guild process sending to tens of thousands of sessions on other nodes was the bottleneck.
-- **What they did.** Guilds and sessions are Erlang/Elixir processes; their Manifold library
+- **What they did:** Guilds and sessions are Erlang/Elixir processes; their Manifold library
   groups a fan-out by destination node (one message per node, then local delivery): the "one copy
   per server, then local writes" rule of `Cluster.publish` (section 14).
-- **Trade-off / what it cost.** Stateful processes pinned to nodes: losing a node means mass
+- **Trade-off / what it cost:** Stateful processes pinned to nodes: losing a node means mass
   reconnects, and the largest guilds stay expensive.
-- **Lesson for your interviews.** "Fan-out cost is copies per server plus local writes; batch per
+- **Lesson for your interviews:** "Fan-out cost is copies per server plus local writes; batch per
   destination server, never per recipient across the network."
-- **Source.** Discord blog, *How Discord Scaled Elixir to 5,000,000 Concurrent Users*, 2017.
+- **Source:** Discord blog, *How Discord Scaled Elixir to 5,000,000 Concurrent Users*, 2017.
 
 ### Slack: channel servers and gateway servers
 
-- **Context.** Slack pushes messages, typing indicators and presence to every connected client.
-- **Problem.** Route each event only to connections that care, across regions, with a stateful
+- **Context:** Slack pushes messages, typing indicators and presence to every connected client.
+- **Problem:** Route each event only to connections that care, across regions, with a stateful
   tier that survives node replacement.
-- **What they did.** Stateful **channel servers** hold channel state in memory, assigned by
+- **What they did:** Stateful **channel servers** hold channel state in memory, assigned by
   consistent hashing (section 9); **gateway servers** hold the WebSockets and subscribe to the
   channel servers for their users' channels; presence servers track who is online. A message is
   persisted via the API, then pushed through its channel server to subscribed gateways (section
   14). Earlier, Flannel (an edge cache at the gateway) replaced a huge boot payload with lazily
   loaded workspace metadata.
-- **Trade-off / what it cost.** Ring changes must be coordinated; huge channels concentrate load on
+- **Trade-off / what it cost:** Ring changes must be coordinated; huge channels concentrate load on
   one channel server.
-- **Lesson for your interviews.** "Separate connection holding from channel state; gateways
+- **Lesson for your interviews:** "Separate connection holding from channel state; gateways
   subscribe per channel, so fan-out goes only where members are connected."
-- **Source.** Slack Engineering, *Real-time Messaging*, 2023; *Flannel: An Application-Level Edge
+- **Source:** Slack Engineering, *Real-time Messaging*, 2023; *Flannel: An Application-Level Edge
   Cache to Make Slack Scale*, 2017.
 
 ### Twitter Finagle (and Linkerd): P2C, peak EWMA and aperture
 
-- **Context.** Finagle, Twitter's open-source JVM RPC library, balances on the client
+- **Context:** Finagle, Twitter's open-source JVM RPC library, balances on the client
   (section 15).
-- **Problem.** Thousands of clients with stale information must avoid slow instances without
+- **Problem:** Thousands of clients with stale information must avoid slow instances without
   herding, and without every client connecting to every server.
-- **What they did.** Balancers combine **power of two choices** with least outstanding requests or
+- **What they did:** Balancers combine **power of two choices** with least outstanding requests or
   **peak EWMA** (section 7, `PeakEWMA`); **aperture** restricts each client to a subset of servers
   (section 8). Linkerd, a proxy that grew out of Finagle, brought them to every language.
-- **Trade-off / what it cost.** A library per language and version; aperture must give every
+- **Trade-off / what it cost:** A library per language and version; aperture must give every
   server a fair share of clients.
-- **Lesson for your interviews.** "With many balancers: two random choices on a latency-aware cost,
+- **Lesson for your interviews:** "With many balancers: two random choices on a latency-aware cost,
   never a global minimum, and subset the connections."
-- **Source.** Finagle documentation, *Load Balancing*; Linkerd blog, *Beyond Round Robin: Load
+- **Source:** Finagle documentation, *Load Balancing*; Linkerd blog, *Beyond Round Robin: Load
   Balancing for Latency*, 2016.
 
 ### Facebook, October 4, 2021: the backbone vanished and DNS withdrew itself (postmortem)
 
-- **Context.** Facebook, Instagram and WhatsApp were down worldwide for about six hours.
-- **Problem.** During maintenance, a command meant to assess backbone capacity took down all
+- **Context:** Facebook, Instagram and WhatsApp were down worldwide for about six hours.
+- **Problem:** During maintenance, a command meant to assess backbone capacity took down all
   backbone connections between data centers; the audit tool meant to block it had a bug.
-- **What they did / what happened.** Facebook's DNS servers withdraw their anycast BGP announcements when they
+- **What they did / what happened:** Facebook's DNS servers withdraw their anycast BGP announcements when they
   cannot reach the data centers, a health check meant to steer users away from one sick location
   (sections 10–11). With the backbone gone, *every* location failed the check and withdrew, so
   nobody could resolve Facebook's names. Internal tools depended on the same network; engineers
   needed physical access to data centers, slowed by deliberate security protections.
-- **Trade-off / what it cost.** A check that is right for one failing site removed the whole
+- **Trade-off / what it cost:** A check that is right for one failing site removed the whole
   service when all sites "failed" together: section 10's deep-health-check trap at global scale.
-- **Lesson for your interviews.** "A health check that removes capacity must fail open when it
+- **Lesson for your interviews:** "A health check that removes capacity must fail open when it
   would remove everything, and recovery tooling must not depend on the system it recovers."
-- **Source.** Santosh Janardhan, *More details about the October 4 outage*, Engineering at Meta,
+- **Source:** Santosh Janardhan, *More details about the October 4 outage*, Engineering at Meta,
   October 5, 2021.
 - **Full analysis:** [`case_studies/postmortems.md`, incident 15](../case_studies/postmortems.md#15-facebook-backbone-down-dns-withdrawn-doors-locked-2021-10-04): timeline, contributing factors and every fix.
 

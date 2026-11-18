@@ -73,10 +73,11 @@ def module_case_studies(module):
         if in_cases and current is not None and "**Lesson for your interviews" in line:
             buf = [re.sub(r"^.*?\*\*Lesson for your interviews[^*]*\*\*[:.]?", "", line)]
             j = i + 1
-            while j < len(lines) and lines[j].startswith("  ") and not lines[j].lstrip().startswith("- "):
+            while (j < len(lines) and lines[j].strip()
+                   and not lines[j].lstrip().startswith(("- ", "**", "#"))):
                 buf.append(lines[j])
                 j += 1
-            current["lesson"] = strip_md(" ".join(buf)).strip(" -")
+            current["lesson"] = strip_md(" ".join(buf)).lstrip(" -–—:.").strip()
     return out
 
 
@@ -107,14 +108,22 @@ ALIASES = {"aws": "Amazon / AWS", "amazon": "Amazon / AWS", "facebook": "Meta (F
 
 def company(title):
     head = re.sub(r"^\d+(\.\d+)*\s+", "", title)
-    head = re.sub(r"^(Outage|Postmortem):\s*", "", head)
+    head = re.sub(r"^(Outage|Postmortem|Breach|Incident|Supply chain):\s*", "", head)
     head = re.sub(r"^the\s+", "", head, flags=re.I)
+    for name, group in GROUPS:
+        if re.search(name, head):
+            return group
     words = re.findall(r"[\w'.-]+", head)
     first = words[0] if words else head
     key = first.lower()
     if key in ALIASES:
         return ALIASES[key] or (words[1] if len(words) > 1 else first)
     return first
+
+
+GROUPS = [(r"Cloudbleed|Cloudflare", "Cloudflare"), (r"Certificate Transparency", "Google"),
+          (r"xz utils", "Open source (xz utils)"), (r"Metastable failures", "Research (HotOS 2021)"),
+          (r"Capital One", "Capital One"), (r"Equifax", "Equifax")]
 
 
 def main():

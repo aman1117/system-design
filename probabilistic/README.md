@@ -830,121 +830,121 @@ real-time dashboard."
 
 ### 13.1 Google Bigtable, Cassandra, RocksDB: a Bloom filter per SSTable
 
-- **Context.** Bigtable stores each tablet as a memtable plus immutable SSTables; HBase,
+- **Context:** Bigtable stores each tablet as a memtable plus immutable SSTables; HBase,
   Cassandra, LevelDB and RocksDB inherited the layout ([`../storage_engines/`](../storage_engines/)).
-- **Problem.** A read must consult every SSTable that might hold the key; a read for an
+- **Problem:** A read must consult every SSTable that might hold the key; a read for an
   absent row would touch all of them on disk.
-- **What they did.** Bigtable lets clients enable a Bloom filter per SSTable; the paper notes
+- **What they did:** Bigtable lets clients enable a Bloom filter per SSTable; the paper notes
   that a small amount of memory drastically reduces disk seeks and that most lookups for
   non-existent rows or columns no longer touch disk. Cassandra exposes the target FPR per table
   (`bloom_filter_fp_chance`); RocksDB setups commonly use 10 bits per key (~1%). Section 3.
-- **Trade-off.** ~1.2 bytes of RAM per key at 1%, rebuilt on every compaction; no help for
+- **Trade-off:** ~1.2 bytes of RAM per key at 1%, rebuilt on every compaction; no help for
   range scans (RocksDB adds prefix filters for those).
-- **Lesson for your interviews.** "Point reads for absent keys cost no I/O: each SSTable has
+- **Lesson for your interviews:** "Point reads for absent keys cost no I/O: each SSTable has
   a Bloom filter, 10 bits per key, 1% wasted reads."
-- **Source.** Chang et al., "Bigtable: A Distributed Storage System for Structured Data",
+- **Source:** Chang et al., "Bigtable: A Distributed Storage System for Structured Data",
   OSDI 2006; Apache Cassandra and RocksDB documentation.
 
 ### 13.2 Akamai: keeping one-hit wonders out of the CDN cache
 
-- **Context.** Akamai's CDN serves a large share of web traffic from edge disk caches.
-- **Problem.** Maggs and Sitaraman report that about three-quarters of the objects requested
+- **Context:** Akamai's CDN serves a large share of web traffic from edge disk caches.
+- **Problem:** Maggs and Sitaraman report that about three-quarters of the objects requested
   at an edge in their measurements were requested only once ("one-hit wonders"); caching them
   wastes disk writes and evicts objects that would have been hit again.
-- **What they did.** Cache an object only on its *second* request, using a Bloom filter to
+- **What they did:** Cache an object only on its *second* request, using a Bloom filter to
   remember URLs seen once (section 3, and the admission idea of [`../caching/`](../caching/)).
-- **Trade-off.** Every object's second request is still a miss; false positives admit a few
+- **Trade-off:** Every object's second request is still a miss; false positives admit a few
   one-hit wonders.
-- **Lesson for your interviews.** "Admission matters as much as eviction: a 'seen before?'
+- **Lesson for your interviews:** "Admission matters as much as eviction: a 'seen before?'
   Bloom filter keeps one-off keys out of the cache."
-- **Source.** Maggs and Sitaraman, "Algorithmic Nuggets in Content Delivery", ACM SIGCOMM
+- **Source:** Maggs and Sitaraman, "Algorithmic Nuggets in Content Delivery", ACM SIGCOMM
   Computer Communication Review, 2015.
 
 ### 13.3 Redis: HyperLogLog as a 12 KB data type
 
-- **Context.** Redis added `PFADD`, `PFCOUNT` and `PFMERGE` in 2014 for unique visitors,
+- **Context:** Redis added `PFADD`, `PFCOUNT` and `PFMERGE` in 2014 for unique visitors,
   searches or IPs per key.
-- **Problem.** A Redis set per key costs memory proportional to its cardinality.
-- **What they did.** 16,384 six-bit registers (12 KB), standard error 0.81%, stored as an
+- **Problem:** A Redis set per key costs memory proportional to its cardinality.
+- **What they did:** 16,384 six-bit registers (12 KB), standard error 0.81%, stored as an
   ordinary string so it replicates and persists like any key; a sparse encoding while few
   registers are set; `PFCOUNT` on several keys merges them on the fly. Later versions adopted
   Ertl's estimator (`hllSigma`/`hllTau`), i.e. `HyperLogLog.estimate` in section 8.
-- **Trade-off.** No membership, no deletes, ±1.6% at 95% confidence; the sparse/dense
+- **Trade-off:** No membership, no deletes, ±1.6% at 95% confidence; the sparse/dense
   encodings added complexity (memory-safety bugs in the HyperLogLog code were patched in 2019).
-- **Lesson for your interviews.** "One HLL per page per day, `PFMERGE` for the week: 12 KB
+- **Lesson for your interviews:** "One HLL per page per day, `PFMERGE` for the week: 12 KB
   each, 0.81% error."
-- **Source.** Salvatore Sanfilippo, "Redis new data structure: the HyperLogLog",
+- **Source:** Salvatore Sanfilippo, "Redis new data structure: the HyperLogLog",
   antirez.com, 2014; Redis `PFCOUNT` documentation.
 
 ### 13.4 Google: HyperLogLog++ for analytics at scale
 
-- **Context.** Google computes distinct counts over enormous datasets; BigQuery exposes
+- **Context:** Google computes distinct counts over enormous datasets; BigQuery exposes
   `APPROX_COUNT_DISTINCT` and mergeable `HLL_COUNT` sketches based on HLL++.
-- **Problem.** The original HLL's 32-bit hash collides near 10^9 items, its mid-range estimate
+- **Problem:** The original HLL's 32-bit hash collides near 10^9 items, its mid-range estimate
   is biased (section 8), and small sketches waste memory.
-- **What they did.** A 64-bit hash; empirical bias correction (measured bias tables,
+- **What they did:** A 64-bit hash; empirical bias correction (measured bias tables,
   nearest-neighbour interpolation) up to about 5m; a sparse representation with higher
   precision ($p' = 25$) and a compact encoding.
-- **Trade-off.** Per-precision bias tables to ship and maintain; Ertl later showed a
+- **Trade-off:** Per-precision bias tables to ship and maintain; Ertl later showed a
   closed-form estimator does as well without them.
-- **Lesson for your interviews.** "64-bit hash and a sparse mode: most keys are small, and
+- **Lesson for your interviews:** "64-bit hash and a sparse mode: most keys are small, and
   that is where naive HLL is both wrong and wasteful."
-- **Source.** Heule, Nunkesser, Hall, "HyperLogLog in Practice: Algorithmic Engineering of a
+- **Source:** Heule, Nunkesser, Hall, "HyperLogLog in Practice: Algorithmic Engineering of a
   State of The Art Cardinality Estimation Algorithm", EDBT 2013.
 
 ### 13.5 Caffeine and TinyLFU: a Count-Min sketch as a cache bouncer
 
-- **Context.** Caffeine, a widely used Java cache, evicts with W-TinyLFU ([`../caching/`](../caching/)).
-- **Problem.** LRU admits every key, so scans and one-off keys flush the hot set; admission
+- **Context:** Caffeine, a widely used Java cache, evicts with W-TinyLFU ([`../caching/`](../caching/)).
+- **Problem:** LRU admits every key, so scans and one-off keys flush the hot set; admission
   needs the recent frequency of keys *not* in the cache, cheaply.
-- **What they did.** A Count-Min sketch with 4-bit counters estimates recent frequency; a
+- **What they did:** A Count-Min sketch with 4-bit counters estimates recent frequency; a
   newcomer is admitted only if it looks more frequent than the eviction victim; all counters
   are halved every $W$ updates so history decays; a Bloom-filter "doorkeeper" keeps keys seen
   once out of the sketch. Sections 3 and 6.
-- **Trade-off.** Collisions occasionally admit the wrong key; the reset period is a knob.
-- **Lesson for your interviews.** "Admission frequency comes from a few-bytes-per-entry
+- **Trade-off:** Collisions occasionally admit the wrong key; the reset period is a knob.
+- **Lesson for your interviews:** "Admission frequency comes from a few-bytes-per-entry
   Count-Min sketch, not a counter per key ever seen."
-- **Source.** Einziger, Friedman, Manes, "TinyLFU: A Highly Efficient Cache Admission
+- **Source:** Einziger, Friedman, Manes, "TinyLFU: A Highly Efficient Cache Admission
   Policy", ACM Transactions on Storage, 2017.
 
 ### 13.6 AltaVista: MinHash for near-duplicate web pages
 
-- **Context.** AltaVista was one of the largest web search engines of the mid-1990s.
-- **Problem.** Many crawled pages were near-copies; pairwise comparison was impossible.
-- **What they did.** Shingle each document, estimate resemblance (Jaccard) with min-wise
+- **Context:** AltaVista was one of the largest web search engines of the mid-1990s.
+- **Problem:** Many crawled pages were near-copies; pairwise comparison was impossible.
+- **What they did:** Shingle each document, estimate resemblance (Jaccard) with min-wise
   hashing sketches, and cluster documents whose sketches agree; "Syntactic Clustering of the
   Web" applied it to a crawl of tens of millions of pages. Section 10, `MinHash`.
-- **Trade-off.** A sketch per document and a clustering pass; syntactic similarity only.
-- **Lesson for your interviews.** "Shingle, MinHash, LSH bands; compare only candidates."
-- **Source.** Broder, "On the resemblance and containment of documents", 1997; Broder,
+- **Trade-off:** A sketch per document and a clustering pass; syntactic similarity only.
+- **Lesson for your interviews:** "Shingle, MinHash, LSH bands; compare only candidates."
+- **Source:** Broder, "On the resemblance and containment of documents", 1997; Broder,
   Glassman, Manasse, Zweig, "Syntactic Clustering of the Web", WWW 1997.
 
 ### 13.7 Google's crawler: SimHash at billions of pages
 
-- **Context.** A crawler must decide whether each new page near-duplicates one of billions.
-- **Problem.** MinHash signatures for every page are too large to store and probe.
-- **What they did.** One 64-bit SimHash per page; near-duplicates differ in at most 3 bits,
+- **Context:** A crawler must decide whether each new page near-duplicates one of billions.
+- **Problem:** MinHash signatures for every page are too large to store and probe.
+- **What they did:** One 64-bit SimHash per page; near-duplicates differ in at most 3 bits,
   which the paper finds reasonable for 8 billion pages. To find fingerprints within distance
   3, they keep several copies of the table sorted on different permutations of bit blocks:
   by pigeonhole a near-duplicate matches one block exactly. Section 10, `simhash`.
-- **Trade-off.** 64 bits capture coarse similarity only; table copies cost memory.
-- **Lesson for your interviews.** "8 bytes per page, Hamming ≤ 3, permuted sorted tables."
-- **Source.** Manku, Jain, Das Sarma, "Detecting Near-Duplicates for Web Crawling", WWW 2007.
+- **Trade-off:** 64 bits capture coarse similarity only; table copies cost memory.
+- **Lesson for your interviews:** "8 bytes per page, Hamming ≤ 3, permuted sorted tables."
+- **Source:** Manku, Jain, Das Sarma, "Detecting Near-Duplicates for Web Crawling", WWW 2007.
 
 ### 13.8 Bitcoin BIP37: a Bloom filter that leaked what it was meant to hide (failure)
 
-- **Context.** BIP37 (2012) let lightweight wallets send full nodes a Bloom filter of their
+- **Context:** BIP37 (2012) let lightweight wallets send full nodes a Bloom filter of their
   addresses; false positives were meant to provide plausible deniability.
-- **Problem.** Gervais et al. (2014) showed the filters leak a large part of a wallet's
+- **Problem:** Gervais et al. (2014) showed the filters leak a large part of a wallet's
   addresses, especially when several filters from one wallet are observed; serving filters
   also made full nodes do per-peer work an attacker could abuse.
-- **What they did.** Bitcoin Core stopped serving BIP37 filters by default (2019); the
+- **What they did:** Bitcoin Core stopped serving BIP37 filters by default (2019); the
   ecosystem moved to compact block filters (BIP157/158): one filter per block, tested by the
   *client*, so the server learns nothing.
-- **Trade-off.** Clients download a filter per block, and whole blocks on a match.
-- **Lesson for your interviews.** "A false-positive rate is not a privacy guarantee; don't
+- **Trade-off:** Clients download a filter per block, and whole blocks on a match.
+- **Lesson for your interviews:** "A false-positive rate is not a privacy guarantee; don't
   hand a sketch of a user's secrets to the server."
-- **Source.** BIP 37 (Hearn, Corallo, 2012); Gervais, Capkun, Karame, Gruber, "On the Privacy
+- **Source:** BIP 37 (Hearn, Corallo, 2012); Gervais, Capkun, Karame, Gruber, "On the Privacy
   Provisions of Bloom Filters in Lightweight Bitcoin Clients", ACSAC 2014; BIP 157/158.
 
 ## 14. Principal-level lens

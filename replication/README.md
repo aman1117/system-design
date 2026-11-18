@@ -800,161 +800,161 @@ costs a cross-region round trip on every write; buying eventual for all of it ge
 
 ### Amazon Dynamo: the always-writeable shopping cart
 
-**Context.** Amazon's internal key-value store behind the shopping cart, with SLAs stated at the
+**Context:** Amazon's internal key-value store behind the shopping cart, with SLAs stated at the
 99.9th percentile.
 
-**Problem.** A failed "add to cart" loses revenue: writes had to succeed during node failures and
+**Problem:** A failed "add to cart" loses revenue: writes had to succeed during node failures and
 partitions, even if copies diverged.
 
-**What they did.** Sections 6–10: consistent hashing with virtual nodes, per-service (N, R, W)
+**What they did:** Sections 6–10: consistent hashing with virtual nodes, per-service (N, R, W)
 (typically (3, 2, 2)), sloppy quorums + hinted handoff, vector clocks with client-merged
 siblings, read repair, Merkle anti-entropy, gossip membership. Toy: `leaderless.py`, `merkle.py`.
 
-**Trade-off / what it cost.** Clients merge siblings, and union merges can resurrect deleted items
+**Trade-off / what it cost:** Clients merge siblings, and union merges can resurrect deleted items
 (the paper says so); in a 24-hour profile over 99.9% of requests saw a single version.
 
-**Lesson for your interviews.** "Dynamo chose write availability and pushed conflicts to the
+**Lesson for your interviews:** "Dynamo chose write availability and pushed conflicts to the
 application: right for a cart, wrong for a balance." (The later DynamoDB *service* elects a
 leader per partition with Multi-Paxos, ATC 2022.)
 
-**Source.** DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store*, SOSP 2007.
+**Source:** DeCandia et al., *Dynamo: Amazon's Highly Available Key-value Store*, SOSP 2007.
 
 ### Apache Cassandra: LWW cells, tunable consistency, repair as a chore
 
-**Context.** Dynamo-style replication with a Bigtable-style data model, open-sourced by Facebook.
+**Context:** Dynamo-style replication with a Bigtable-style data model, open-sourced by Facebook.
 
-**Problem.** Facebook's inbox search needed very high write throughput across data centers with
+**Problem:** Facebook's inbox search needed very high write throughput across data centers with
 no single point of failure.
 
-**What they did.** LWW per cell with microsecond timestamps (section 5); per-request consistency
+**What they did:** LWW per cell with microsecond timestamps (section 5); per-request consistency
 levels ONE/QUORUM/LOCAL_QUORUM/ALL (sections 6–7); hints kept for 3 hours by default; read repair
 and Merkle `nodetool repair` (section 8); tombstones with `gc_grace_seconds` (10 days default);
 Paxos-based lightweight transactions for compare-and-set.
 
-**Trade-off / what it cost.** Concurrent writes to a cell silently lose one; deletes resurrect if
+**Trade-off / what it cost:** Concurrent writes to a cell silently lose one; deletes resurrect if
 repair misses the grace window.
 
-**Lesson for your interviews.** "With LWW, design cells to be written once (unique keys, append),
+**Lesson for your interviews:** "With LWW, design cells to be written once (unique keys, append),
 and run repair as a scheduled, monitored job."
 
-**Source.** Lakshman and Malik, *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS
+**Source:** Lakshman and Malik, *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS
 OSR 2010; Apache Cassandra documentation.
 
 ### GitHub, October 21, 2018: a 43-second partition, a day of degradation (outage)
 
-**Context.** MySQL primaries in a US East Coast data center, replicas on the West Coast,
+**Context:** MySQL primaries in a US East Coast data center, replicas on the West Coast,
 automated failover by Orchestrator.
 
-**Problem.** Network maintenance cut the East Coast data center off for 43 seconds; Orchestrator
+**Problem:** Network maintenance cut the East Coast data center off for 43 seconds; Orchestrator
 promoted West Coast primaries. Writes accepted in the East had not replicated west, and the West
 then accepted new writes: two divergent histories.
 
-**What they did.** Chose integrity over availability: paused webhooks and Pages builds, restored
+**What they did:** Chose integrity over availability: paused webhooks and Pages builds, restored
 from backups, replicated forward, reconciled the divergent writes. GitHub reports 24 hours and
 11 minutes of degraded service, and committed to stop promoting primaries across regions.
 
-**Trade-off / what it cost.** A day of degradation instead of silently discarding user writes.
+**Trade-off / what it cost:** A day of degradation instead of silently discarding user writes.
 
-**Lesson for your interviews.** "Async cross-region failover during a partition creates two
+**Lesson for your interviews:** "Async cross-region failover during a partition creates two
 histories; lost writes ≈ write rate × unreplicated window (section 3), and reconciling is manual."
 
-**Source.** GitHub Blog, *October 21 post-incident analysis*, 2018.
+**Source:** GitHub Blog, *October 21 post-incident analysis*, 2018.
 
 **Full analysis:** [`case_studies/postmortems.md`, incident 8](../case_studies/postmortems.md#8-github-43-seconds-of-partition-24-hours-of-degradation-2018-10-21): timeline, contributing factors and every fix.
 
 ### Amazon Aurora: quorums under a relational database
 
-**Context.** AWS's MySQL/PostgreSQL-compatible cloud database.
+**Context:** AWS's MySQL/PostgreSQL-compatible cloud database.
 
-**Problem.** Survive losing an availability zone plus one more node without losing data.
+**Problem:** Survive losing an availability zone plus one more node without losing data.
 
-**What they did.** The database ships only redo log records to storage that keeps **6 copies in
+**What they did:** The database ships only redo log records to storage that keeps **6 copies in
 3 AZs**; writes need **4/6**, read quorums **3/6** (3 + 4 > 6, and 4 + 4 > 6 so writes overlap);
 10 GB segments make re-replication fast. Normal reads skip quorums because the single writer
 knows which copies are current.
 
-**Trade-off / what it cost.** One writer per database; 6 copies of storage.
+**Trade-off / what it cost:** One writer per database; 6 copies of storage.
 
-**Lesson for your interviews.** "Choose N, R, W from the failure you must survive (AZ + 1), then
+**Lesson for your interviews:** "Choose N, R, W from the failure you must survive (AZ + 1), then
 make repair fast: quorum math works under a single-leader database too."
 
-**Source.** Verbitski et al., *Amazon Aurora: Design Considerations for High Throughput
+**Source:** Verbitski et al., *Amazon Aurora: Design Considerations for High Throughput
 Cloud-Native Relational Databases*, SIGMOD 2017.
 
 ### Figma: multiplayer without OT
 
-**Context.** Browser-based design tool where many people edit one document at once.
+**Context:** Browser-based design tool where many people edit one document at once.
 
-**Problem.** Real-time co-editing of a tree of objects, simple enough to get right.
+**Problem:** Real-time co-editing of a tree of objects, simple enough to get right.
 
-**What they did.** Rejected OT as too complex; borrowed CRDT ideas but kept a **central server
+**What they did:** Rejected OT as too complex; borrowed CRDT ideas but kept a **central server
 as the authority**. Each object property behaves like a last-writer-wins register ordered by the
 server; clients apply edits optimistically and ignore server updates to properties with
 unacknowledged local edits; children are ordered with fractional indexes.
 
-**Trade-off / what it cost.** Needs the server; concurrent edits to one property keep one value,
+**Trade-off / what it cost:** Needs the server; concurrent edits to one property keep one value,
 fine for design properties, not for text.
 
-**Lesson for your interviews.** "Pick the weakest merge rule your data tolerates; with a server
+**Lesson for your interviews:** "Pick the weakest merge rule your data tolerates; with a server
 anyway, per-property LWW beats a full CRDT."
 
-**Source.** Evan Wallace, *How Figma's multiplayer technology works*, Figma blog, 2019.
+**Source:** Evan Wallace, *How Figma's multiplayer technology works*, Figma blog, 2019.
 
 ### Google Docs: OT through a central server
 
-**Context.** Real-time collaborative text editing.
+**Context:** Real-time collaborative text editing.
 
-**Problem.** Concurrent index-based edits do not commute (section 12).
+**Problem:** Concurrent index-based edits do not commute (section 12).
 
-**What they did.** Every change is an operation; the server keeps the revision log, transforms
+**What they did:** Every change is an operation; the server keeps the revision log, transforms
 incoming operations against concurrent ones and broadcasts them: Jupiter's client-server design,
 which only needs TP1.
 
-**Trade-off / what it cost.** A server per document; long offline sessions are hard.
+**Trade-off / what it cost:** A server per document; long offline sessions are hard.
 
-**Lesson for your interviews.** "OT works at scale when a server orders operations; CRDTs win for
+**Lesson for your interviews:** "OT works at scale when a server orders operations; CRDTs win for
 peer-to-peer and offline. Both converge; neither guarantees the merged sentence makes sense."
 
-**Source.** Google Drive Blog, *What's different about the new Google Docs*, 2010; Nichols et al.,
+**Source:** Google Drive Blog, *What's different about the new Google Docs*, 2010; Nichols et al.,
 Jupiter, UIST 1995.
 
 ### Riak: CRDTs and dotted version vectors in production
 
-**Context.** Basho's Dynamo-inspired key-value store.
+**Context:** Basho's Dynamo-inspired key-value store.
 
-**Problem.** Sibling explosion and hand-written merges (section 10).
+**Problem:** Sibling explosion and hand-written merges (section 10).
 
-**What they did.** Riak 2.0 (2014) shipped CRDT-based **data types** (counters, sets, maps,
+**What they did:** Riak 2.0 (2014) shipped CRDT-based **data types** (counters, sets, maps,
 registers, flags) and **dotted version vectors**. Riot Games described moving League of Legends
 chat persistence from sharded MySQL to Riak, with `allow_mult = true` so concurrent updates to a
 player's friends list are kept as siblings and merged by the chat servers (section 10).
 
-**Trade-off / what it cost.** Metadata and tombstone growth; only types that have a merge.
+**Trade-off / what it cost:** Metadata and tombstone growth; only types that have a merge.
 
-**Lesson for your interviews.** "If concurrent writes are normal, store a type that merges instead
+**Lesson for your interviews:** "If concurrent writes are normal, store a type that merges instead
 of a register that conflicts."
 
-**Source.** Basho Riak 2.0 documentation (Data Types, Dotted Version Vectors), 2014; Riot Games,
+**Source:** Basho Riak 2.0 documentation (Data Types, Dotted Version Vectors), 2014; Riot Games,
 *Chat Service Architecture: Persistence*, Riot Games engineering blog, 2015–2016; Shapiro et
 al., *Conflict-free Replicated Data Types*, SSS 2011.
 
 ### Cloudflare, January 1, 2017: time went backwards (outage)
 
-**Context.** Cloudflare's DNS service, RRDNS, written in Go.
+**Context:** Cloudflare's DNS service, RRDNS, written in Go.
 
-**Problem.** Across the leap second, a duration computed from two wall-clock readings was
+**Problem:** Across the leap second, a duration computed from two wall-clock readings was
 negative; passed to a random-number function that requires a positive argument, it panicked and
 some DNS resolutions failed.
 
-**What they did.** Fixed the code and explained why durations need monotonic clocks; Go added
+**What they did:** Fixed the code and explained why durations need monotonic clocks; Go added
 monotonic readings to `time.Time` in Go 1.9 later that year.
 
-**Trade-off / what it cost.** None worth keeping.
+**Trade-off / what it cost:** None worth keeping.
 
-**Lesson for your interviews.** "Durations use a monotonic clock; ordering uses logical clocks
+**Lesson for your interviews:** "Durations use a monotonic clock; ordering uses logical clocks
 (section 9); wall clocks are for humans."
 
-**Source.** John Graham-Cumming, *How and why the leap second affected Cloudflare DNS*,
+**Source:** John Graham-Cumming, *How and why the leap second affected Cloudflare DNS*,
 Cloudflare blog, 2017.
 
 **Full analysis:** [`case_studies/postmortems.md`, incident 5](../case_studies/postmortems.md#5-cloudflare-a-negative-duration-panicked-rrdns-2017-01-01): timeline, contributing factors and every fix.

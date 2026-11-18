@@ -756,104 +756,104 @@ incident.
 
 ### Google Dapper: tracing a planet-scale RPC fleet
 
-**Context.** Google's services were deep trees of RPCs owned by many teams across many machines.
+**Context:** Google's services were deep trees of RPCs owned by many teams across many machines.
 
-**Problem.** Nobody could tell which service made a request slow, and hand-instrumenting every
+**Problem:** Nobody could tell which service made a request slow, and hand-instrumenting every
 service was not an option.
 
-**What they did.** Dapper put trace and span ids into a few ubiquitous libraries (the RPC
+**What they did:** Dapper put trace and span ids into a few ubiquitous libraries (the RPC
 system, threading and control-flow libraries), so context propagation was transparent to
 application code (section 9). Spans were written to local log files and collected *out of band*
 by daemons into Bigtable, one row per trace, so tracing never sat on the request path. To keep
 overhead low the first production version sampled uniformly, 1 in 1,024 traces (head sampling,
 section 10), later made adaptive.
 
-**Trade-off / what it cost.** Head sampling makes rare events rare in the data too; out-of-band
+**Trade-off / what it cost:** Head sampling makes rare events rare in the data too; out-of-band
 collection delays traces.
 
-**Lesson for your interviews.** "Propagate context in the shared RPC library, collect out of band,
+**Lesson for your interviews:** "Propagate context in the shared RPC library, collect out of band,
 and sample: tracing must cost almost nothing on the request path or it will be turned off."
 
-**Source.** Sigelman et al., *Dapper, a Large-Scale Distributed Systems Tracing Infrastructure*,
+**Source:** Sigelman et al., *Dapper, a Large-Scale Distributed Systems Tracing Infrastructure*,
 Google Technical Report, 2010.
 
 ### Facebook Gorilla: an in-memory TSDB from two compression tricks
 
-**Context.** Facebook's Operational Data Store (ODS) held its monitoring time series in HBase and
+**Context:** Facebook's Operational Data Store (ODS) held its monitoring time series in HBase and
 fed dashboards and alerts across the company.
 
-**Problem.** Queries over recent data were too slow for interactive debugging and automated
+**Problem:** Queries over recent data were too slow for interactive debugging and automated
 analysis; most queries hit the last few hours.
 
-**What they did.** Gorilla, a write-through in-memory cache of the last 26 hours in front of
+**What they did:** Gorilla, a write-through in-memory cache of the last 26 hours in front of
 HBase, made affordable by delta-of-delta timestamps and XOR value compression (section 7,
 `gorilla.py`): on average 1.37 bytes per point instead of 16. The paper reports a 73x reduction
 in query latency and 14x higher query throughput compared with the HBase-backed store. It favours
 availability for writes and reads over strict durability (losing a little monitoring data is
 acceptable). It was later open-sourced as Beringei.
 
-**Trade-off / what it cost.** Compression is per series and sequential (decode from the block
+**Trade-off / what it cost:** Compression is per series and sequential (decode from the block
 start); random float noise barely compresses; long-term history stays in the slower store.
 
-**Lesson for your interviews.** "Monitoring data is regular in time and slow-changing in value;
+**Lesson for your interviews:** "Monitoring data is regular in time and slow-changing in value;
 exploit both and the hot window fits in RAM. Monitoring may drop a few points but must stay up."
 
-**Source.** Pelkonen et al., *Gorilla: A Fast, Scalable, In-Memory Time Series Database*, VLDB
+**Source:** Pelkonen et al., *Gorilla: A Fast, Scalable, In-Memory Time Series Database*, VLDB
 2015.
 
 ### Datadog DDSketch: percentiles you can merge
 
-**Context.** Datadog ingests latency distributions from very many hosts and must answer p50 to
+**Context:** Datadog ingests latency distributions from very many hosts and must answer p50 to
 p99.9 at any aggregation (per host, service, tag, time range).
 
-**Problem.** Existing sketches gave rank-error guarantees (useless on long tails, where p99 and
+**Problem:** Existing sketches gave rank-error guarantees (useless on long tails, where p99 and
 p99.5 can differ by 2x), were not fully mergeable, or needed the value range in advance.
 
-**What they did.** DDSketch: log-spaced buckets with $\gamma = \frac{1+\alpha}{1-\alpha}$, giving
+**What they did:** DDSketch: log-spaced buckets with $\gamma = \frac{1+\alpha}{1-\alpha}$, giving
 relative error at most $\alpha$ for every quantile, exact merges by adding bucket counts, and a
 bounded-size variant that collapses the lowest buckets (section 5, `sketches.DDSketch`, checked
 against exact quantiles). Implementations are open source in several languages.
 
-**Trade-off / what it cost.** Accuracy is relative, so tiny values near zero need special
+**Trade-off / what it cost:** Accuracy is relative, so tiny values near zero need special
 handling; collapsing sacrifices the low quantiles; a logarithm per insert (or a cheaper
 approximation of it).
 
-**Lesson for your interviews.** "For latency, ask for relative error and mergeability. Log buckets
+**Lesson for your interviews:** "For latency, ask for relative error and mergeability. Log buckets
 give both; average-of-percentiles gives neither."
 
-**Source.** Masson, Rim and Lee, *DDSketch: A Fast and Fully-Mergeable Quantile Sketch with
+**Source:** Masson, Rim and Lee, *DDSketch: A Fast and Fully-Mergeable Quantile Sketch with
 Relative-Error Guarantees*, VLDB 2019; Datadog engineering blog, 2019.
 
 ### Google SRE workbook: alerting on SLOs
 
-**Context.** Google SRE teams page on SLOs rather than on resource thresholds.
+**Context:** Google SRE teams page on SLOs rather than on resource thresholds.
 
-**Problem.** Simple SLO alerts either page on every blip (short windows) or detect too late and
+**Problem:** Simple SLO alerts either page on every blip (short windows) or detect too late and
 keep firing long after recovery (long windows).
 
-**What they did.** The workbook walks through six alerting designs of increasing quality and
+**What they did:** The workbook walks through six alerting designs of increasing quality and
 lands on **multiwindow, multi-burn-rate** alerts: page on 2% of the budget burned in 1 hour
 (14.4x, with a 5-minute short window) or 5% in 6 hours (6x, 30 minutes), ticket on 10% in 3 days
 (1x, 6 hours). Section 12 derives the table and `slo.py` reproduces its behaviour: 100%
 precision on six simulated months, 3-minute resets, while a naive threshold paged 499 times.
 
-**Trade-off / what it cost.** More rules to reason about; slow detection of small incidents by
+**Trade-off / what it cost:** More rules to reason about; slow detection of small incidents by
 design; poor behaviour at very low traffic.
 
-**Lesson for your interviews.** "Alert on budget burn, not on raw error rates: long window for
+**Lesson for your interviews:** "Alert on budget burn, not on raw error rates: long window for
 significance, short window for reset, two speeds for fast and slow burns."
 
-**Source.** Beyer, Murphy, Rensin, Kawahara and Thorne (eds.), *The Site Reliability Workbook*,
+**Source:** Beyer, Murphy, Rensin, Kawahara and Thorne (eds.), *The Site Reliability Workbook*,
 chapter "Alerting on SLOs", O'Reilly, 2018.
 
 ### Uber: Jaeger for traces, M3 for metrics
 
-**Context.** Uber grew to thousands of microservices across several data centers.
+**Context:** Uber grew to thousands of microservices across several data centers.
 
-**Problem.** Requests crossed so many services that latency and failures were hard to attribute;
+**Problem:** Requests crossed so many services that latency and failures were hard to attribute;
 the metrics pipeline outgrew its earlier Graphite-based setup.
 
-**What they did.** Jaeger, a Dapper/Zipkin-style tracing system (section 9), open-sourced in 2017
+**What they did:** Jaeger, a Dapper/Zipkin-style tracing system (section 9), open-sourced in 2017
 and a graduated CNCF project since 2019. Uber later published CRISP, which computes the critical
 path of every trace (section 9, `tracing.critical_path`) and aggregates millions of them per
 endpoint across its roughly 40,000 endpoints, to find which downstream calls actually set
@@ -862,44 +862,44 @@ M3, a metrics platform (M3DB storage, aggregation tier, Prometheus-compatible qu
 in 2018; its storage compresses with a Gorilla-derived scheme (section 7) and it downsamples for
 long retention.
 
-**Trade-off / what it cost.** An in-house observability stack needs a dedicated platform team.
+**Trade-off / what it cost:** An in-house observability stack needs a dedicated platform team.
 
-**Lesson for your interviews.** "At a few thousand services, observability is a platform with its
+**Lesson for your interviews:** "At a few thousand services, observability is a platform with its
 own SLOs, capacity planning and cardinality controls."
 
-**Source.** Uber Engineering blog: *Evolving Distributed Tracing at Uber Engineering* (2017) and
+**Source:** Uber Engineering blog: *Evolving Distributed Tracing at Uber Engineering* (2017) and
 *M3: Uber's Open Source, Large-scale Metrics Platform for Prometheus* (2018); Zhang et al.,
 *CRISP: Critical Path Analysis of Large-Scale Microservice Architectures*, USENIX ATC 2022.
 
 ### Facebook Scuba and Honeycomb: wide events
 
-**Context.** Facebook's Scuba stored sampled, wide, structured events in memory and let engineers
+**Context:** Facebook's Scuba stored sampled, wide, structured events in memory and let engineers
 slice them by any column within seconds. Honeycomb's founders had used Scuba at Facebook and
 built a commercial system around the same idea.
 
-**Problem.** Pre-aggregated metrics cannot answer high-cardinality questions ("which build,
+**Problem:** Pre-aggregated metrics cannot answer high-cardinality questions ("which build,
 which customer") during novel incidents.
 
-**What they did.** One wide event per unit of work with many fields, a columnar store, sampling
+**What they did:** One wide event per unit of work with many fields, a columnar store, sampling
 with recorded sample rates (dynamic and tail-based; Honeycomb's open-source Refinery proxy), and
 tools like BubbleUp that compare field distributions between failing and healthy events (section
 8, `events.find_needle`).
 
-**Trade-off / what it cost.** Event volume scales with traffic, so sampling is mandatory; ad hoc
+**Trade-off / what it cost:** Event volume scales with traffic, so sampling is mandatory; ad hoc
 queries over raw events are costlier than reading a precomputed counter.
 
-**Lesson for your interviews.** "Metrics tell you that something is wrong; wide events with
+**Lesson for your interviews:** "Metrics tell you that something is wrong; wide events with
 high-cardinality fields tell you for whom and why."
 
-**Source.** Abraham et al., *Scuba: Diving into Data at Facebook*, VLDB 2013; Majors, Fong-Jones
+**Source:** Abraham et al., *Scuba: Diving into Data at Facebook*, VLDB 2013; Majors, Fong-Jones
 and Miranda, *Observability Engineering*, O'Reilly, 2022.
 
 ### Postmortem: AWS Kinesis, us-east-1, November 2020
 
-**Context.** Kinesis Data Streams in us-east-1, used internally by other AWS services, including
+**Context:** Kinesis Data Streams in us-east-1, used internally by other AWS services, including
 CloudWatch (metrics and logs) and Cognito.
 
-**Problem.** A capacity addition to the Kinesis front-end fleet pushed every front-end server over
+**Problem:** A capacity addition to the Kinesis front-end fleet pushed every front-end server over
 an operating-system limit on threads (each server kept threads for communicating with each other
 server). Front-ends could not build their shard maps, requests failed, and recovery was slow
 because servers had to be restarted gradually. Dependent services degraded, CloudWatch among
@@ -907,17 +907,17 @@ them, so monitoring was impaired during the incident. AWS also wrote that it cou
 Service Health Dashboard at first because the tool used to post updates depended on Cognito,
 which was itself impacted.
 
-**What they did.** Per AWS's summary: moved to fewer, larger servers (fewer threads), added
+**What they did:** Per AWS's summary: moved to fewer, larger servers (fewer threads), added
 fine-grained alarming on thread consumption (a USE saturation signal, section 2), planned
 cellularization of the front-end fleet, and changed the status-communication process so it no
 longer depended on the affected services.
 
-**Trade-off / what it cost.** Hours of impact across many services in the region.
+**Trade-off / what it cost:** Hours of impact across many services in the region.
 
-**Lesson for your interviews.** "Your monitoring and your status page must not depend on the
+**Lesson for your interviews:** "Your monitoring and your status page must not depend on the
 system they report on; alarm on resource limits (threads, file descriptors) before you hit them."
 
-**Source.** AWS, *Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1)
+**Source:** AWS, *Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1)
 Region*, November 2020.
 
 **Full analysis:** [`case_studies/postmortems.md`, incident 12](../case_studies/postmortems.md#12-aws-kinesis-adding-capacity-crossed-a-thread-limit-2020-11-25): timeline, contributing factors and every fix.

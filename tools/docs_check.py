@@ -36,6 +36,8 @@ MERMAID_SQUARE = re.compile(r"(?<![\[(])\[(?![\[\"(/\\])([^\]\"]*)\]")
 
 RESULTS = []
 PROBLEMS = []
+CASE_LABELS = ["Context", "Problem", r"What [^*]{0,30}?(?:did|happened)[^*]{0,50}?", r"Trade-off[^*]{0,30}?",
+               "Lesson for your interviews", "Source"]
 
 
 def report(name, ok, detail=""):
@@ -176,6 +178,16 @@ def check_module_readme(module, path, text):
     _, iq = find(secs, "Interview check")
     if iq is not None and iq.count("<details>") < 25:
         problem(path, f"interview check has {iq.count('<details>')} answers (< 25)")
+    if iq is not None:
+        questions = re.findall(r"^\d+\. (.*)$", iq, re.M)
+        untagged = [q[:50] for q in questions if not re.match(r"\[(Senior|Staff|Principal)\] ", q)]
+        if untagged:
+            problem(path, f"{len(untagged)} interview questions without a [Senior]/[Staff]/"
+                          f"[Principal] tag, e.g. '{untagged[0]}'")
+        answers = re.findall(r"<details>(.*?)</details>", iq, re.S)
+        no_follow = sum(1 for a in answers if "**Follow-up:**" not in a)
+        if no_follow:
+            problem(path, f"{no_follow} interview answers without a '**Follow-up:**' probe")
     _, cs = find(secs, "Case studies")
     if cs is not None:
         n = len(re.findall(r"^### ", cs, re.M))
@@ -184,6 +196,11 @@ def check_module_readme(module, path, text):
             problem(path, f"only {n} case studies (< 5)")
         if src < n:
             problem(path, f"{n} case studies but {src} '**Source**' labels")
+        for block in re.split(r"^### ", cs, flags=re.M)[1:]:
+            title = block.splitlines()[0][:50]
+            for label in CASE_LABELS:
+                if not re.search(r"\*\*" + label + r":\*\*", block):
+                    problem(path, f"case study '{title}' lacks a '**{label}:**' label")
     _, ex = find(secs, "Exercises")
     if ex is not None:
         n = len(re.findall(r"^\d+\. ", ex, re.M))

@@ -816,115 +816,115 @@ presign straight to the bucket.
 
 ### Amazon S3: eleven nines, strong consistency, verified storage nodes
 
-- **Context.** The original cloud object store (2006); more than 100 trillion objects by AWS's
+- **Context:** The original cloud object store (2006); more than 100 trillion objects by AWS's
   2021 count.
-- **Problem.** Across millions of drives, disks fail every day, so durability must come from
+- **Problem:** Across millions of drives, disks fail every day, so durability must come from
   redundancy and fast repair rather than reliable hardware; and for 14 years
   overwrites and listings were only eventually consistent, so analytics frameworks built
   consistency workarounds.
-- **What they did.** A durability design target of 11 nines (section 3), with the standard
+- **What they did:** A durability design target of 11 nines (section 3), with the standard
   classes spread across multiple availability zones and continuous integrity checking and repair
   (section 14). In December 2020, strong read-after-write consistency for GET/PUT/LIST/DELETE at
   no extra cost: a metadata-path change (section 11; the toy's atomic `commit()`). The storage
   node was rewritten as ShardStore (Rust, LSM-based) and validated with lightweight formal
   methods: executable reference models plus property-based tests, the shape of `blob_check.py`.
-- **Trade-off / what it cost.** Years of work on the metadata path; a deliberately narrow API.
-- **Lesson for your interviews.** "Durability is a model plus operational discipline;
+- **Trade-off / what it cost:** Years of work on the metadata path; a deliberately narrow API.
+- **Lesson for your interviews:** "Durability is a model plus operational discipline;
   consistency is a property of the metadata service, because the bytes are immutable."
-- **Source.** AWS, Amazon S3 FAQs; AWS News Blog, "Amazon S3 Update: Strong Read-After-Write
+- **Source:** AWS, Amazon S3 FAQs; AWS News Blog, "Amazon S3 Update: Strong Read-After-Write
   Consistency", 2020; Bornholt et al., SOSP 2021.
 
 ### Facebook Haystack and f4: replicate hot photos, erasure-code warm ones
 
-- **Context.** Haystack (2010): 260+ billion images (each photo stored in four sizes), 20+ PB, a
+- **Context:** Haystack (2010): 260+ billion images (each photo stored in four sizes), 20+ PB, a
   million images/s at peak. f4 (2014): the warm tier for BLOBs whose request rate had dropped.
-- **Problem.** NFS spent its seeks on file-system metadata (section 12); later, keeping every
+- **Problem:** NFS spent its seeks on file-system metadata (section 12); later, keeping every
   BLOB in Haystack's 3x-replicated RAID-6 volumes cost an effective replication factor of 3.6.
-- **What they did.** Haystack packed photos into large append-only volumes with an in-memory
+- **What they did:** Haystack packed photos into large append-only volumes with an in-memory
   index: one disk I/O per read. f4 stores warm BLOBs as RS(10,4) within a cell and survives a
   datacenter loss by storing the XOR of blocks from two datacenters in a third: effective
   replication 2.8 (RS(10,4) in two places) or 2.1 (XOR scheme) instead of 3.6. Toy versions:
   `ReedSolomon(10, 4)` and `gf256.xor_bytes`.
-- **Trade-off / what it cost.** Slower degraded reads and recovery, a migration pipeline between
+- **Trade-off / what it cost:** Slower degraded reads and recovery, a migration pipeline between
   tiers, compaction for deletes.
-- **Lesson for your interviews.** "Segment by temperature: replicate hot data, erasure-code warm
+- **Lesson for your interviews:** "Segment by temperature: replicate hot data, erasure-code warm
   and cold data, move data between tiers in the background."
-- **Source.** Beaver et al., "Finding a Needle in Haystack", OSDI 2010; Muralidhar et al., "f4:
+- **Source:** Beaver et al., "Finding a Needle in Haystack", OSDI 2010; Muralidhar et al., "f4:
   Facebook's Warm BLOB Storage System", OSDI 2014.
 
 ### Microsoft Azure Storage: Local Reconstruction Codes
 
-- **Context.** Azure Storage writes large append-only extents, seals them, and erasure-codes them
+- **Context:** Azure Storage writes large append-only extents, seals them, and erasure-codes them
   in the background.
-- **Problem.** RS(12,4) is cheap (1.33x) but every single-fragment repair or degraded read
+- **Problem:** RS(12,4) is cheap (1.33x) but every single-fragment repair or degraded read
   touches 12 fragments, and single failures are the common case.
-- **What they did.** LRC(12,2,2) (section 6): one lost fragment is rebuilt from 6; every 3-loss
+- **What they did:** LRC(12,2,2) (section 6): one lost fragment is rebuilt from 6; every 3-loss
   and 86% of 4-loss patterns are recoverable (the check reproduces 560/560 and 1,568/1,820), with
   global coefficients chosen to make the code maximally recoverable.
-- **Trade-off / what it cost.** Not MDS; placement must respect the local groups.
-- **Lesson for your interviews.** "Optimize the common failure: most repairs are single-fragment."
-- **Source.** Huang et al., "Erasure Coding in Windows Azure Storage", USENIX ATC 2012.
+- **Trade-off / what it cost:** Not MDS; placement must respect the local groups.
+- **Lesson for your interviews:** "Optimize the common failure: most repairs are single-fragment."
+- **Source:** Huang et al., "Erasure Coding in Windows Azure Storage", USENIX ATC 2012.
 
 ### Dropbox Magic Pocket: an in-house, content-addressed block store
 
-- **Context.** Dropbox splits files into blocks of up to 4 MB addressed by SHA-256; clients sync by
+- **Context:** Dropbox splits files into blocks of up to 4 MB addressed by SHA-256; clients sync by
   exchanging hashes and uploading only missing blocks (sections 7–8).
-- **Problem.** At hundreds of petabytes, public-cloud storage dominated cost.
-- **What they did.** Built Magic Pocket and, as announced in 2016, moved the large majority of user
+- **Problem:** At hundreds of petabytes, public-cloud storage dominated cost.
+- **What they did:** Built Magic Pocket and, as announced in 2016, moved the large majority of user
   data off S3. Their blog describes immutable blocks grouped into larger volumes, replication on
   write followed by erasure coding, zones and cross-region replication, and background verifiers.
-- **Trade-off / what it cost.** A long-lived hardware and storage engineering investment.
-- **Lesson for your interviews.** "Content addressing turns sync into a set difference of hashes;
+- **Trade-off / what it cost:** A long-lived hardware and storage engineering investment.
+- **Lesson for your interviews:** "Content addressing turns sync into a set difference of hashes;
   build-vs-buy for storage flips at very large scale."
-- **Source.** Dropbox Tech Blog, "Scaling to exabytes and beyond" and "Inside the Magic Pocket",
+- **Source:** Dropbox Tech Blog, "Scaling to exabytes and beyond" and "Inside the Magic Pocket",
   2016.
 
 ### Backblaze: 17+3 Reed-Solomon across Storage Pods, and public drive stats
 
-- **Context.** A backup and object-storage provider on its own dense Storage Pod servers.
-- **Problem.** Survive whole-server failures without 3x replication's cost.
-- **What they did.** A Vault is 20 pods; each file becomes 17 data + 3 parity shards, one per pod:
+- **Context:** A backup and object-storage provider on its own dense Storage Pod servers.
+- **Problem:** Survive whole-server failures without 3x replication's cost.
+- **What they did:** A Vault is 20 pods; each file becomes 17 data + 3 parity shards, one per pod:
   any 3 pods can fail, at 1.18x overhead. They open-sourced their Java Reed-Solomon library and
   publish quarterly drive statistics, the best public source for AFRs (roughly 1–2% per year).
-- **Trade-off / what it cost.** Wide stripes: 17 reads per repair (18.9 h vs 1.1 h for
+- **Trade-off / what it cost:** Wide stripes: 17 reads per repair (18.9 h vs 1.1 h for
   replication in section 5's model) and 20 independent machines per stripe.
-- **Lesson for your interviews.** "Wide codes minimize overhead and pay in repair bandwidth: good
+- **Lesson for your interviews:** "Wide codes minimize overhead and pay in repair bandwidth: good
   for cold data."
-- **Source.** Backblaze blog, "Backblaze Vaults: Zettabyte-Scale Cloud Storage Architecture"
+- **Source:** Backblaze blog, "Backblaze Vaults: Zettabyte-Scale Cloud Storage Architecture"
   (2015); Backblaze Drive Stats.
 
 ### Google GFS and Colossus: a single metadata master and its successor
 
-- **Context.** GFS (2003) stored crawl and index data on commodity machines.
-- **Problem.** Huge files, append-heavy workloads, constant component failures.
-- **What they did.** One master held all metadata in memory; 64 MB chunks were replicated 3x on
+- **Context:** GFS (2003) stored crawl and index data on commodity machines.
+- **Problem:** Huge files, append-heavy workloads, constant component failures.
+- **What they did:** One master held all metadata in memory; 64 MB chunks were replicated 3x on
   chunkservers; clients asked the master for locations, then streamed from chunkservers: the
   section 2 split in its purest form. The single master became the scaling wall (file counts,
   metadata QPS). Google's 2021 post says its successor Colossus spreads metadata over many
   "curator" servers that store it in Bigtable, which let it scale over 100x past the largest GFS
   clusters; Google talks have also described Reed-Solomon encoding replacing 3x replication.
-- **Trade-off / what it cost.** Relaxed consistency pushed work to applications.
-- **Lesson for your interviews.** "Keep metadata off the data path, and expect metadata to become
+- **Trade-off / what it cost:** Relaxed consistency pushed work to applications.
+- **Lesson for your interviews:** "Keep metadata off the data path, and expect metadata to become
   the bottleneck before bytes do."
-- **Source.** Ghemawat, Gobioff, Leung, "The Google File System", SOSP 2003; Google Cloud blog, "A
+- **Source:** Ghemawat, Gobioff, Leung, "The Google File System", SOSP 2003; Google Cloud blog, "A
   peek behind Colossus, Google's file system", 2021.
 
 ### Outage: Amazon S3 us-east-1, 28 February 2017
 
-- **Context.** S3's largest region, with much of AWS and the web depending on it.
-- **Problem.** Debugging a slow billing subsystem, an engineer ran a playbook command to remove a
+- **Context:** S3's largest region, with much of AWS and the web depending on it.
+- **Problem:** Debugging a slow billing subsystem, an engineer ran a playbook command to remove a
   few servers; one input was wrong and far more were removed, including capacity of the
   **index** subsystem (metadata and locations of every object in the region) and the
   **placement** subsystem (which depends on the index). Both needed full restarts, untested at
   that scale for years; requests failed for several hours and dependent services, including for
   a while the status dashboard, were impaired.
-- **What they did.** Made the tool remove capacity slowly and refuse to go below any subsystem's
+- **What they did:** Made the tool remove capacity slowly and refuse to go below any subsystem's
   minimum, audited other tools, and accelerated partitioning the index into smaller cells.
-- **Trade-off / what it cost.** No data lost, availability lost: the metadata plane of section 2
+- **Trade-off / what it cost:** No data lost, availability lost: the metadata plane of section 2
   was the region's single point of failure.
-- **Lesson for your interviews.** "Protect the metadata plane: cells, rate-limited destructive
+- **Lesson for your interviews:** "Protect the metadata plane: cells, rate-limited destructive
   tooling, rehearsed cold restarts."
-- **Source.** AWS, "Summary of the Amazon S3 Service Disruption in the Northern Virginia
+- **Source:** AWS, "Summary of the Amazon S3 Service Disruption in the Northern Virginia
   (US-EAST-1) Region", 2017, [aws.amazon.com/message/41926](https://aws.amazon.com/message/41926/).
 - **Full analysis:** [`case_studies/postmortems.md`, incident 7](../case_studies/postmortems.md#7-aws-s3-a-mistyped-command-forced-a-cold-restart-2017-02-28): timeline, contributing factors and every fix.
 

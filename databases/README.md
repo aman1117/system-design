@@ -602,120 +602,120 @@ beyond them, and a badly indexed one falls over far below.
 
 ### PostgreSQL: shipping serializable snapshot isolation
 
-- **Context.** Before 9.1 (2011), PostgreSQL's `SERIALIZABLE` was snapshot isolation (as Oracle's
+- **Context:** Before 9.1 (2011), PostgreSQL's `SERIALIZABLE` was snapshot isolation (as Oracle's
   still is): write skew allowed under the strongest name.
-- **Problem.** Users needed true serializability, but strict 2PL would bring back reader–writer
+- **Problem:** Users needed true serializability, but strict 2PL would bring back reader–writer
   blocking to an MVCC database whose users relied on readers never waiting.
-- **What they did.** Implemented Cahill et al.'s SSI (section 9; `_rw_edge`/`_dangerous` are the
+- **What they did:** Implemented Cahill et al.'s SSI (section 9; `_rw_edge`/`_dangerous` are the
   toy): non-blocking SIREAD locks on rows, pages or relations, rw-antidependency tracking, aborts
   of would-be pivots; plus read-only optimizations (`READ ONLY DEFERRABLE`) and bounded memory by
   summarizing old transactions and coarsening locks.
-- **Trade-off / what it cost.** False-positive aborts (31 of our 250 histories), bookkeeping, and
+- **Trade-off / what it cost:** False-positive aborts (31 of our 250 histories), bookkeeping, and
   every application must retry SQLSTATE `40001`.
-- **Lesson for your interviews.** "SERIALIZABLE need not mean locking: SSI keeps reads
+- **Lesson for your interviews:** "SERIALIZABLE need not mean locking: SSI keeps reads
   non-blocking and aborts only dangerous rw-structures; I keep transactions short and retryable."
-- **Source.** Ports & Grittner, *Serializable Snapshot Isolation in PostgreSQL*, VLDB 2012;
+- **Source:** Ports & Grittner, *Serializable Snapshot Isolation in PostgreSQL*, VLDB 2012;
   Cahill, Röhm & Fekete, *Serializable Isolation for Snapshot Databases*, SIGMOD 2008.
 
 ### Flexcoin and Poloniex (2014): races that emptied the vault (postmortem)
 
-- **Context.** Two Bitcoin exchanges in March 2014, web applications storing balances in a database.
-- **Problem.** Transfer/withdrawal code read the balance, checked it, then wrote the new balance,
+- **Context:** Two Bitcoin exchanges in March 2014, web applications storing balances in a database.
+- **Problem:** Transfer/withdrawal code read the balance, checked it, then wrote the new balance,
   without isolation preventing concurrent requests from all passing the check. Attackers sent many
   simultaneous requests. Flexcoin reported losing 896 BTC and shut down; Poloniex reported losing
   about 12% of its bitcoin holdings as balances went negative.
-- **What they did.** Flexcoin closed. The fix is any tool of section 10: an atomic conditional
+- **What they did:** Flexcoin closed. The fix is any tool of section 10: an atomic conditional
   `UPDATE` with a row-count check, `FOR UPDATE`, `CHECK (balance >= 0)`, or SERIALIZABLE with
   retries. It is section 5's "Lost update" row and the RC line of the contention figure (15.8% of
   increments lost at 20 hot rows).
-- **Trade-off / what it cost.** The fix costs a row lock for one statement; the bug cost the business.
-- **Lesson for your interviews.** "A read-check-write on money under READ COMMITTED is a race an
+- **Trade-off / what it cost:** The fix costs a row lock for one statement; the bug cost the business.
+- **Lesson for your interviews:** "A read-check-write on money under READ COMMITTED is a race an
   attacker can drive with parallel requests; I make it one atomic statement and add a constraint."
   The ACIDRain paper found the same bug class in popular open-source e-commerce applications
   running at default isolation levels.
-- **Source.** Warszawski & Bailis, *ACIDRain: Concurrency-Related Attacks on Database-Backed Web
+- **Source:** Warszawski & Bailis, *ACIDRain: Concurrency-Related Attacks on Database-Backed Web
   Applications*, SIGMOD 2017 (discusses both incidents).
 
 ### Uber: from PostgreSQL to MySQL (2016)
 
-- **Context.** Uber's early back end ran on PostgreSQL; they were building Schemaless, a sharded
+- **Context:** Uber's early back end ran on PostgreSQL; they were building Schemaless, a sharded
   layer, on MySQL.
-- **Problem.** At their write rates: each update creates a tuple at a new address, so every
+- **Problem:** At their write rates: each update creates a tuple at a new address, so every
   secondary index gets a new entry unless the update is HOT (section 2); physical WAL replication
   was bandwidth-heavy across data centres; MVCC on replicas forced a choice between cancelling long
   replica queries and bloating the primary; major upgrades were hard; process-per-connection was
   expensive (section 11).
-- **What they did.** Moved to InnoDB, whose secondary indexes reference the primary key (updates
+- **What they did:** Moved to InnoDB, whose secondary indexes reference the primary key (updates
   to non-indexed columns leave them alone) and whose logical replication works across versions.
-- **Trade-off / what it cost.** InnoDB has its own costs (two B-tree lookups per secondary-index
+- **Trade-off / what it cost:** InnoDB has its own costs (two B-tree lookups per secondary-index
   read, undo purge lag); the PostgreSQL community published detailed responses, and later releases
   addressed some points (logical replication in PostgreSQL 10). A multi-year migration.
-- **Lesson for your interviews.** "MVCC and index design set write amplification; for an
+- **Lesson for your interviews:** "MVCC and index design set write amplification; for an
   update-heavy, index-heavy table I check HOT-update rates or prefer primary-key-referencing
   secondary indexes."
-- **Source.** Evan Klitzke, *Why Uber Engineering Switched from Postgres to MySQL*, Uber
+- **Source:** Evan Klitzke, *Why Uber Engineering Switched from Postgres to MySQL*, Uber
   Engineering blog, 2016.
 
 ### Instagram: logical shards and IDs that encode the shard (2012)
 
-- **Context.** A small team on PostgreSQL with fast-growing photo and like tables.
-- **Problem.** Data outgrew one primary; IDs had to be unique and time-sortable without a central
+- **Context:** A small team on PostgreSQL with fast-growing photo and like tables.
+- **Problem:** Data outgrew one primary; IDs had to be unique and time-sortable without a central
   ticket server.
-- **What they did.** Several thousand *logical* shards (PostgreSQL schemas) on far fewer physical
+- **What they did:** Several thousand *logical* shards (PostgreSQL schemas) on far fewer physical
   servers, so rebalancing moves whole shards. 64-bit IDs: 41 bits of milliseconds since a custom
   epoch, 13 bits of shard id, 10 bits of per-shard sequence, generated in PL/pgSQL.
-- **Trade-off / what it cost.** Cross-shard queries moved to the application; the logical shard
+- **Trade-off / what it cost:** Cross-shard queries moved to the application; the logical shard
   count was fixed up front.
-- **Lesson for your interviews.** "Many more logical shards than machines, and the shard id inside
+- **Lesson for your interviews:** "Many more logical shards than machines, and the shard id inside
   the primary key so routing needs no lookup" ([`../partitioning/`](../partitioning/),
   [`../interviews/04-unique-id-generator.md`](../interviews/04-unique-id-generator.md)).
-- **Source.** *Sharding & IDs at Instagram*, Instagram Engineering blog, 2012.
+- **Source:** *Sharding & IDs at Instagram*, Instagram Engineering blog, 2012.
 
 ### Notion: sharding a PostgreSQL monolith by workspace (2021)
 
-- **Context.** Every Notion block lived in one PostgreSQL database growing very fast.
-- **Problem.** Shrinking CPU/I-O headroom and, per their post, VACUUM falling behind with
+- **Context:** Every Notion block lived in one PostgreSQL database growing very fast.
+- **Problem:** Shrinking CPU/I-O headroom and, per their post, VACUUM falling behind with
   transaction-id wraparound looming (section 8): existential for a single primary.
-- **What they did.** Application-level sharding: 480 logical shards on 32 physical databases,
+- **What they did:** Application-level sharding: 480 logical shards on 32 physical databases,
   keyed by workspace id so transactions stay in one shard; migration by double-writes, backfill,
   verification, then cut-over.
-- **Trade-off / what it cost.** Harder cross-workspace queries; routing and migration tooling built
+- **Trade-off / what it cost:** Harder cross-workspace queries; routing and migration tooling built
   in-house. A later post describes re-sharding onto more machines, made easier by logical shards.
-- **Lesson for your interviews.** "Shard by the tenant boundary transactions already respect, use
+- **Lesson for your interviews:** "Shard by the tenant boundary transactions already respect, use
   many logical shards, and migrate with double-writes plus verification."
-- **Source.** Garrett Fidalgo, *Herding elephants: Lessons learned from sharding Postgres at
+- **Source:** Garrett Fidalgo, *Herding elephants: Lessons learned from sharding Postgres at
   Notion*, Notion blog, 2021.
 
 ### Figma: vertical partitioning first, horizontal sharding second (2023, 2024)
 
-- **Context.** Figma ran on one large Amazon RDS PostgreSQL instance; their 2024 post says the
+- **Context:** Figma ran on one large Amazon RDS PostgreSQL instance; their 2024 post says the
   database stack grew almost 100× since 2020.
-- **Problem.** Approaching the biggest instance and single-primary limits.
-- **What they did.** First, *vertical partitioning*: groups of related tables moved to their own
+- **Problem:** Approaching the biggest instance and single-primary limits.
+- **What they did:** First, *vertical partitioning*: groups of related tables moved to their own
   databases (section 12, step 4). Then *horizontal sharding* on RDS PostgreSQL: tables sharing a
   shard key grouped into "colos", a query-routing proxy (DBProxy) that parses SQL, and *logical*
   sharding (per-shard views) to validate the application before moving data physically.
-- **Trade-off / what it cost.** Limits on cross-shard joins and transactions, a new critical
+- **Trade-off / what it cost:** Limits on cross-shard joins and transactions, a new critical
   service, and a long incremental program instead of a riskier move to a new database.
-- **Lesson for your interviews.** "Do the cheap moves in order (tune, scale up, split table
+- **Lesson for your interviews:** "Do the cheap moves in order (tune, scale up, split table
   groups, shard), and make the application shard-aware before the data moves."
-- **Source.** *The growing pains of database architecture* (Figma blog, 2023); *How Figma's
+- **Source:** *The growing pains of database architecture* (Figma blog, 2023); *How Figma's
   databases team lived to tell the scale* (Figma blog, 2024).
 
 ### GitHub: online schema changes without triggers (gh-ost, 2016)
 
-- **Context.** Large MySQL clusters with busy tables that must stay online during `ALTER TABLE`.
-- **Problem.** Trigger-based tools (pt-online-schema-change and similar) copy writes to a "ghost"
+- **Context:** Large MySQL clusters with busy tables that must stay online during `ALTER TABLE`.
+- **Problem:** Trigger-based tools (pt-online-schema-change and similar) copy writes to a "ghost"
   table synchronously inside each transaction; on busy tables the triggers added load and lock
   contention and could not be paused cleanly.
-- **What they did.** gh-ost copies rows in chunks and applies ongoing changes by tailing the
+- **What they did:** gh-ost copies rows in chunks and applies ongoing changes by tailing the
   row-based binary log asynchronously; it throttles on replica lag, pauses, can be tested on a
   replica, and controls the final cut-over.
-- **Trade-off / what it cost.** Needs row-based binlogs and another moving part; the ghost table
+- **Trade-off / what it cost:** Needs row-based binlogs and another moving part; the ghost table
   trails until cut-over.
-- **Lesson for your interviews.** "Schema changes are production operations: online tools
+- **Lesson for your interviews:** "Schema changes are production operations: online tools
   (gh-ost, pg_repack) or expand/contract migrations, never a locking `ALTER` on a hot table."
-- **Source.** Shlomi Noach, *gh-ost: GitHub's online schema migration tool for MySQL*, GitHub
+- **Source:** Shlomi Noach, *gh-ost: GitHub's online schema migration tool for MySQL*, GitHub
   blog, 2016.
 
 ## 14. Principal-level lens
