@@ -1,0 +1,1314 @@
+# Estimation: back-of-the-envelope math, queueing and tail latency
+
+Every system-design answer rests on a handful of numbers: how many requests per second, how
+many bytes per day, how busy each machine is, how slow the slowest 1% of requests are, how many
+nines the whole thing can promise. This folder builds the tools to get those numbers right from
+scratch: a unit-aware estimator that keeps its arithmetic visible, a discrete-event queueing
+simulator that verifies M/M/1, M/M/c (Erlang C), M/D/1, M/G/1 (Pollaczek-Khinchine) and Kingman's
+formula, a tail-latency lab for fan-out and hedged requests, and an availability/durability
+calculator checked against brute force over every component state. No SimPy, no queueing
+library, no spreadsheet: you see every line, and `estimation_check.py` proves every formula in
+this README against a simulation.
+
+> **Prerequisite:** none (high-school probability). This is the first module; later ones build
+> on it: [`../networking/`](../networking/), [`../caching/`](../caching/),
+> [`../reliability/`](../reliability/), [`../observability/`](../observability/),
+> [`../principal/`](../principal/).
+>
+> **Used by:** every interview design's "back-of-the-envelope" section, especially
+> [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md),
+> [`../interviews/05-news-feed.md`](../interviews/05-news-feed.md),
+> [`../interviews/06-chat-system.md`](../interviews/06-chat-system.md),
+> [`../interviews/10-video-streaming.md`](../interviews/10-video-streaming.md),
+> [`../interviews/16-metrics-monitoring.md`](../interviews/16-metrics-monitoring.md),
+> [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md) and
+> [`../interviews/25-distributed-cache.md`](../interviews/25-distributed-cache.md).
+
+## Files
+
+| File | What it teaches |
+|------|-----------------|
+| `estimate.py` | Units and formatters (`human_bytes`, `human_time`, `human_bits`) with their inverse `parse_quantity`; the classic and 2020s latency tables; `min_rtt_ms` (light in fiber); rules of thumb with their error; `servers_needed` (utilization target, zone loss, N+2); `Calc`, a recorded estimate, and three worked examples (`twitter_like`, `chat_app`, `video_site`). |
+| `queue_sim.py` | `Dist` (exponential, deterministic, Erlang, hyperexponential, lognormal with a chosen cv); closed forms `mm1`, `erlang_c`, `mmc_wq`, `mg1_wq` (Pollaczek-Khinchine), `kingman_wq` and the inverse `max_load_for_slo`; two simulators: `fcfs_waits` (Lindley's recursion) and `event_sim` (event heap, FIFO/LIFO, integrates n(t) for Little's law). |
+| `tail.py` | `Leaf` (lognormal body + rare slow mode), `p_any_slow`, `fanout_quantile`, `fanout_sim`, `hedged_sim` (independent copies), `cluster_sim` (20 FCFS servers, hedging with an optional budget), and the naive p99 estimators used as negative controls. |
+| `availability.py` | The nines (`downtime`), `series`/`parallel`/`k_of_n`, block diagrams evaluated by formula (`availability`) and over all 2^n states (`brute_force`), `steady_state`, durability (`mttdl_exact`, `mttdl_approx`, `simulate_mttdl`) and correlated loss (`p_loss_random` vs `p_loss_copysets`). |
+| `estimation_check.py` | 30 checks in ~10 s: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
+| `queue_visual.py` | Terminal walkthrough: an M/M/1 queue event by event, a Gantt chart, Little's law checked on that run, the hockey stick, pooling. |
+| `make_figures.py` → `images/` | Draws the eight figures in this README from the code above (~50 s). |
+
+### Suggested order
+
+1. Read sections 1–3 (why estimate, latency numbers, units). Run
+   `python estimation/estimate.py` (<1 s) and compare its tables with sections 2–4.
+2. Read section 4 (the recipe and three worked examples). Change one assumption in
+   `twitter_like()` (e.g. 0.5 → 2 posts per user per day) and rerun: see which rows move.
+3. Run `python estimation/queue_visual.py` and press Enter through it (~1 s of compute): one
+   queue, event by event, and Little's law on the spot. Then read section 5.
+4. Read sections 6–8 and run `python estimation/queue_sim.py` (~10 s); read `queue_sim.py`:
+   formulas, then `fcfs_waits`, then `event_sim`.
+5. Read section 9 and run `python estimation/tail.py` (~10 s): fan-out, hedging, the hedge
+   storm.
+6. Read sections 10–11 and run `python estimation/availability.py` (<1 s).
+7. Run `python estimation/estimation_check.py`: every claim so far, verified in ~10 s.
+8. Read section 12 (capacity planning), then the case studies and the principal-level lens
+   (sections 13–14).
+9. Answer the interview questions (section 16) out loud, then do the exercises (section 17).
+
+To redraw the pictures: `python estimation/make_figures.py`. Run everything from the repo root.
+On Windows set `$env:PYTHONIOENCODING="utf-8"` first.
+
+---
+
+## 1. Why estimate: numbers decide architectures
+
+An interviewer who asks "how many servers?" doesn't care whether the answer is 140 or 160. They
+care whether you know it's ~150 and not ~15 or ~15,000, because each of those is a different
+system:
+
+| Your estimate says | The design that follows |
+|---|---|
+| 50 writes/s, 20 GB total | One relational database with a replica. Done. Sharding would be over-engineering. |
+| 50,000 writes/s, 50 TB/year | Partitioning is unavoidable ([`../partitioning/`](../partitioning/)); pick the key now. |
+| 1 Tb/s of egress | Bandwidth, not compute, is the bill; you need a CDN ([`../networking/`](../networking/)). |
+| A 2 GB working set | It fits in RAM on one box; a cache is cheap ([`../caching/`](../caching/)). |
+| 10 ms of budget, 3 cross-region hops | Physically impossible (section 2); change the requirement or the topology. |
+
+An estimate is a chain of multiplications with a unit on every factor. It is worth exactly as
+much as its weakest assumption, so the craft is: (1) write each assumption down, (2) round
+aggressively so the arithmetic stays in your head, (3) sanity-check the result against something
+you know, and (4) say which assumption the design is most sensitive to.
+
+The module covers rates and sizes (sections 3–4), latency under load (5–9: where most
+candidates hand-wave, and where a server at 90% utilization is not "10% from full" but 5× slower
+than at 50%) and reliability (10–12).
+
+**When not to estimate:** when you can measure. A one-hour load test beats a day of queueing
+theory. Estimation is for decisions *before* the system exists (interviews, design reviews,
+build-vs-buy) and for sanity-checking measurements after.
+
+## 2. Latency numbers every engineer should know
+
+**The problem:** you can't design a 100 ms page if you don't know that a disk seek is 10 ms and a
+cross-continent round trip is 150 ms. `estimate.py` prints the classic table (circulated by
+Jeff Dean and Peter Norvig around 2010) with a "human scale" column in which an L1 hit takes one
+second: then a main-memory reference takes 3.3 minutes, an SSD random read 3.5 days, a
+datacenter round trip 11.6 days, a disk seek 231 days and a California-Netherlands round trip
+9.5 years. That is how you should *feel* these numbers.
+
+![Latency numbers, classic and modern](images/latency_numbers.png)
+
+**What to look at:** nine orders of magnitude on one axis: left the classic table, right
+`LATENCY_MODERN`, rough 2020s values for commodity cloud hardware. Three things changed and
+three didn't. *Changed:* NVMe flash improved random-read *latency* only
+modestly (tens to ~100 µs for a 4 KB read; we use 80 µs) but throughput enormously (hundreds of
+thousands of IOPS, several GB/s sequential) through parallelism; 100 Gb/s NICs cut the serialization time of 1 KB from 10 µs to ~80 ns,
+so in-datacenter round trips are now dominated by software (kernel, TLS, RPC framework,
+queueing), typically 100–500 µs within an availability zone and ~1 ms across zones; memory
+bandwidth grew, so reading 1 MB from RAM is tens of µs. *Didn't change:* a DRAM reference is
+still ~100 ns, a hard-disk seek is still milliseconds, and the speed of light hasn't moved.
+
+**The speed-of-light floor.** Light in fiber covers about 200 km per millisecond (two thirds of
+*c*), so `min_rtt_ms(distance)` = 2 × distance / 200. New York ↔ London is ~5,570 km: at least
+**56 ms** round trip in an ideal straight fiber; real paths add detours and routers, and
+measured RTTs are typically 70–80 ms. A 4,000 km US coast-to-coast path has a 40 ms floor
+(~60–70 ms measured). No protocol or code change beats this: if your design needs synchronous
+cross-region writes, every write pays it (the cost of consensus across regions in
+[`../consensus/`](../consensus/)).
+
+**How to use the table** (ratios matter more than absolutes):
+
+- A hit in process memory (~100 ns) vs a network cache (~200 µs round trip) is a factor of
+  2,000: that is why hot keys get a local cache ([`../caching/`](../caching/)).
+- Sequential beats random by orders of magnitude on every medium. 1 MB sequential from an HDD
+  (~5 ms at 200 MB/s) costs the same as *one* seek. That single fact gives you log-structured
+  storage engines ([`../storage_engines/`](../storage_engines/)) and Kafka's append-only log
+  ([`../messaging/`](../messaging/)).
+
+**Jeff Dean's worked example** (from his 2009 LADIS keynote; see case study 13.3): render a page
+of 30 image thumbnails of 256 KB each from disk. Design A reads them one after another:
+30 seeks × 10 ms + 30 × 256 KB / 30 MB/s ≈ 300 + 256 ms ≈ **560 ms**. Design B issues all 30
+reads in parallel to different disks: one seek + one transfer ≈ 10 + 8.5 ms ≈ **18 ms**. Thirty
+seconds of arithmetic, a 30× difference, no code. (Design C caches thumbnails in memory and does even better; estimating the cache size is
+section 4's job.)
+
+**When not to trust the table:** when you can benchmark. These are planning numbers; a loaded
+NVMe device, a noisy neighbour or a GC pause can be 10× off. Measure, then use the table to
+tell whether the measurement makes sense.
+
+## 3. Powers of two, units and rules of thumb
+
+**The problem:** half of all estimation errors are unit errors: bits vs bytes, GB vs GiB, per day
+vs per second, peak vs average. `estimate.py` makes units explicit and its check proves the
+formatters and parser round-trip (`parse_quantity(human_bytes(x)) == x` within 0.48% for 9,000
+random values from 1 ns to 10^21 bytes: three significant digits).
+
+| Power | Approx | Name | Typical thing of that size |
+|---|---|---|---|
+| 2^10 | 10^3 | KiB (≈ KB) | a short JSON document |
+| 2^20 | 10^6 | MiB (≈ MB) | a photo |
+| 2^30 | 10^9 | GiB (≈ GB) | an hour of HD video |
+| 2^40 | 10^12 | TiB (≈ TB) | one large HDD |
+| 2^50 | 10^15 | PiB (≈ PB) | a large data warehouse |
+| 2^60 | 10^18 | EiB (≈ EB) | a hyperscale object store |
+
+**Sizes worth memorising:** an int64 or timestamp 8 B; a UUID 16 B (36 chars as text); IPv4 4 B,
+IPv6 16 B; a short post with metadata a few hundred bytes; a photo 100 KB–few MB; an hour of
+video at 5 Mb/s 2.25 GB.
+
+**Rules of thumb and their actual error**, as printed by `estimate.py`:
+
+| Rule | Exact value | Error of the rule |
+|---|---|---|
+| 1 day ≈ 10^5 s | 86,400 s | **+15.7%** |
+| 1 year ≈ 3 × 10^7 s | 31,536,000 s | −4.9% |
+| 2^10 ≈ 10^3 | 1,024 | −2.3% |
+| 2^30 ≈ 10^9 (GiB vs GB) | 1,073,741,824 | −6.9% |
+| 2^40 ≈ 10^12 (TiB vs TB) | 1,099,511,627,776 | −9.1% |
+| 1 M requests/day ≈ 12 QPS | 11.57 QPS | +3.7% |
+
+"1 day ≈ 10^5 s" is 16% off: fine (other assumptions are worse) but worth saying. The GiB/GB
+gap grows with each power: 7% at giga, 9% at tera, 13% at exa.
+
+**Bits vs bytes.** Network bandwidth is quoted in bits per second (Gb/s), storage in bytes.
+Multiply by 8. A "10 Gb NIC" moves at most 1.25 GB/s; 1 PB/day of egress is 1e15 × 8 / 86,400 ≈
+**93 Gb/s** average. `human_bits()` takes bytes/s and prints bits/s so you can't forget.
+
+**Requests per day to QPS:** divide by 86,400 (or 10^5 in your head): 1 M/day ≈ 12 QPS,
+100 M/day ≈ 1,160 QPS, 1 B/day ≈ 11,600 QPS, 10 B/day ≈ 116,000 QPS.
+
+**Peak vs average.** Human traffic is diurnal: the busiest hour is typically 2–3× the daily
+average for a single-region product, less for a global one whose time zones overlap. Event
+traffic is spikier: case study 13.4 shows a 25× tweet-rate spike over the average. Always size
+for peak (and say which peak), but compute storage from the average.
+
+**When not to round:** in long chains (fan-out × replicas × retention × growth) errors compound;
+keep two significant digits and round only the answer.
+
+## 4. The estimation recipe, with three worked examples
+
+**The problem:** a blank whiteboard and "estimate the scale". Without a recipe you forget a
+dimension (usually bandwidth or replication) or mix per-day and per-second numbers. The recipe:
+
+```mermaid
+flowchart LR
+    A["Users<br/>DAU, actions/user/day"] --> B["Requests/day<br/>reads and writes separately"]
+    B --> C["Average QPS<br/>divide by 86,400"]
+    C --> D["Peak QPS<br/>times 2-3, or more for events"]
+    B --> E["Storage/day<br/>writes x bytes"]
+    E --> F["Storage/year<br/>x 365 x replicas x years"]
+    D --> G["Bandwidth<br/>QPS x bytes, x8 for bits"]
+    D --> H["Machines<br/>peak / per-machine QPS / util<br/>+ zone loss + N+2"]
+    E --> I["Cache<br/>hot fraction of working set"]
+```
+
+Then **sanity-check**: compare with something you know (one server does ~10^3–10^5 simple
+requests/s; one SSD stores a few TB; one NIC moves ~10–100 Gb/s), and **name the dominant
+cost** (storage, egress, or compute): that's where design effort should go.
+
+`estimate.py` encodes the recipe as a `Calc` whose rows keep their arithmetic (the right-hand
+column below), and the capacity step is a function, not a guess:
+
+```python
+# estimate.py
+def servers_needed(peak, per_server, target_util=0.7, zones=1, spares=2):
+    base = math.ceil(peak / (per_server * target_util))
+    if zones > 1:
+        base = zones * math.ceil(base / (zones - 1))   # survive losing a whole zone
+    return base + spares                               # N+2
+```
+
+The check compares `servers_needed` with a brute-force search over 500 random cases (smallest
+multiple of `zones` that still carries peak after losing a zone).
+
+### 4.1 Example 1: a Twitter-like timeline service
+
+Output of `python estimation/estimate.py` (assumptions are in the right column; change them and
+rerun):
+
+```
+Example 1: a Twitter-like timeline service
+  DAU                               200 M   assumption
+  posts/day                         100 M   0.5 posts per user per day
+  timeline loads/day               2.00 B   10 timeline loads per user per day
+  avg write QPS                  1.16 k/s   posts/day / 86,400
+  avg read QPS                   23.1 k/s   loads/day / 86,400
+  peak write QPS                 3.47 k/s   x3 daily peak (events: x10-30)
+  peak read QPS                  69.4 k/s   x3 daily peak
+  fan-out inserts/s               231 k/s   avg write QPS x 200 followers (push model)
+  text bytes/day                  30.0 GB   300 B per post incl. metadata
+  media bytes/day                 20.0 TB   20% of posts carry 1 MB
+  storage/year (x3 replicas)      21.9 PB   (text + media) x 365 x 3
+  API egress                    1.11 Gb/s   avg read QPS x 20 posts x 300 B
+  media egress (CDN)             370 Gb/s   avg read QPS x 10 images x 200 KB
+  timeline cache                  1.28 TB   DAU x 800 post ids x 8 B
+  read servers                         89   peak / (2k QPS x 0.6), 3 zones, N+2
+```
+
+What the numbers tell you:
+
+- **Reads outnumber writes 20:1**, so the read path gets the engineering: precomputed timelines
+  in a cache, the classic news-feed design ([`../interviews/05-news-feed.md`](../interviews/05-news-feed.md)).
+- **Fan-out on write turns 1.16k posts/s into 231k timeline inserts/s.** That forces the
+  push/pull hybrid: a 50 M-follower account would cost 50 M inserts per post, so celebrities
+  are pulled at read time.
+- **Media is 99.85% of the bytes** (20 TB/day vs 30 GB of text): text goes to a sharded
+  database, media to object storage behind a CDN ([`../blob_storage/`](../blob_storage/)), and
+  erasure coding instead of 3× replication would cut 21.9 PB/year to ~10 PB (section 11).
+- **Egress is CDN-sized (370 Gb/s) while the API is 1.11 Gb/s**, and the timeline cache (ids
+  only, 1.28 TB) is a few dozen nodes ([`../caching/`](../caching/)).
+
+### 4.2 Example 2: a chat app
+
+```
+Example 2: a chat app
+  DAU                               500 M   assumption
+  messages/day                     20.0 B   40 messages sent per user per day
+  avg message QPS                 231 k/s   messages/day / 86,400
+  peak message QPS                463 k/s   x2 evening peak
+  deliveries/s at peak            694 k/s   x1.5 recipients on average (groups)
+  message bytes/day               4.00 TB   200 B (100 B text + metadata)
+  storage/year (x3 replicas)      4.38 PB   x 365 x 3
+  concurrent connections            150 M   30% of DAU online at peak
+  connection memory               9.60 TB   64 KB per connection (buffers, TLS)
+  connection servers                  752   500k conns/server x 0.6, 3 zones, N+2
+  bandwidth in at peak           741 Mb/s   peak QPS x 200 B (+ TLS/framing)
+  message servers                     149   (1 write + 1.5 deliveries) x peak / (20k ops x 0.6)
+```
+
+The dominant resource is **concurrent connections**, not QPS or bytes: 150 M sockets at 64 KB
+is 9.6 TB of memory over ~750 servers, while message bandwidth is under 1 Gb/s. The design work
+is in the stateful connection tier ([`../interviews/06-chat-system.md`](../interviews/06-chat-system.md),
+[`../networking/`](../networking/)), and the most sensitive assumption is connections per
+server: WhatsApp engineers publicly reported over 2 million on one tuned server in 2012, which
+would shrink the tier 4×. Saying that out loud shows you know which knob matters.
+
+### 4.3 Example 3: a video-sharing site
+
+```
+Example 3: a video-sharing site
+  hours uploaded/day                       720 k   500 hours per minute
+  bytes per uploaded hour                6.48 GB   ladder 5+2.5+1+0.6+0.3 Mb/s x 3,600 s + 2.25 GB original
+  new storage/day                        4.67 PB   hours/day x bytes/hour
+  storage/year (x1.4 erasure coded)      2.38 EB   x 365 x 1.4 (RS-style overhead)
+  hours watched/day                       1.00 B   assumption: ~1 billion hours/day
+  avg concurrent streams                  41.7 M   watch-seconds/day / 86,400 (Little's law)
+  avg egress                            104 Tb/s   streams x 2.5 Mb/s
+  peak egress                           208 Tb/s   x2 evening peak
+  edge servers (100 Gb/s each)            2.98 k   peak / (100 Gb/s x 0.7), before zone redundancy
+  transcode CPU-hours/day                 14.4 M   5 renditions x 4 CPU-hours per video hour
+```
+
+Both headline assumptions are public orders of magnitude: YouTube has said that more than 500
+hours of video are uploaded every minute and that people watch over a billion hours a day.
+Video is an infrastructure problem: **2.4 EB/year** of new storage even with erasure coding
+(cold renditions move to cheaper tiers) and **~200 Tb/s** of peak egress, which must come from
+thousands of edge caches inside ISPs ([`../interviews/10-video-streaming.md`](../interviews/10-video-streaming.md)).
+"Concurrent streams = watch-seconds per day / 86,400" is Little's law (next section) in disguise.
+Popularity is skewed, so most egress comes from a small hot set that fits in edge caches.
+
+## 5. Little's law: the one formula you can't get wrong
+
+**The problem:** how many requests are in flight? How big should the connection pool be? How
+many threads? How long is the queue? All the same question, and it has an exact answer:
+
+```math
+L = \lambda \cdot W
+```
+
+The average number of items in a system ($L$) equals the arrival rate ($\lambda$) times the
+average time each item spends inside ($W$). It holds for any arrival process, any service-time
+distribution, any number of servers and any queue discipline, as long as the system is stable
+(items don't accumulate forever).
+
+**Proof sketch (the area argument).** Draw $n(t)$, the number of items in the system, over a
+long window $[0, T]$. Each item contributes a horizontal strip of height 1 and length equal to
+its time in system, so the area under $n(t)$ is the sum of all times in system:
+
+```math
+\int_0^T n(t)\,dt = \sum_{i=1}^{N} W_i
+\quad\Longrightarrow\quad
+\underbrace{\frac{1}{T}\int_0^T n(t)\,dt}_{L}
+= \underbrace{\frac{N}{T}}_{\lambda} \cdot \underbrace{\frac{1}{N}\sum_{i=1}^{N} W_i}_{W}
+```
+
+That is the whole proof (Little's 1961 paper made it rigorous for limits). `queue_visual.py`
+shows it on 12 customers of an M/M/1 queue. Each line is one event, and the last column is the
+running area under $n(t)$:
+
+```
+   step   time   event            in service   waiting            n(t)   area under n(t)
+      1    0.34   #1 arrives       #1           -                  #          0.00
+      2    0.47   #2 arrives       #1           #2                 ##         0.14
+      3    1.10   #3 arrives       #1           #2 #3              ###        1.40
+      ...
+     24   13.57   #12 departs      (idle)       -                  -         54.11
+
+3. Little's law, checked on this run
+   area under n(t) from 0 to 13.57           = 54.1139
+   sum of every customer's time in system      = 54.1139   (same thing, counted per customer)
+   L = area / T = 3.988;  lambda = n / T = 0.884;  W = 4.509;  lambda * W = 3.988
+```
+
+`event_sim()` integrates $n(t)$ in its event loop (`area_l += in_sys * (t - last)`),
+independently of the per-customer times, and the check confirms $L = \lambda W$ and
+$L_q = \lambda W_q$ to 8e-15 in four very different simulations (FIFO and LIFO, 1 to 4 servers,
+deterministic to hyperexponential distributions). It is an accounting identity, not an
+approximation.
+
+**Uses (each is one multiplication):**
+
+| Question | $\lambda$ | $W$ | $L = \lambda W$ |
+|---|---|---|---|
+| Concurrent requests in a service | 10,000 req/s | 50 ms | **500** in flight |
+| Threads needed, thread-per-request server | 10,000 req/s | 200 ms (slow backend) | **2,000** threads (~2 GB of 1 MB stacks: go async) |
+| DB connections busy on average | 2,000 queries/s | 5 ms | **10** connections (size the pool with section 7) |
+| Concurrent video streams | 1 B hours/day = 41,667 h/h | — | **41.7 M** streams (example 3) |
+| Messages sitting in a queue | 5,000 msg/s | 2 s end-to-end lag | **10,000** messages in the queue |
+| Bytes in flight on a link (bandwidth-delay product) | 10 Gb/s | 80 ms RTT | **100 MB** must be unacknowledged to fill the pipe |
+
+The last row (the bandwidth-delay product) is why TCP windows must be large on long fat links
+([`../networking/`](../networking/)). Read the table backwards too: a pool of 10 connections
+with 5 ms queries can never exceed 10 / 0.005 = 2,000 queries/s. **Throughput is concurrency
+divided by latency**, which is why a latency regression in a dependency caps your throughput
+(the pool fills with slow calls) and then cascades.
+
+**When not to use it:** for percentiles (it is about averages) or for a system that is not in
+steady state (a queue that grows without bound). It also doesn't tell you $W$; queueing theory
+does.
+
+## 6. Queueing I: M/M/1 and the hockey stick
+
+**The problem:** your service takes 1 ms of CPU per request and the server is 80% busy. What is
+the latency? Not 1 ms: on average 5 ms, and the p99 is 23 ms. This section derives why.
+
+**Notation (Kendall).** A/S/c = arrivals / service / servers; M = Markovian (Poisson or
+exponential), D = deterministic, G = general. M/M/1: Poisson arrivals at rate $\lambda$,
+exponential service at rate $\mu$, utilization $\rho = \lambda/\mu < 1$.
+
+**Derivation.** The number in system is a birth-death chain: up at rate $\lambda$, down at rate
+$\mu$. In steady state the flow across each cut balances, $\lambda P_n = \mu P_{n+1}$, so
+$P_n = (1-\rho)\rho^n$: a geometric distribution. Then:
+
+```math
+\begin{aligned}
+L &= \sum_n n P_n = \frac{\rho}{1-\rho}
+&&\text{(mean number in system)} \\
+W &= \frac{L}{\lambda} = \frac{1}{\mu - \lambda} = \frac{1/\mu}{1-\rho}
+&&\text{(Little's law: mean time in system)} \\
+W_q &= W - \frac{1}{\mu} = \frac{\rho}{\mu - \lambda}
+&&\text{(mean wait before service)} \\
+P(\text{time in system} > t) &= e^{-(\mu-\lambda)t}
+\;\Rightarrow\; t_{q} = \frac{-\ln(1-q)}{\mu - \lambda}
+&&\text{(so } p99 = \tfrac{\ln 100}{\mu-\lambda} \approx \tfrac{4.6}{\mu-\lambda}\text{)}
+\end{aligned}
+```
+
+**The numbers** (service time 1 ms; from `queue_sim.py`, 300,000 simulated customers per row):
+
+| $\rho$ | Mean wait, formula | Mean wait, simulated | Time in system | p99, formula | p99, simulated |
+|---|---|---|---|---|---|
+| 0.50 | 1.00 ms | 1.01 ms | 2 ms | 9.2 ms | 9.1 ms |
+| 0.70 | 2.33 ms | 2.36 ms | 3.3 ms | 15.4 ms | 15.4 ms |
+| 0.80 | 4.00 ms | 4.08 ms | 5 ms | 23.0 ms | 23.6 ms |
+| 0.90 | 9.00 ms | 9.67 ms | 10 ms | 46.1 ms | 53.5 ms |
+| 0.95 | 19.0 ms | 21.3 ms | 20 ms | 92.1 ms | 111 ms |
+
+The check verifies mean and p99 within 5% at $\rho$ = 0.5, 0.7, 0.8 (at 0.8: 4.04 vs 4.00 and
+23.9 vs 23.0). At 0.9+ the simulation is visibly off, itself a lesson: near saturation the
+queue's memory (relaxation time) grows like $1/(1-\sqrt{\rho})^2$, so **a load test at 90%
+must run far longer than one at 50% to give a stable p99.**
+
+![The hockey stick](images/hockey_stick.png)
+
+**What to look at:** latency divided by service time on a log scale, formula lines and
+simulated points. From 50% to 80% utilization the mean goes from 2× to 5× the service time;
+from 80% to 95% it goes from 5× to 20×. The p99 curve is the mean curve shifted up by a factor
+of $\ln 100 \approx 4.6$ (exponential tail). In the shaded knee, a 5% load increase doubles
+latency: this is why capacity plans target 50–70% utilization for latency-sensitive services
+and why "the CPU is only at 85%" is not reassuring.
+
+**Why it explodes.** Waiting is caused by *variability*: with arrivals exactly every 1.25 ms and
+service exactly 1 ms, nobody would ever wait at 80%. Queues form when requests bunch up or one
+is long, and the server needs spare capacity to drain them: 20% at 80% load, 5% at 95%, so
+bursts take 4× longer to clear and start to overlap. In `queue_visual.py`'s Gantt chart,
+customer #3 takes 4.4 time units and #4, #5, #6 wait 5–6 units each behind it.
+
+**When the model is wrong:** real arrivals are burstier than Poisson and service times
+heavier-tailed than exponential (section 8); servers have many cores (section 7); and clients
+time out and retry, which can make overload self-sustaining (metastable failure,
+[`../reliability/`](../reliability/)).
+
+## 7. Queueing II: M/M/c, Erlang C and why pooling wins
+
+**The problem:** you have 4 servers at 80% each. Should each have its own queue (requests
+randomly assigned) or should one queue feed all four (any free server takes the next request)?
+
+**Erlang C.** For $c$ servers with offered load $a = \lambda/\mu$ Erlangs ($\rho = a/c$), the
+probability that an arriving request has to wait is
+
+```math
+C(c, a) = \frac{\dfrac{a^c}{c!}\,\dfrac{c}{c-a}}{\displaystyle\sum_{k=0}^{c-1}\frac{a^k}{k!} + \frac{a^c}{c!}\,\frac{c}{c-a}},
+\qquad
+W_q = \frac{C(c,a)}{c\mu - \lambda},
+\qquad
+P(W_q > t) = C(c,a)\,e^{-(c\mu-\lambda)t}
+```
+
+`erlang_c()` computes it through the numerically stable Erlang B recursion
+($B_k = aB_{k-1}/(k + aB_{k-1})$, then $C = B/(1 - \rho(1-B))$) rather than factorials, so it
+works for thousands of servers. The check simulates M/M/4 at $\rho$ = 0.8: mean wait 0.729 vs
+formula 0.746, $P(\text{wait})$ 0.596 vs 0.596.
+
+**Pooling at the same 80% utilization** (`pooling_table(0.8)`, mean wait in service times):
+$c$ separate M/M/1 queues always wait **4.00**; one shared queue waits
+
+| Servers $c$ | 1 | 2 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|---|
+| Mean wait, shared M/M/$c$ | 4.000 | 1.778 | 0.746 | 0.286 | 0.095 | 0.025 |
+| $P(\text{wait})$ (Erlang C) | 0.800 | 0.711 | 0.596 | 0.458 | 0.305 | 0.161 |
+
+Same hardware, same load: one queue in front of 8 servers waits **14× less** than 8 separate
+queues (the check measures 4.11 vs 0.300 in simulation). With separate queues, one server can
+have a line while its neighbour idles; with a shared queue that never happens.
+
+![Pooling and how hot you can run](images/pooling.png)
+
+**What to look at:** left, mean wait vs utilization for one shared queue with 1, 2, 4, 16 and 64
+servers (lines: Erlang C; dots: simulated M/M/4). At 80% utilization the 64-server pool barely
+queues at all. Right, the inverse question solved by `max_load_for_slo()`: the highest
+utilization at which the p99 *queueing delay* stays under 1, 2, 5 or 10 service times. With
+a 2× SLO, one server may run at only **6.5%**, 8 servers at **77%**, 32 at **93.6%**, 128 at
+**98.3%** (the check simulates the 8-server case at that load and measures p99 wait 2.07 vs the
+2.0 target). Big pools can run hot; small pools can't.
+
+**Uses:**
+
+- **Connection-pool sizing.** 2,000 queries/s at 5 ms is $a = 10$ Erlangs. Erlang C gives
+  $P(\text{wait})$ = 68% with 11 connections, 10% with 15, 3.1% with 17 and 0.4% with 20. A rule
+  of thumb from call centres, *square-root staffing* $c \approx a + \beta\sqrt{a}$ with
+  $\beta \approx 1.5$–2, gives 15–17 for $a = 10$. Pool size = average concurrency (Little) plus a
+  safety margin that grows only with $\sqrt{a}$.
+- **Load balancing.** "Join the shortest queue" or least-outstanding-requests balancers
+  ([`../networking/`](../networking/)) approximate one shared queue; random or round-robin
+  assignment behaves like separate queues.
+- **Cores and threads.** A 32-core server with a shared run queue is an M/M/32-like system and
+  can run much hotter than 32 independent single-core boxes.
+
+**When not to pool:** when requests are very heterogeneous (a 10 s report query blocks short
+queries behind it: give it its own pool, a *bulkhead* in [`../reliability/`](../reliability/)),
+when the shared queue becomes a contention point or shared fate, and when isolation is the goal
+(tenants, priorities). Pooling optimizes the average; isolation protects the important tail.
+
+## 8. Queueing III: variance matters (Pollaczek-Khinchine and Kingman)
+
+**The problem:** two services both take 1 ms on average and both run at 80%. One has a mean wait
+of 2 ms and the other 10 ms. The difference is the *variance* of service time.
+
+**Pollaczek-Khinchine (M/G/1, exact).** With Poisson arrivals and any service distribution with
+mean $E[S]$ and coefficient of variation $c_s = \sigma_S / E[S]$:
+
+```math
+W_q = \frac{\rho}{1-\rho}\cdot\frac{1 + c_s^2}{2}\cdot E[S]
+```
+
+Deterministic service ($c_s = 0$) waits exactly **half** as long as exponential ($c_s = 1$); a
+service with $c_s = 2$ waits 2.5× as long as exponential. The check measures both: M/D/1 at
+$\rho$ = 0.8 waits 1.96 vs M/M/1 4.09 on the same arrival stream (ratio 0.480, formula 0.5), and
+hyperexponential service with $c_s = 2$ at $\rho = 0.7$ waits 5.86 vs P-K 5.83.
+
+**Kingman's formula (G/G/1, approximate)** generalizes to non-Poisson arrivals with coefficient
+of variation $c_a$:
+
+```math
+W_q \approx \underbrace{\frac{\rho}{1-\rho}}_{\text{utilization}} \cdot \underbrace{\frac{c_a^2 + c_s^2}{2}}_{\text{variability}} \cdot \underbrace{E[S]}_{\text{time scale}}
+```
+
+It is exact for M/G/1 ($c_a = 1$) and tight in heavy traffic. The check runs two G/G/1 queues at
+$\rho = 0.9$: smooth Erlang-4 arrivals with lognormal service ($c_a = c_s = 0.5$) wait 2.08 vs
+Kingman 2.25, and bursty hyperexponential arrivals ($c_a = 1.5$) wait 15.0 vs 14.6. For $c$
+servers, the Allen-Cunneen approximation scales the M/M/$c$ wait by the same variability factor
+(`allen_cunneen_wq()`).
+
+![Variance matters](images/kingman.png)
+
+**What to look at:** mean wait vs utilization for service-time cv of 0, 0.5, 1 and 2 (lines:
+formula; dots: simulation with 120,000 customers each). The four curves have the same shape
+(the $\rho/(1-\rho)$ hockey stick) shifted by a constant factor: at $\rho = 0.8$ the waits are
+2.0, 2.5, 4.0 and 10.0 service times. Halving the variability buys as much as a large
+utilization cut: going from cv 2 to cv 1 at 80% load saves as much wait as dropping the load from
+80% to about 62%.
+
+**What this means in practice:**
+
+- **Reduce service-time variance.** Split big requests (pagination, chunked uploads), cap work
+  per request, move slow operations (reports, exports) to their own queue, avoid GC pauses and
+  lock convoys. Every one of these lowers $c_s$.
+- **Reduce arrival burstiness.** Jitter on retries and cron jobs ([`../reliability/`](../reliability/)),
+  smoothing producers with a queue ([`../messaging/`](../messaging/)), token buckets at the edge.
+  Synchronized clients ($c_a \gg 1$) are the classic way a "70% utilized" service falls over.
+- **Queue discipline changes the tail, not the mean.** The check runs the same M/M/1 arrivals
+  through FIFO and LIFO: mean time in system 5.14 vs 5.22 (the same, as theory says for any
+  order that ignores service times) but p99 **23.8 vs 68.3**. LIFO looks terrible here, yet it is
+  used deliberately under overload (adaptive LIFO, described in Ben Maurer's "Fail at Scale",
+  ACM Queue 2015; see also [`../reliability/`](../reliability/)): when requests behind a
+  timeout are already lost, serving the newest first saves the requests that can still succeed.
+
+**When not to use these formulas:** for strongly non-stationary traffic (a flash sale is a
+transient, not a steady state; simulate it), for systems with feedback (retries, autoscaling),
+and for heavy-tailed service times with infinite variance, where the mean wait itself is
+unbounded and only percentiles from a simulation or measurement mean anything.
+
+## 9. Tail latency: percentiles, fan-out and "The Tail at Scale"
+
+**The problem:** dashboards say the average is 30 ms and users say the product is slow. Both
+are right: averages hide the slow requests, and fan-out systems are made of them.
+
+### 9.1 Why averages lie
+
+Take the leaf model in `tail.py`: 98% of calls follow a lognormal body around 10 ms; 2% hit a
+slow mode around 1 s (a GC pause, a compaction, a noisy neighbour, a cold cache). Over 100,000
+simulated calls:
+
+| Statistic | Value | What it describes |
+|---|---|---|
+| p50 | ~9 ms | the typical call |
+| mean | 29.8 ms | nobody: no call takes ~30 ms |
+| p99 | **952 ms** | the slow mode |
+| "p99 ≈ mean" | 30 ms | 33× too low |
+| "p99 ≈ mean + 2.33 σ" (normal approximation) | 368 ms | 2.6× too low |
+
+This is the module's main negative control: from a 20,000-call sample, the empirical percentile
+predicts fresh traffic's p99 within ±20% (947 vs 956 ms) while the mean and the normal
+approximation fail the same test. Summarize latency with percentiles, and never average
+percentiles across servers (mergeable histograms: [`../observability/`](../observability/)).
+
+### 9.2 Fan-out amplification
+
+A search query, a news feed or a microservice page often calls $n$ backends in parallel and
+waits for **all** of them. Its latency is the *maximum* of $n$ leaf latencies. If each leaf is
+slow with probability $p$, independently:
+
+```math
+P(\text{request is slow}) = 1 - (1-p)^n \approx 1 - e^{-pn}
+```
+
+and the q-quantile of the request is a much higher quantile of one leaf, because
+$P(\max \le x) = F(x)^n$:
+
+```math
+\text{request } t_q = F^{-1}\!\left(q^{1/n}\right) \qquad\text{e.g. } p99 \text{ of a 100-way fan-out} = F^{-1}(0.99^{1/100}) = \text{leaf } p99.99
+```
+
+From `tail.py` (leaf slow with p = 1%, 4,000 simulated requests per row):
+
+| Leaves $n$ | $P(\ge 1 \text{ slow})$, formula | simulated | request p50 | request p99 |
+|---|---|---|---|---|
+| 1 | 1.0% | 1.2% | 9 ms | 722 ms |
+| 10 | 9.6% | 9.9% | 19 ms | 1,390 ms |
+| 50 | 39.5% | 40.2% | 32 ms | 1,740 ms |
+| 100 | 63.4% | 63.9% | **829 ms** | 1,842 ms |
+| 500 | 99.3% | 99.4% | 1,309 ms | 2,215 ms |
+
+At 100 leaves the *median* request is slow. Even without a slow mode the tail shifts: for a
+pure lognormal leaf (mean 10 ms, cv 0.5) the exact p99 is 26.8 ms for one leaf, 38.5 ms for
+10 and 51.8 ms for 100 (the check confirms the quantile-of-max formula by simulation: 39.8 vs
+38.5 ms at n = 10, 48.9 vs 47.6 ms at n = 50).
+
+![Fan-out amplification](images/fanout.png)
+
+**What to look at:** left, $1-(1-p)^n$ for leaf slow-probabilities of 0.1%, 1% and 5%, with
+simulated points for 1%. A 1-in-100 event at the leaf becomes a 63% event at 100 leaves, and a
+1-in-1,000 event becomes 63% at 1,000 leaves. Right, the request's p50 and p99 vs fan-out: the
+p50 jumps from 32 ms to 829 ms between 50 and 100 leaves, exactly where $(1-p)^n$ crosses 50%
+(n ≈ 69). The leaf *mean* (dashed, 20 ms) tells you none of this.
+
+### 9.3 Fighting the tail: hedged and tied requests
+
+You cannot make every leaf fast, but you can make the request tolerant of slow leaves. The main
+techniques from "The Tail at Scale":
+
+| Technique | How it works | Cost / use when |
+|---|---|---|
+| **Hedged request** | If no answer after delay $d$ (e.g. the p95), send a second copy; use the first answer | ~$P(L > d)$ extra requests; idempotent reads |
+| **Tied request** | Enqueue on two replicas, each told about the other; the first to *start* cancels the other | Little extra work; when queueing dominates |
+| **Micro-partitions** | ~10–100 partitions per machine so load moves in small pieces | Routing state ([`../partitioning/`](../partitioning/)) |
+| **Selective replication** | Extra replicas for hot items only | Memory; skewed popularity ([`../caching/`](../caching/)) |
+| **Latency-induced probation** | Stop sending to a slow server, keep probing it | Lost capacity (outlier ejection, [`../networking/`](../networking/)) |
+| **Good-enough results** | Answer when 95–99% of leaves replied | Slightly worse results; search, feeds |
+| **Canary requests** | Send to 1–2 leaves first, then fan out | One extra RTT; query-of-death protection |
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Replica A
+    participant B as Replica B
+    C->>A: GET key
+    Note over C: wait d = p95 of normal latency, about 22 ms
+    C->>B: GET key, hedge
+    B-->>C: value after 9 ms
+    Note over C: use the first answer
+    C->>A: cancel, best effort
+    A-->>C: late value, ignored
+```
+
+From `tail.py`, independent replicas, leaf with a 2% slow mode:
+
+| Policy | p99 | p99.9 | Extra requests |
+|---|---|---|---|
+| No hedging | 951.5 ms | 1,531.7 ms | 0% |
+| Hedge at p90 (17.3 ms) | 27.9 ms | 39.9 ms | 10.0% |
+| Hedge at p95 (21.7 ms) | **31.6 ms** | 44.1 ms | **5.0%** |
+| Hedge at p99 (951.5 ms) | 950.0 ms | 968.2 ms | 1.0% |
+
+Hedging at the p95 cuts the p99 by 30× for 5% more requests. Hedging at the p99 is useless
+here: the delay is already inside the slow mode. The rule: **hedge at a delay just above the
+fast mode**, and the extra load equals the fraction of requests slower than the delay.
+
+### 9.4 Hedges are load too: the hedge storm
+
+The independent-copies model ignores that a hedge consumes a server. `cluster_sim()` puts 20
+FCFS servers with lognormal service times (mean 1 ms, cv 2) behind random dispatch, and hedges
+after the no-hedge p95 at each load, with copies never cancelled:
+
+| Utilization | p99, no hedging | p99, hedged | extra load | p99, hedged + 5% budget |
+|---|---|---|---|---|
+| 30% | 19.2 ms | **9.8 ms** | +5% | 9.9 ms (+5%) |
+| 50% | 28.8 ms | 17.4 ms | +6% | 18.4 ms (+5%) |
+| 70% | 46.2 ms | 34.0 ms | +7% | 39.1 ms (+5%) |
+| 85% | 72.4 ms | **1,628 ms** | **+69%** | 85.0 ms (+5%) |
+
+![Hedged requests](images/hedging.png)
+
+**What to look at:** left, the independent-replica model: p99 and p99.9 stay around 20–50 ms
+for any hedge delay up to the p97 and jump back to ~1 s once the delay enters the slow mode,
+while the extra-request line falls from 50% (hedging at the median) to 1%. Right, the cluster
+with real queues: hedging halves the p99 at 20–40% load, still helps at 70%, and at 80–85% the
+unbudgeted curve (red) explodes to ~1 s. Hedges add load, load raises latency, more requests
+cross the hedge delay, more hedges are sent: a positive feedback loop that `estimation_check.py`
+uses as a negative control (at 85%: p99 74 → 1,082 ms, +58% load). Capping hedges at 5% of
+requests (green, a **hedge budget**, the same idea as a retry budget in
+[`../reliability/`](../reliability/)) removes the storm (+5.0% load, p99 86 ms); near
+saturation even budgeted hedging is slightly worse than none, because there is no spare
+capacity to spend.
+
+**When not to hedge:** non-idempotent writes (a double charge unless the API is idempotent,
+[`../api_design/`](../api_design/)), saturated servers, slowness correlated across replicas,
+and without a budget.
+
+## 10. Availability math: nines, composition and the independence trap
+
+**The problem:** "four nines" is a promise about minutes. You need to know how many minutes,
+how the nines of your dependencies combine, and when the combination formula lies.
+
+### 10.1 The nines
+
+From `availability.py` (30-day month):
+
+| Availability | Downtime / year | / month | / week | / day |
+|---|---|---|---|---|
+| 99% ("two nines") | 3.65 days | 7.2 h | 1.68 h | 14.4 min |
+| 99.5% | 1.83 days | 3.6 h | 50.4 min | 7.2 min |
+| 99.9% | 8.76 h | **43.2 min** | 10.1 min | 1.44 min |
+| 99.95% | 4.38 h | 21.6 min | 5.04 min | 43.2 s |
+| 99.99% | 52.6 min | **4.32 min** | 1.01 min | 8.6 s |
+| 99.999% | 5.26 min | 25.9 s | 6.0 s | 0.86 s |
+
+Each nine is 10× less downtime and usually much more than 10× the engineering. Four nines is
+4.3 minutes a month, less than it takes a human to be paged and log in, so every failure must be
+handled automatically. The downtime budget is the **error budget** that SLO alerting spends
+([`../observability/`](../observability/)).
+
+![Availability: dependencies multiply, and the nines](images/availability.png)
+
+**What to look at:** left, expected yearly downtime of a service that needs *all* of $n$
+dependencies, on a log scale, with the 99.9% and 99.99% targets as dotted lines. With 99.99%
+dependencies, 10 of them already use the whole 99.9% budget and 30 cost 26 hours a year (the
+whole is 99.70%); with 99.9% dependencies you blow a 99.9% target with the first one. Right,
+the downtime budget of each level, per year and per 30-day month.
+
+### 10.2 Composition
+
+```math
+A_{\text{series}} = \prod_i A_i
+\qquad
+A_{\text{parallel}} = 1 - \prod_i (1 - A_i)
+\qquad
+A_{k\text{-of-}n} = \sum_{j=k}^{n} \binom{n}{j} A^j (1-A)^{n-j}
+```
+
+- **Series (hard dependencies):** availabilities multiply, so the whole is worse than its worst
+  part. 99.99% × 99.99% × 99.9% = 99.88%.
+- **Parallel (redundancy):** unavailabilities multiply. Two independent 99% replicas give
+  1 − 0.01² = **99.99%**; two 99.9% replicas give 99.9999%.
+- **Quorum (k-of-n):** a 2-of-3 quorum of 99% nodes is up **99.97%** of the time; of 99.9% nodes,
+  99.9997% ([`../consensus/`](../consensus/)).
+
+`availability.py` evaluates a block diagram such as
+`("P", [("S", ["app1", "db"]), ("S", ["app2", "db"])])` two ways: `availability()` applies the
+formulas recursively, `brute_force()` sums the probability of every up/down state of the
+distinct components in which the system works. On 200 random diagrams they agree to 7.8e-16.
+
+### 10.3 The independence trap (negative control)
+
+The formulas assume every block fails independently. Now give both "redundant" app servers the
+same database:
+
+```mermaid
+flowchart LR
+    U["Users"] --> LB["Load balancer"]
+    LB --> A1["App 1<br/>99%"]
+    LB --> A2["App 2<br/>99%"]
+    A1 --> DB["One database<br/>99.9%"]
+    A2 --> DB
+```
+
+| Method | Availability | Unavailability |
+|---|---|---|
+| Formula on the diagram (treats the two DB boxes as independent) | 99.9879% | 1.2e-4 |
+| Brute force (one real DB) | **99.8900%** | 1.1e-3 |
+
+The formula claims **9× less downtime** than reality (the check's availability negative
+control); the truth is $A_{DB} \times (1 - 0.01^2)$, a single point of failure in series with
+everything. Real systems hide many shared components: DNS, config, the deploy pipeline, the
+region, the same bad input (a query of death). **Redundancy only multiplies unavailabilities
+when failures are independent**, and much of reliability engineering (cells, shuffle sharding,
+staggered deploys, [`../reliability/`](../reliability/)) is about making that true.
+
+### 10.4 MTTF, MTTR and retries
+
+A component that fails on average every MTTF hours and takes MTTR hours to repair is up
+
+```math
+A = \frac{\text{MTTF}}{\text{MTTF} + \text{MTTR}}
+```
+
+of the time (renewal simulation: 99.0151% vs 99.0099% for MTTF 100 h, MTTR 1 h). Recovering
+faster is usually cheaper than failing less: a 1-minute automatic failover instead of a 1-hour
+manual one is 60× less downtime for the same failure rate.
+
+**Retries** turn a 99% call into $1 - 0.01^k$ *only if* attempts fail independently (a
+transient drop, not an overloaded server, where retries add load,
+[`../reliability/`](../reliability/)).
+
+**When not to trust nines:** a fleet-wide time average hides who was affected; a 99.99% fleet
+can contain a customer who was down for an hour. Measure per request and per customer.
+
+## 11. Durability math: how likely is data loss?
+
+**The problem:** "we keep 3 replicas" sounds safe. How safe? And why do real systems still lose
+data?
+
+**The model.** A replica group of $r$ copies, each disk failing independently at rate
+$\lambda = 1/\text{MTTF}$, each lost copy re-replicated in MTTR on average (rate $\mu$). Data
+is lost when all $r$ copies are gone before repair. That is a birth-death chain on "copies
+lost" ($k = 0 \dots r$) with failure rate $(r-k)\lambda$ and repair rate $k\mu$, absorbed at
+$k = r$. Let $\tau_k$ be the expected time to go from $k$ to $k+1$ lost copies:
+
+```math
+\tau_0 = \frac{1}{r\lambda},\qquad
+\tau_k = \frac{1}{(r-k)\lambda} + \frac{k\mu}{(r-k)\lambda}\,\tau_{k-1},\qquad
+\text{MTTDL} = \sum_{k=0}^{r-1}\tau_k \;\approx\; \frac{\text{MTTF}^r}{r\cdot\text{MTTR}^{\,r-1}}
+```
+
+`mttdl_exact()` implements the recursion (all terms positive, so it stays exact when MTTF/MTTR
+is 10^5, where a generic linear solver loses all precision). The check confirms it against Monte
+Carlo (80.0 vs 79.0 for MTTF 5, MTTR 1) and the approximation (5.55e9 years in both).
+
+**Numbers.** Disks fail more often than datasheets suggest: large field studies (Schroeder &
+Gibson, FAST 2007) found annual replacement rates of typically 2–4%, so take AFR = 2%
+(MTTF ≈ 50 years ≈ 438,000 hours):
+
+| Replicas | MTTR 1 h | MTTR 24 h | MTTR 1 week |
+|---|---|---|---|
+| 2 | 9.1e-8 | 2.2e-6 | 1.5e-5 |
+| 3 | 3.1e-13 | **1.8e-10** | 8.8e-9 |
+| 4 | 9.5e-19 | 1.3e-14 | 4.5e-12 |
+
+(Annual probability of losing one replica group, independent failures.) Repair speed is as
+powerful as replica count: with 3 replicas MTTDL scales as $1/\text{MTTR}^2$, so repairing in
+1 hour instead of 24 buys almost 3 nines, which is why stores re-replicate from hundreds of peers
+in parallel. And multiply by the number of groups: the *expected* chunks lost per year is
+$N \cdot p$ whatever the correlation, so 10^9 chunks at 1.8e-10 lose ~0.2 chunks a year.
+
+**Correlated failures dominate.** Power events, rack switches and bad firmware take out many
+machines at once; Google's study of its storage fleet (Ford et al., OSDI 2010) found that such
+failure bursts matter far more than independent-failure models predict. Model it directly: 1%
+of a 1,000-node cluster (10 nodes) dies at once.
+
+- With **random placement** of 3 replicas per chunk, a given chunk is lost with probability
+  $\binom{10}{3}/\binom{1000}{3} = 7.2 \times 10^{-7}$. With 10,000 chunks the chance that *some*
+  chunk is lost is 0.7%; with 1 million chunks, **51%**; with 100 million, essentially 100%.
+  With enough chunks, every 3-node combination holds some chunk.
+- With **copyset placement** (Cidon et al., USENIX ATC 2013: nodes split into fixed groups of 3,
+  each chunk stored on one whole group), data is lost only if a whole group dies:
+  **0.024%** for the same 10-node failure, whatever the number of chunks.
+
+![Durability: repair speed and placement](images/durability.png)
+
+**What to look at:** left, annual loss probability of a replica group vs MTTR: each extra
+replica shifts the curve down by roughly MTTF/MTTR (3–5.5 orders of magnitude here), and each
+10× faster repair gains $r-1$ decades. Right, the chance that 10 or 20 simultaneous node
+failures destroy some chunk: random placement (solid) saturates at 1 beyond ~10^6 chunks,
+copysets (dashed) stay flat at 2.4e-4 and 2.3e-3. The trade-off: copysets lose data far less
+often, but lose a whole group at once and repair from fewer peers. The check verifies both
+formulas by simulation (5 of 30 nodes failing: 0.109 vs 0.116 and 0.510 vs 0.523 random,
+0.023 vs 0.025 copysets).
+
+**"Eleven nines" of durability** (Amazon S3's public design target) means ~10^-11 annual loss
+per object: with 10 million objects, one loss every 10,000 years *under the model*. Getting there
+takes erasure coding across failure domains, fast parallel repair, checksums and scrubbing
+([`../blob_storage/`](../blob_storage/)), plus backups against what no model captures: a
+human or a bug deleting every replica at once. Replication faithfully replicates your mistakes.
+
+## 12. Capacity planning and headroom
+
+**The problem:** turn "peak QPS" into a machine count you can defend for the next 12 months.
+
+**The calculation** (`servers_needed`):
+
+1. **Per-machine capacity from a load test:** the throughput at which the latency SLO still
+   holds (section 7: with p99 queueing ≤ 5× the service time, one server may run at ~31%, a
+   64-way pool at ~99%).
+2. **Utilization target** below that knee: 50–70% for latency-sensitive tiers, higher for batch.
+3. **Zone loss:** with $z$ availability zones, each zone must carry $1/(z-1)$ of peak, so total
+   capacity is $z/(z-1)$ of peak: **1.5×** for 3 zones, **2×** for 2.
+4. **N+2:** one spare for planned maintenance (a rolling deploy takes machines out) and one for
+   an unplanned failure during that maintenance (a common industry convention, discussed in
+   Google's SRE book).
+5. **Growth and seasonality:** forecast peak at the end of the procurement lead time, not today.
+
+The Twitter-like example: 69.4k peak read QPS ÷ (2,000 QPS × 0.6) = 58 servers; 3 zones →
+3 × ⌈58/2⌉ = 87; N+2 → **89**. 58 servers of work, 89 bought: the ~53% overhead is the price of
+surviving a zone outage at peak, and a good answer says which failure each spare covers.
+
+**Load testing done right:**
+
+- **Open-loop, not closed-loop.** A closed-loop tester (N threads, each waiting for its last
+  response) slows down when the server does, so it never sees the queue build ("coordinated
+  omission", Gil Tene). An open-loop generator sends at a fixed rate, like real users; only then
+  does section 6's hockey stick appear.
+- **Test the knee, not the average.** Sweep the arrival rate and plot p99 vs throughput; the
+  capacity is where p99 crosses the SLO, not where CPU hits 100%.
+- **Run long enough near saturation** (section 6) with production-like request mixes (section 8).
+- **Find the first bottleneck**, then the next: pools (Little's law), thread and file limits,
+  downstream rate limits, per-host resources that grow with fleet size (case study 13.6).
+
+```mermaid
+flowchart TD
+    F["Forecast peak QPS<br/>growth + seasonality + events"] --> P["Per-server capacity<br/>open-loop load test at the SLO"]
+    P --> U["Utilization target<br/>below the knee, 50-70 percent"]
+    U --> Z["Zone loss<br/>x z/(z-1)"]
+    Z --> N["N+2 spares"]
+    N --> B["Buy / reserve<br/>lead time"]
+    B --> M["Measure in production<br/>utilization, p99, saturation"]
+    M --> F
+```
+
+**When not to over-provision:** stateless tiers with fast autoscaling need less static
+headroom (scale *and* shed load); batch and async work can run at 90%+ with queues absorbing
+peaks ([`../messaging/`](../messaging/)). Static headroom matters where scaling is slow:
+databases, stateful services, GPU fleets.
+
+## 13. Case studies
+
+### 13.1 Google: "The Tail at Scale"
+
+- **Context:** Google's interactive services (web search and others) fan each query out to
+  hundreds or thousands of leaf servers.
+- **Problem:** rare leaf slowness becomes common root slowness. The paper's example: a server with
+  a 1-in-100 chance of a 1 s response, behind a 100-way fan-out, makes 63% of requests take over a
+  second (section 9.2). In a measured service the p99 was 10 ms for one random leaf, 140 ms for
+  all leaves and 70 ms for 95% of them: the slowest 5% of leaves caused half of the root's p99.
+- **What they did:** made requests tail-tolerant instead of leaves perfect: hedged and tied
+  requests, micro-partitions, selective replication, latency-induced probation, good-enough
+  results, canary requests (section 9.3, toy versions in `tail.py`). In a Bigtable benchmark
+  reading 1,000 keys from 100 servers, hedging after 10 ms cut the p99.9 from 1,800 ms to 74 ms
+  for 2% more requests.
+- **Trade-off / what it cost:** extra load, cancellation logic, idempotency requirements; useless
+  when slowness is correlated across replicas.
+- **Lesson for your interviews:** "With fan-out $n$ the request's p99 is the leaf's
+  $p(99^{1/n})$, so I design for the leaf's p99.9 or hedge with a budget."
+- **Source:** Jeffrey Dean and Luiz André Barroso, "The Tail at Scale", Communications of the
+  ACM, 2013.
+
+### 13.2 Amazon and Google: latency costs money (widely cited claims)
+
+- **Context:** large e-commerce and search sites A/B-test artificial delays.
+- **Problem:** is 100 ms worth engineering effort, or invisible to users?
+- **What they did:** the most-quoted results come from talks: Greg Linden (ex-Amazon) reported
+  that each 100 ms of added latency cost Amazon about 1% of sales, and Marissa Mayer reported
+  (Web 2.0, 2006) that a Google results page about 0.5 s slower lost about 20% of traffic.
+  Google later published a controlled experiment in which injected delays of 100–400 ms reduced
+  searches per user by a fraction of a percent, an effect that lingered after the delay was
+  removed.
+- **Trade-off / what it cost:** latency budgets constrain features (more backends, bigger pages);
+  the sensitivity differs per product.
+- **Lesson for your interviews:** say "widely cited", treat it as directional, and turn it into a
+  per-hop latency budget at the p99, not the mean.
+- **Source:** Greg Linden, "Geeking with Greg" blog and "Make Data Useful" slides (2006); Marissa
+  Mayer at Web 2.0 Summit (2006), as widely reported; Jake Brutlag, "Speed Matters for Google Web
+  Search", Google (2009).
+
+### 13.3 Google: Jeff Dean's numbers and the thumbnail estimate
+
+- **Context:** Google infrastructure design in the 2000s (GFS, Bigtable, MapReduce).
+- **Problem:** choosing between designs before building them.
+- **What they did:** Dean's talks popularised the latency table (`LATENCY_CLASSIC` in
+  `estimate.py`) and the habit of back-of-the-envelope comparisons, e.g. 30 thumbnails read
+  serially from disk ~560 ms vs in parallel ~18 ms (section 2).
+- **Trade-off / what it cost:** the numbers age (section 2's modern column); the habit doesn't.
+- **Lesson for your interviews:** "Let me compare the two designs on the back of an envelope",
+  then three lines of arithmetic, is one of the strongest signals you can give.
+- **Source:** Jeff Dean, "Designs, Lessons and Advice from Building Large Distributed Systems",
+  LADIS keynote, 2009.
+
+### 13.4 Twitter: the tweets-per-second record
+
+- **Context:** Twitter in 2013: roughly 500 million tweets a day, ~5,700 per second on average.
+- **Problem:** traffic follows world events; earlier spikes (e.g. the 2010 World Cup) had brought
+  the "Fail Whale".
+- **What they did:** after moving from a Ruby monolith to JVM services, Twitter absorbed a record
+  143,199 tweets per second on 3 August 2013 (a TV airing of "Castle in the Sky" in Japan), about
+  **25× the average**, without downtime.
+- **Trade-off / what it cost:** a multi-year re-architecture and permanent spike headroom.
+- **Lesson for your interviews:** state your peak factor and why (×2–3 diurnal, ×10–30 for
+  event-driven products), and absorb spikes with queues and caches rather than 25× hardware.
+- **Source:** Raffi Krikorian, "New Tweets per second record, and how!", Twitter Engineering
+  blog, 2013.
+
+### 13.5 Stack Overflow: a top website on a handful of servers
+
+- **Context:** one of the most visited developer sites, with a publicly documented architecture.
+- **Problem:** serve hundreds of millions of requests a day with a small team.
+- **What they did:** scaled *up*: in 2016, roughly nine web servers and a couple of SQL Server
+  clusters (plus a few Redis, search and tag-engine boxes) served on the order of 200 million
+  HTTP requests a day at low CPU. The arithmetic: 200 M/day ≈ 2,300 req/s, ~250 per web server,
+  with short service times from heavy caching (section 6: short service times at low
+  utilization mean low latency).
+- **Trade-off / what it cost:** big machines, less elasticity, care in every query, fewer failure
+  domains.
+- **Lesson for your interviews:** do the arithmetic before reaching for sharding; "this fits on a
+  few machines" is often the best answer.
+- **Source:** Nick Craver, "Stack Overflow: The Architecture - 2016 Edition", blog, 2016.
+
+### 13.6 AWS Kinesis, November 2020: a resource that grew with the fleet (postmortem)
+
+- **Context:** the Kinesis Data Streams front-end fleet in us-east-1, on which CloudWatch,
+  Cognito and other services depend.
+- **Problem:** every front-end server kept an OS thread per other front-end server. Adding
+  capacity pushed servers over the OS thread limit; they could not build their shard maps, and
+  recovery took many hours because servers had to be restarted gradually.
+- **What they did:** moved to fewer, larger servers, alarmed on thread usage, raised limits and
+  accelerated cellularization.
+- **Trade-off / what it cost:** a long multi-service outage.
+- **Lesson for your interviews:** estimate every per-host resource that grows with fleet size
+  ($O(N)$ per host is $O(N^2)$ in total), and ask what happens when you *add* capacity.
+- **Source:** AWS, "Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1)
+  Region", November 2020.
+
+### 13.7 AWS us-east-1, December 2021: congestion kept alive by retries (postmortem)
+
+- **Context:** AWS internal services run on an internal network linked to the main AWS network.
+- **Problem:** an automated scaling activity triggered unexpected behavior in many internal
+  clients; a surge of connections overwhelmed the devices between the networks, and the
+  resulting latency and errors caused more connection attempts and retries, which kept them
+  congested: a queue near 100% utilization (section 6) fed by its own retries. Monitoring of
+  the internal network was impaired too, slowing diagnosis.
+- **What they did:** moved traffic off the congested devices, disabled the triggering scaling
+  activity and fixed the latent issue in the clients' back-off behavior.
+- **Trade-off / what it cost:** hours of degraded service for many AWS services in the region.
+- **Lesson for your interviews:** utilization near 1 plus retries is unstable: cap retries
+  (budgets, jitter), shed load before the knee ([`../reliability/`](../reliability/)), and keep
+  monitoring off the failure path.
+- **Source:** AWS, "Summary of the AWS Service Event in the Northern Virginia (US-EAST-1)
+  Region", December 2021.
+
+## 14. Principal-level lens
+
+| Topic | Senior | Staff | Principal |
+|---|---|---|---|
+| Estimation | Computes QPS and storage correctly | Names the dominant cost and the most sensitive assumption | Turns the estimate into a decision and a trigger to revisit it ("re-shard at X") |
+| Latency | Quotes averages, maybe p99 | Percentiles, fan-out math, a per-hop budget | Designs tail tolerance (budgeted hedging, partial results) into the product contract |
+| Capacity | Peak / per-server QPS | Utilization target from the SLO, zone loss, N+2 | Headroom vs autoscaling vs load shedding as a cost curve, per tier |
+| Availability | Multiplies nines | Spots shared dependencies and correlated failures | Engineers independence (cells, regions) and sets SLOs per customer |
+| Cost | Counts servers | $/request, egress | 3-year unit economics; which tier to optimize first |
+
+- **The question behind the question.** "How many servers?" asks "do you know what dominates?".
+  Name the bottleneck (connections, egress, fan-out writes) before the count.
+- **Headroom is a product decision.** 89 servers for 58 servers of work (section 12) is a 53%
+  premium for surviving a zone loss at peak; say which services need it and which can degrade
+  instead (serve stale, shed low-priority traffic).
+- **Utilization targets age.** A service fine at 60% runs at 86% after two quarters of 20%
+  growth (60% × 1.2²), and its mean latency roughly triples (2.5× → 7.1× the service time).
+  Tie capacity reviews to the knee, not to the calendar.
+- **Big pools are cheaper but share fate** (section 7). The org version: one platform cluster
+  runs hotter and cheaper than ten team-owned ones, with a bigger blast radius.
+- **Every nine has a price.** 99.9% → 99.99% means automatic failover, multi-zone state and
+  on-call changes; check that 3.9 fewer hours a year are worth it and that dependencies allow it.
+- **Cost math.** At an assumed \$0.05/GB, example 3's 104 Tb/s of egress is ~1.1 EB/day ≈
+  \$56 M/day at list price: that is why video companies build CDNs and peer with ISPs. The
+  estimate *is* the business case.
+
+## 15. Practical tips, debugging and common interview mistakes
+
+- **Write assumptions next to the numbers** and keep one or two significant digits, in powers
+  of ten: 2 × 10^8 users × 10 = 2 × 10^9 requests/day ≈ 2 × 10^4 QPS.
+- **Sanity-check against anchors:** a server does 10^3–10^5 simple req/s, an NVMe SSD a few
+  GB/s and 10^5+ IOPS, a 10 Gb/s NIC ~1 GB/s.
+- **Budget latency per hop at the p99:** a 200 ms p99 SLO over 4 sequential hops leaves ~50 ms
+  per hop *at p99*.
+- *p99 doubled but CPU only went from 60% to 75%:* the hockey stick (mean wait 1.5× → 3× the
+  service time).
+- *Throughput plateaued while latency grew:* a pool is full; throughput = in-flight / latency.
+- *Average is fine, users complain:* look at p99.9 and fan-out.
+- *Load test said 10k QPS, production melts at 6k:* closed-loop testing, a different request mix
+  (more variance), or a test too short to reach steady state near saturation.
+- **Interview mistakes:** sizing for the average; forgetting replicas; bits vs bytes; planning at
+  100% utilization; "add a replica" without asking about independence; averaging percentiles;
+  ten minutes of precision instead of two minutes of conclusions.
+
+## 16. Interview check
+
+Answer each one out loud in under two minutes, then open the answer.
+
+1. Convert 1 billion requests per day to average and peak QPS.
+   <details><summary>Answer</summary>
+
+   10^9 / 86,400 ≈ 11,600 QPS (≈ 10^4 with the 10^5 s/day rule, 16% low). Diurnal peak ×2–3 ≈
+   25–35k QPS; for event-driven traffic say so and use a larger factor.
+
+   </details>
+2. How long does it take to read 1 GB sequentially from memory, an NVMe SSD and a hard disk?
+   <details><summary>Answer</summary>
+
+   Memory (~10–20 GB/s): 50–100 ms. NVMe (~3–5 GB/s): 0.2–0.3 s. HDD (~200 MB/s): ~5 s. A random
+   4 KB read: ~100 ns, ~50–100 µs, ~5–10 ms.
+
+   </details>
+3. What is the minimum round trip between New York and London, and why can't software beat it?
+   <details><summary>Answer</summary>
+
+   ~5,570 km at ~200 km/ms in fiber: 2 × 5,570 / 200 ≈ 56 ms (real paths ~70–80 ms). Physics:
+   only moving data closer (replicas, CDNs) helps.
+
+   </details>
+4. State Little's law and size a thread pool for 5,000 QPS at 40 ms latency.
+   <details><summary>Answer</summary>
+
+   L = λW = 5,000 × 0.04 = 200 in flight, so ≥ 200 threads plus burst headroom (Erlang C). If a
+   dependency slows to 400 ms you need 2,000: use async I/O and timeouts.
+
+   </details>
+5. Derive the mean time in system of an M/M/1 queue.
+   <details><summary>Answer</summary>
+
+   Balance λP_n = μP_{n+1} gives P_n = (1−ρ)ρ^n, so L = ρ/(1−ρ) and, by Little, W = 1/(μ−λ) =
+   (1/μ)/(1−ρ); W_q = ρ/(μ−λ). Time in system is exponential, so p99 = ln(100)/(μ−λ).
+
+   </details>
+6. A service has a 2 ms service time at 90% utilization. Mean and p99 latency (M/M/1)?
+   <details><summary>Answer</summary>
+
+   W = 2 / (1 − 0.9) = 20 ms; p99 ≈ 4.6 × 20 = 92 ms. At 50% load: 4 ms and 18 ms.
+
+   </details>
+7. Why does latency explode near 100% utilization even though the server isn't full?
+   <details><summary>Answer</summary>
+
+   Waiting comes from variability: bursts build a queue that only spare capacity (1 − ρ) can
+   drain. Drain time scales as 1/(1−ρ): at 95% a burst takes 4× longer to clear than at 80%, and
+   bursts overlap.
+
+   </details>
+8. Four servers at 80%: separate queues or one shared queue? Quantify.
+   <details><summary>Answer</summary>
+
+   Separate M/M/1 queues wait 4.0 service times; one M/M/4 queue waits 0.75 (Erlang C, P(wait) =
+   0.60): no server idles while another has a line. Keep separate queues only for isolation or
+   very heterogeneous work.
+
+   </details>
+9. What is Erlang C and where would you use it at work?
+   <details><summary>Answer</summary>
+
+   P(an arrival waits) in M/M/c with load a = λ/μ; W_q = C/(cμ − λ). Sizing connection, worker
+   or GPU pools: 2,000 queries/s at 5 ms (a = 10) needs ~15–17 connections for P(wait) of 3–10%.
+
+   </details>
+10. Two services have the same mean service time and load, but one is much slower. Why?
+    <details><summary>Answer</summary>
+
+    Kingman: W_q ≈ ρ/(1−ρ) · (c_a² + c_s²)/2 · E[S]. Service-time variance or bursty arrivals
+    multiply the wait: at 80%, cv 0 → 2, cv 1 → 4, cv 2 → 10 service times.
+
+    </details>
+11. Why does M/D/1 wait exactly half as long as M/M/1?
+    <details><summary>Answer</summary>
+
+    Pollaczek-Khinchine: W_q = ρ/(1−ρ) · (1 + c_s²)/2 · E[S]; deterministic c_s = 0 gives ½,
+    exponential c_s = 1 gives 1. The check measures 0.48 on the same arrivals.
+
+    </details>
+12. Why is the average a bad latency metric? Give a counterexample.
+    <details><summary>Answer</summary>
+
+    Latency is skewed and often bimodal: with 98% of calls ~10 ms and 2% ~1 s, the mean is ~30
+    ms (no call takes that long) and the p99 ~950 ms, 33× the mean. Report p50/p99/p99.9; never
+    average percentiles.
+
+    </details>
+13. A request fans out to 100 leaves, each slow with probability 1%. What fraction of requests is slow, and what is the request p99?
+    <details><summary>Answer</summary>
+
+    1 − 0.99^100 = 63%. The request's q-quantile is the leaf's q^{1/n} quantile, so request p99
+    = leaf p99.99.
+
+    </details>
+14. What is a hedged request, how do you pick the delay, and what does it cost?
+    <details><summary>Answer</summary>
+
+    If the first copy hasn't answered after d, send a second to another replica and take the
+    first answer. Pick d just above the fast mode (e.g. p95); extra load ≈ P(latency > d) = 5%.
+    Here: p99 952 → 32 ms. Reads/idempotent calls only.
+
+    </details>
+15. When does hedging make latency worse?
+    <details><summary>Answer</summary>
+
+    Near saturation: hedges add load, latency rises, more requests pass d, more hedges (at 85%
+    load the module's p99 went 72 → 1,628 ms with +69% load). Also when slowness is correlated
+    across replicas. Fix: hedge budgets, tied requests, no hedging above a load threshold.
+
+    </details>
+16. How much downtime per 30-day month do 99.95% and 99.99% allow?
+    <details><summary>Answer</summary>
+
+    43,200 min × 0.0005 = 21.6 min; × 0.0001 = 4.32 min. Per year: 4.38 h and 52.6 min.
+
+    </details>
+17. Your service has 20 hard dependencies at 99.95%. Best possible availability?
+    <details><summary>Answer</summary>
+
+    0.9995^20 ≈ 99.0% (~87 h/year down) if independent and without fallbacks. For 99.9% you need
+    fewer hard dependencies, soft (cached/degradable) ones, or better ones.
+
+    </details>
+18. Two replicas at 99% each give 99.99%. When is that wrong?
+    <details><summary>Answer</summary>
+
+    When failures are correlated: a shared DB, DNS, config, deploy, region or bad input. With
+    one 99.9% DB behind both, the truth is 99.89%, 9× more downtime. Engineer independence
+    before claiming it.
+
+    </details>
+19. Annual data-loss probability of one 3-replica group with a 2% AFR and 24 h repair?
+    <details><summary>Answer</summary>
+
+    MTTF ≈ 438,000 h; MTTDL ≈ MTTF³/(3·MTTR²) ≈ 4.9e13 h ≈ 5.5e9 years; annual loss ≈ 1.8e-10
+    per group (3e-13 with 1 h repair). Correlated failures dominate in practice.
+
+    </details>
+20. Why are simultaneous multi-node failures so dangerous with random replica placement?
+    <details><summary>Answer</summary>
+
+    With many chunks, almost every r-node subset holds some chunk, so losing any r nodes loses
+    data (10 of 1,000 nodes, 10^6 chunks: 51%). Copysets cut that to 0.024%, at the cost of
+    slower repair and bigger, rarer losses.
+
+    </details>
+21. How many servers for 70k peak QPS at 2k QPS per server in 3 zones?
+    <details><summary>Answer</summary>
+
+    At 60% target: 70,000 / 1,200 → 59; survive a zone loss: 3 × ⌈59/2⌉ = 90; N+2 → 92. State
+    the utilization target, zone policy and spares.
+
+    </details>
+22. What is coordinated omission?
+    <details><summary>Answer</summary>
+
+    A closed-loop tester waits for each response before sending the next, so a server stall is
+    recorded once instead of for every request that should have arrived during it, hiding
+    queueing. Use open-loop load at a fixed rate and measure from the intended send time.
+
+    </details>
+23. (Principal) The p99 SLO is 100 ms, the service runs at 45% and finance wants 80%. Your answer?
+    <details><summary>Answer</summary>
+
+    Quantify the knee: one queue's mean goes from 1.8× to 5× service time, but a big pool
+    (Erlang C) may be fine at 80%. Measure p99 vs load open-loop, then offer levers: bigger
+    pools, lower variance, load shedding, and a per-tier target with the saving and the risk
+    stated.
+
+    </details>
+24. (Principal) Should a new product promise 99.99%?
+    <details><summary>Answer</summary>
+
+    Only if users need it and the architecture can deliver: 4.3 min/month means automatic
+    failover, multi-zone state and no hard dependency below 99.99%. Start with an SLO you can
+    measure and meet (often 99.9%), spend the error budget, tighten with data.
+
+    </details>
+25. (Principal) Traffic will double next year. Walk through the capacity plan.
+    <details><summary>Answer</summary>
+
+    Forecast peak (seasonality, events) at the end of the lead time; re-measure per-server
+    capacity at the SLO; find the first bottleneck (pools, DB writes, O(N) per-host resources);
+    apply utilization target, zone loss and N+2; check stateful tiers and cost; decide optimize
+    vs buy; alert on utilization vs the knee.
+
+    </details>
+
+## 17. Exercises
+
+1. **Break it (queueing).** In `queue_sim.fcfs_waits`, change `start = a if a > free else free`
+   to `start = free`. Predict which check fails and why (the server may never idle), then run
+   `estimation_check.py`.
+2. **Break it (tail).** In `tail.p_any_slow`, use the union bound `min(1.0, p * n)`. Which
+   fan-out row fails, by how much, and when is the union bound good enough?
+3. **Break it (durability).** In `availability.mttdl_exact`, drop the `(repair[k] / fail[k]) * tau`
+   term. Which checks fail? Say in one sentence what the term represents.
+4. **Extend: M/M/c/K.** Add a finite waiting room to `event_sim` (drop arrivals when full) and
+   check that the drop probability with no waiting room equals `erlang_b` within 2%.
+5. **Extend: priorities.** Add two non-preemptive priority classes to `event_sim`; verify the
+   load-weighted mean wait is unchanged (conservation law) and measure each class's p99.
+6. **Extend: tied requests.** In `cluster_sim`, enqueue both copies and remove the other when one
+   starts service. Compare p99 and extra work with hedging at 30%, 70% and 85% load.
+7. **Extend: retries.** Add timeouts and up to 3 retries to `cluster_sim`; show that at 90% load
+   the system stays overloaded after the load drops (metastable), and that a 10% retry budget
+   recovers ([`../reliability/`](../reliability/)).
+8. **Extend: coordinated omission.** Write a closed-loop load generator for the M/M/1 simulator
+   and show its measured p99 is far below the open-loop p99 at the same throughput.
+9. **Extend: a fourth example.** Add `url_shortener()` to `estimate.py` (100 M new URLs/month,
+   100:1 reads, 10-year retention) and compare with
+   [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md).
+10. **Design: an LLM endpoint.** For [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md):
+    1,000 requests/s at peak, 2 s mean generation, 8 concurrent sequences per GPU replica, p99
+    queueing ≤ 1 s. Size the fleet with Little's law and `max_load_for_slo`, and write a one-page
+    design doc with the templates in [`../principal/`](../principal/).
+11. **Design: an availability budget.** A checkout flow calls 12 services. Model it with
+    `availability()` and `brute_force()`, find the shared dependencies, and choose which calls to
+    make soft (cached, async, degradable) to reach 99.95%.
+
+## 18. Resources
+
+- Jeffrey Dean and Luiz André Barroso, "The Tail at Scale", Communications of the ACM, 2013.
+- John D. C. Little, "A Proof for the Queuing Formula: L = λW", Operations Research, 1961.
+- J. F. C. Kingman, "The single server queue in heavy traffic", Mathematical Proceedings of the
+  Cambridge Philosophical Society, 1961.
+- Mor Harchol-Balter, *Performance Modeling and Design of Computer Systems: Queueing Theory in
+  Action*, Cambridge University Press, 2013.
+- Beyer, Jones, Petoff and Murphy (eds.), *Site Reliability Engineering*, O'Reilly, 2016
+  ([sre.google/books](https://sre.google/books/)).
+- Brendan Gregg, *Systems Performance*, 2nd ed., Addison-Wesley, 2020.
+- Jeff Dean, "Designs, Lessons and Advice from Building Large Distributed Systems", LADIS
+  keynote, 2009.
+- Bianca Schroeder and Garth Gibson, "Disk failures in the real world: What does an MTTF of
+  1,000,000 hours mean to you?", USENIX FAST, 2007.
+- Daniel Ford et al., "Availability in Globally Distributed Storage Systems", USENIX OSDI, 2010.
+- Asaf Cidon et al., "Copysets: Reducing the Frequency of Data Loss in Cloud Storage", USENIX ATC,
+  2013.
+- Ben Maurer, "Fail at Scale", ACM Queue, 2015.
+- Gil Tene, "How NOT to Measure Latency" (talk), 2015.
+- AWS postmortems: [Kinesis event, November 2020](https://aws.amazon.com/message/11201/) and
+  [us-east-1 service event, December 2021](https://aws.amazon.com/message/12721/).
+

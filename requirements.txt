@@ -1,0 +1,2 @@
+matplotlib   # only for make_figures.py; every module, visual and check is standard-library only
+numpy        # only for make_figures.py

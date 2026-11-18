@@ -1,0 +1,264 @@
+"""
+GraphQL's N+1 problem from scratch: a tiny executor, a DataLoader that batches, and a query
+cost limit that refuses to run a query that would read a million rows.
+
+The key idea: a GraphQL server resolves a query field by field. Resolve `users(first: 20)
+{ posts(first: 5) { comments(first: 3) { author { name } } } }` naively and every user issues
+its own posts query, every post its own comments query, every comment its own author query:
+
+    up to 1 + 20 + 100 + 300 = 421 database queries for one HTTP request
+
+A DataLoader collects every key requested at one level of the tree and issues ONE batched
+query per field (`WHERE author_id IN (...)`), deduplicating and caching keys for the request:
+
+    1 + 1 + 1 + 1 = 4 queries (one per level), whatever the page sizes
+
+Batching fixes the database side; it does not stop a client from asking for an exponential
+amount of data. So public GraphQL APIs compute a cost BEFORE executing: every connection must
+carry `first`, and the worst-case node count (product of `first` along each path) must stay
+under a limit (GitHub documents such a node limit for its GraphQL API).
+
+Run:
+    python api_design/graphql_n1.py
+"""
+from __future__ import annotations
+
+import random
+from typing import Dict, List, Sequence, Tuple
+
+# relation field -> (child table, foreign key in child, parent key, is_list)
+RELATIONS = {
+    "posts": ("posts", "author_id", "id", True),
+    "comments": ("comments", "post_id", "id", True),
+    "author": ("users", "id", "author_id", False),
+}
+
+QUERY = {"users": {"args": {"first": 20}, "fields": {
+    "name": {},
+    "posts": {"args": {"first": 5}, "fields": {
+        "title": {},
+        "comments": {"args": {"first": 3}, "fields": {
+            "body": {},
+            "author": {"fields": {"name": {}}}}}}}}}}
+
+
+class DB:
+    """Rows in dicts, plus counters: every call to `select` is one round trip to the database."""
+
+    def __init__(self, seed: int = 0, n_users: int = 500):
+        rng = random.Random(seed)
+        self.tables: Dict[str, List[Dict]] = {"users": [], "posts": [], "comments": []}
+        for u in range(n_users):
+            self.tables["users"].append({"id": u, "name": f"user{u}"})
+        pid = cid = 0
+        for u in range(n_users):
+            for _ in range(rng.randrange(0, 9)):
+                self.tables["posts"].append({"id": pid, "author_id": u, "title": f"post{pid}"})
+                for _ in range(rng.randrange(0, 6)):
+                    self.tables["comments"].append({"id": cid, "post_id": pid,
+                                                    "author_id": rng.randrange(n_users),
+                                                    "body": f"comment{cid}"})
+                    cid += 1
+                pid += 1
+        self.index = {(t, col): {} for t in self.tables for col in ("id", "author_id", "post_id")}
+        for t, rows in self.tables.items():
+            for r in rows:
+                for col in ("id", "author_id", "post_id"):
+                    if col in r:
+                        self.index[(t, col)].setdefault(r[col], []).append(r)
+        self.queries = 0
+        self.rows = 0
+
+    def select(self, table: str, column: str, values: Sequence) -> List[Dict]:
+        """SELECT * FROM table WHERE column IN (values) ORDER BY id."""
+        self.queries += 1
+        out = []
+        for v in values:
+            out.extend(self.index[(table, column)].get(v, []))
+        out.sort(key=lambda r: r["id"])
+        self.rows += len(out)
+        return out
+
+    def first_users(self, n: int) -> List[Dict]:
+        self.queries += 1
+        self.rows += n
+        return self.tables["users"][:n]
+
+
+# ------------------------------------------------------------------------- naive executor
+
+def execute_naive(db: DB, query: Dict) -> Dict:
+    """Depth-first: each object resolves its own relations with its own query."""
+    root = query["users"]
+    users = db.first_users(root["args"]["first"])
+    return {"users": [_resolve_naive(db, u, root["fields"]) for u in users]}
+
+
+def _resolve_naive(db: DB, obj: Dict, fields: Dict) -> Dict:
+    out = {}
+    for name, sel in fields.items():
+        if name not in RELATIONS:
+            out[name] = obj[name]
+            continue
+        table, fk, pk, is_list = RELATIONS[name]
+        rows = db.select(table, fk, [obj[pk]])
+        if is_list:
+            rows = rows[:sel.get("args", {}).get("first", len(rows))]
+            out[name] = [_resolve_naive(db, r, sel["fields"]) for r in rows]
+        else:
+            out[name] = _resolve_naive(db, rows[0], sel["fields"]) if rows else None
+    return out
+
+
+# -------------------------------------------------------------------- batched (DataLoader)
+
+class DataLoader:
+    """Per-request batching + caching for one relation. `load_many(keys)` issues one query for
+    all keys not already cached (Facebook's DataLoader does this per event-loop tick)."""
+
+    def __init__(self, db: DB, table: str, column: str):
+        self.db, self.table, self.column = db, table, column
+        self.cache: Dict = {}
+
+    def load_many(self, keys: Sequence) -> Dict:
+        missing = sorted({k for k in keys if k not in self.cache})
+        if missing:
+            for k in missing:
+                self.cache[k] = []
+            for row in self.db.select(self.table, self.column, missing):
+                self.cache[row[self.column]].append(row)
+        return {k: self.cache[k] for k in keys}
+
+
+def execute_batched(db: DB, query: Dict) -> Dict:
+    """Breadth-first: resolve one level for ALL parents, then descend."""
+    root = query["users"]
+    users = db.first_users(root["args"]["first"])
+    loaders: Dict[Tuple[str, str], DataLoader] = {}
+    results = [{} for _ in users]
+    _resolve_level(db, users, results, root["fields"], loaders)
+    return {"users": results}
+
+
+def _resolve_level(db: DB, objs: List[Dict], outs: List[Dict], fields: Dict,
+                   loaders: Dict) -> None:
+    for name, sel in fields.items():
+        if name not in RELATIONS:
+            for o, out in zip(objs, outs):
+                out[name] = o[name]
+            continue
+        table, fk, pk, is_list = RELATIONS[name]
+        loader = loaders.setdefault((table, fk), DataLoader(db, table, fk))
+        found = loader.load_many([o[pk] for o in objs])
+        child_objs, child_outs = [], []
+        for o, out in zip(objs, outs):
+            rows = found[o[pk]]
+            if is_list:
+                rows = rows[:sel.get("args", {}).get("first", len(rows))]
+                out[name] = [{} for _ in rows]
+                child_objs.extend(rows)
+                child_outs.extend(out[name])
+            else:
+                out[name] = {} if rows else None
+                if rows:
+                    child_objs.append(rows[0])
+                    child_outs.append(out[name])
+        if child_objs:
+            _resolve_level(db, child_objs, child_outs, sel["fields"], loaders)
+
+
+# ----------------------------------------------------------------------------- query cost
+
+class QueryTooExpensive(ValueError):
+    pass
+
+
+def max_nodes(query: Dict, limit: int = 500_000, max_first: int = 100,
+              max_depth: int = 10) -> int:
+    """Worst-case objects the query can return, computed statically before execution:
+    sum over every list field of the product of `first` along its path. Single-object
+    relations multiply by 1. Rejects lists without `first`, oversized `first`, deep queries."""
+    total = 0
+
+    def walk(fields: Dict, mult: int, depth: int) -> None:
+        nonlocal total
+        if depth > max_depth:
+            raise QueryTooExpensive(f"depth > {max_depth}")
+        for name, sel in fields.items():
+            if not sel.get("fields"):
+                continue
+            is_list = name == "users" or RELATIONS[name][3]
+            if is_list:
+                first = sel.get("args", {}).get("first")
+                if first is None:
+                    raise QueryTooExpensive(f"`{name}` needs a `first` argument")
+                if not 1 <= first <= max_first:
+                    raise QueryTooExpensive(f"`{name}(first: {first})` outside 1..{max_first}")
+                m = mult * first
+            else:
+                m = mult
+            total += m
+            walk(sel["fields"], m, depth + 1)
+
+    walk(query, 1, 1)
+    if total > limit:
+        raise QueryTooExpensive(f"query may return {total:,} nodes (limit {limit:,})")
+    return total
+
+
+def count_nodes(result) -> int:
+    """Objects actually returned (dicts below the root)."""
+    if isinstance(result, list):
+        return sum(count_nodes(r) for r in result)
+    if isinstance(result, dict):
+        return sum(1 + count_nodes(v) if isinstance(v, dict) else count_nodes(v)
+                   for v in result.values())
+    return 0
+
+
+def page_query(users: int, posts: int, comments: int) -> Dict:
+    return {"users": {"args": {"first": users}, "fields": {
+        "name": {},
+        "posts": {"args": {"first": posts}, "fields": {
+            "title": {},
+            "comments": {"args": {"first": comments}, "fields": {
+                "body": {}, "author": {"fields": {"name": {}}}}}}}}}}
+
+
+def main() -> None:
+    print("1. One query, two executors")
+    for name, fn in (("naive resolvers", execute_naive), ("DataLoader batching", execute_batched)):
+        db = DB()
+        result = fn(db, QUERY)
+        print(f"  {name:<20} {db.queries:>4} SQL queries, {db.rows:>5} rows read, "
+              f"{count_nodes(result)} objects returned")
+    naive_db = DB()
+    same = execute_naive(naive_db, QUERY) == execute_batched(DB(), QUERY)
+    print(f"  identical JSON: {same}")
+    calls = naive_db.queries
+    print(f"  a REST client doing the same walk over a 50 ms RTT: {calls} sequential calls "
+          f"~ {calls * 0.05:.1f} s, or 4 levels x 50 ms = 0.2 s if each level is fetched in "
+          "parallel")
+
+    print("\n2. Queries vs page size (users = posts = comments = n)")
+    for n in (1, 5, 10, 20, 50):
+        q = page_query(n, n, n)
+        a, b = DB(), DB()
+        execute_naive(a, q)
+        execute_batched(b, q)
+        print(f"  n={n:>3}: naive {a.queries:>6,}   batched {b.queries}   "
+              f"cost bound {max_nodes(q):>7,} nodes")
+
+    print("\n3. Cost limits (GitHub-style: `first` required, 1..100, <= 500,000 nodes)")
+    for label, q in (("users(100){posts(100){comments(100){author}}}", page_query(100, 100, 100)),
+                     ("users(50){posts(20){comments(10){author}}}", page_query(50, 20, 10)),
+                     ("posts without first", {"users": {"args": {"first": 5}, "fields": {
+                         "posts": {"fields": {"title": {}}}}}})):
+        try:
+            print(f"  {label:<48} accepted, bound {max_nodes(q):,} nodes")
+        except QueryTooExpensive as e:
+            print(f"  {label:<48} rejected: {e}")
+
+
+if __name__ == "__main__":
+    main()

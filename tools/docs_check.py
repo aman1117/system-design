@@ -1,0 +1,223 @@
+"""
+Docs check: the repo's markdown is learning material, so broken links, missing answers or a
+half-written section are bugs. This script checks every markdown file (or just the folders you
+name) for:
+
+  1. relative links and images that resolve to existing files (anchors stripped)
+  2. balanced ``` fences and <details> blocks, no placeholders (TODO, TBD, FIXME, lorem)
+  3. Mermaid labels with unquoted parentheses/braces (they break GitHub's renderer)
+  4. concept-module READMEs: required sections, >= 25 answered interview questions,
+     >= 5 case studies with sources, >= 8 exercises, >= 5 figures, no orphan images,
+     sequential section numbers
+  5. interview design docs: sections 0-15, >= 8 answered follow-ups, >= 2 Mermaid diagrams
+
+Run:
+    python tools/docs_check.py                    whole repo
+    python tools/docs_check.py caching interviews just these folders
+"""
+import os
+import re
+import sys
+import time
+from urllib.parse import unquote
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MODULES = ["estimation", "networking", "api_design",
+           "storage_engines", "databases", "caching", "partitioning", "replication", "consensus",
+           "messaging", "stream_processing",
+           "reliability", "observability",
+           "probabilistic", "search_geo", "blob_storage",
+           "architecture", "principal"]
+SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "out", "node_modules"}
+PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|lorem ipsum)\b", re.IGNORECASE)
+LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+IMG_TAG = re.compile(r"<img[^>]+src=\"([^\"]+)\"")
+MERMAID_SQUARE = re.compile(r"(?<![\[(])\[(?![\[\"(/\\])([^\]\"]*)\]")
+
+RESULTS = []
+PROBLEMS = []
+
+
+def report(name, ok, detail=""):
+    RESULTS.append(ok)
+    print(f"  {'OK  ' if ok else 'FAIL'} {name}" + (f"  ({detail})" if detail else ""))
+
+
+def problem(path, msg):
+    PROBLEMS.append(f"{os.path.relpath(path, ROOT)}: {msg}")
+
+
+def md_files(folders):
+    for folder in folders:
+        base = os.path.join(ROOT, folder)
+        if os.path.isfile(base):
+            yield base
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            if folder == "." and os.path.abspath(dirpath) != ROOT:
+                pass
+            for f in filenames:
+                if f.endswith(".md"):
+                    yield os.path.join(dirpath, f)
+
+
+def strip_code(text):
+    """Return (prose_lines, fences_balanced, mermaid_blocks) with fenced code removed."""
+    prose, mermaid, in_fence, fence_lang, block = [], [], False, "", []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("```"):
+            if not in_fence:
+                in_fence, fence_lang, block = True, s[3:].strip(), []
+            else:
+                if fence_lang == "mermaid":
+                    mermaid.append(block)
+                in_fence = False
+            prose.append("")
+            continue
+        if in_fence:
+            block.append(line)
+            prose.append("")
+        else:
+            prose.append(re.sub(r"`[^`]*`", "", line))
+    return prose, not in_fence, mermaid
+
+
+def check_generic(path, text):
+    prose, balanced, mermaid = strip_code(text)
+    if not balanced:
+        problem(path, "unbalanced ``` fence")
+    opens, closes = text.count("<details>"), text.count("</details>")
+    if opens != closes:
+        problem(path, f"<details> {opens} vs </details> {closes}")
+    is_template = "_template" in path or os.sep + "templates" + os.sep in path
+    for i, line in enumerate(prose, 1):
+        if not is_template and PLACEHOLDER.search(line):
+            problem(path, f"line {i}: placeholder '{PLACEHOLDER.search(line).group(0)}'")
+        targets = LINK.findall(line) + IMG_TAG.findall(line)
+        for t in targets:
+            if re.match(r"^(https?:|mailto:|#)", t):
+                continue
+            rel = unquote(t.split("#")[0])
+            if not rel:
+                continue
+            full = os.path.normpath(os.path.join(os.path.dirname(path), rel))
+            if not os.path.exists(full):
+                problem(path, f"line {i}: broken link -> {t}")
+    for block in mermaid:
+        for line in block:
+            if line.strip().startswith("%%"):
+                continue
+            for label in MERMAID_SQUARE.findall(line):
+                if re.search(r"[(){}]", label):
+                    problem(path, f"mermaid: quote this label: [{label}]")
+    return prose, mermaid
+
+
+def sections(text):
+    """Map '## ' heading text -> body (until the next '## ')."""
+    out, current, buf = {}, None, []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if current is not None:
+                out[current] = "\n".join(buf)
+            current, buf = line[3:].strip(), []
+        else:
+            buf.append(line)
+    if current is not None:
+        out[current] = "\n".join(buf)
+    return out
+
+
+def find(secs, word):
+    for k, v in secs.items():
+        if word.lower() in k.lower():
+            return k, v
+    return None, None
+
+
+def check_module_readme(module, path, text):
+    secs = sections(text)
+    need = ["Files", "Case studies", "Principal-level lens", "Interview check", "Exercises",
+            "Resources"]
+    for word in need:
+        if find(secs, word)[0] is None:
+            problem(path, f"missing section containing '{word}'")
+    if "### Suggested order" not in text:
+        problem(path, "missing '### Suggested order'")
+    _, iq = find(secs, "Interview check")
+    if iq is not None and iq.count("<details>") < 25:
+        problem(path, f"interview check has {iq.count('<details>')} answers (< 25)")
+    _, cs = find(secs, "Case studies")
+    if cs is not None:
+        n = len(re.findall(r"^### ", cs, re.M))
+        src = len(re.findall(r"\*\*Source", cs))
+        if n < 5:
+            problem(path, f"only {n} case studies (< 5)")
+        if src < n:
+            problem(path, f"{n} case studies but {src} '**Source**' labels")
+    _, ex = find(secs, "Exercises")
+    if ex is not None:
+        n = len(re.findall(r"^\d+\. ", ex, re.M))
+        if n < 8:
+            problem(path, f"only {n} exercises (< 8)")
+    nums = [int(m) for m in re.findall(r"^## (\d+)\. ", text, re.M)]
+    if nums and nums != list(range(1, len(nums) + 1)):
+        problem(path, f"section numbers not sequential: {nums}")
+    img_dir = os.path.join(ROOT, module, "images")
+    referenced = set(re.findall(r"images/([\w\-.]+\.png)", text))
+    on_disk = set(os.listdir(img_dir)) if os.path.isdir(img_dir) else set()
+    if len(referenced) < 5:
+        problem(path, f"only {len(referenced)} figures referenced (< 5)")
+    for orphan in sorted(on_disk - referenced):
+        problem(path, f"image not referenced in README: images/{orphan}")
+    if text.count("```mermaid") < 2:
+        problem(path, f"only {text.count('```mermaid')} Mermaid diagrams (< 2)")
+    for word in ("**What to look at:**",):
+        if text.count(word) < len(referenced):
+            problem(path, f"{len(referenced)} figures but {text.count(word)} '{word}' paragraphs")
+
+
+def check_interview(path, text):
+    nums = [int(m) for m in re.findall(r"^## (\d+)\. ", text, re.M)]
+    if nums != list(range(0, 16)):
+        problem(path, f"interview sections should be 0..15, got {nums}")
+    secs = sections(text)
+    _, fu = find(secs, "Follow-up")
+    if fu is None or fu.count("<details>") < 8:
+        problem(path, "fewer than 8 answered follow-up questions")
+    if text.count("```mermaid") < 2:
+        problem(path, "fewer than 2 Mermaid diagrams")
+    if "**Asked at:**" not in text:
+        problem(path, "missing '**Asked at:**' header block")
+
+
+def main():
+    t0 = time.time()
+    folders = sys.argv[1:] or ["."]
+    files = sorted(set(md_files(folders)))
+    print(f"\n1. Generic checks on {len(files)} markdown files")
+    for path in files:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        before = len(PROBLEMS)
+        check_generic(path, text)
+        rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+        parts = rel.split("/")
+        if len(parts) == 2 and parts[0] in MODULES and parts[1] == "README.md":
+            check_module_readme(parts[0], path, text)
+        if len(parts) == 2 and parts[0] == "interviews" and re.match(r"\d\d-", parts[1]):
+            check_interview(path, text)
+        new = PROBLEMS[before:]
+        report(rel, not new, f"{len(new)} problem(s)" if new else "")
+    for p in PROBLEMS:
+        print("    -", p)
+    ok = all(RESULTS)
+    print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
+    print("Docs check", "PASSED" if ok else "FAILED")
+    return ok
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if main() else 1)

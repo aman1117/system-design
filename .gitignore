@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.DS_Store
+.ipynb_checkpoints/
+.pytest_cache/
+.vscode/
+.idea/
+node_modules/
+# runtime outputs of the module scripts (logs, data files, temp stores)
+*/out/
