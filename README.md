@@ -229,7 +229,7 @@ problems you list, and with both, the union.
   service) alongside the plan from about week 7, once its modules are done, and start project 2
   (Raft KV store) and the rest after week 24.
 
-**Fast track (interview in ~9 weeks, ~15 h/week, 10–18 h).** Every problem below comes after the module
+**Fast track (interview in ~9 weeks, ~15 h/week, 10–18 h depending on the week).** Every problem below comes after the module
 sections it needs:
 
 | Week | Read | Practice |

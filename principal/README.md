@@ -554,8 +554,10 @@ dwarf it: in the full design of `05-news-feed.md` the media CDN is ~60% of the b
 5 s for 99% of posts; alerts on burn rate of both (see [`../observability/`](../observability/)).
 Top risks: fan-out lag during viral events, and hot keys. Cost: the posts DB and the timeline
 cache dominate, then the feed servers; the fan-out workers are small. The posts DB's lever is
-moving posts older than ~30 days to object storage behind the post cache (its hosts are sized by
-storage, so this cuts most of the 192); the timeline cache's lever is the inactive-user policy. At 10x I would split ranking into its own
+consolidation: 66 TB over its 192 hosts (64 primaries × 3, `05-news-feed.md`) is ~350 GB each, so
+pack the 4,096 logical shards onto fewer, larger primaries if the miss and write rates allow;
+moving posts older than ~30 days to object storage matters only once storage per host grows. The
+timeline cache's lever is the inactive-user policy. At 10x I would split ranking into its own
 service with a candidate-generation step, and shard the follower graph more finely. If I had
 another week, I'd load-test the celebrity merge path, because it is the only read path that
 fans out.

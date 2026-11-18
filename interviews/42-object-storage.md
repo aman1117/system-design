@@ -399,10 +399,14 @@ safe form:
   reads for that bucket range (write-all/read-one, or majority-write/majority-read so quorums
   intersect) before the leader acknowledges the PUT; otherwise a front end reading a replica that
   missed the bump gets the old $T$ and serves a stale entry. A replica that may have missed bumps
-  (restart, partition) rejoins only under a new epoch. If the leader cannot complete a bump within a
-  short timeout, it advances the witness epoch for that partition through the consensus store (so
-  every cached token for it mismatches) and then acknowledges: writes never wait indefinitely on
-  the witness, and reads never trust an unbumped token.
+  (restart, partition) rejoins only under a new epoch. Each witness replica answers for a
+  partition only while it holds a short **lease** (e.g. 2 s) on that partition's current epoch
+  from the consensus store. If a bump times out, the leader advances the epoch in the consensus
+  store (which stops lease renewals for the old epoch), **waits out the maximum lease plus the
+  clock-drift bound**, and only then acknowledges. A cut-off replica that still reaches front ends
+  has stopped answering by then, so front ends bypass the cache for that partition and the replica
+  rejoins under the new epoch: writes wait at most timeout + lease, and reads never trust an
+  unbumped token.
 - Delete is a write like any other: a GET after DELETE sees a different witness token, reads the
   leader and returns `404`.
 - Prove it, do not argue it: S3's team reported model checking and proofs for its protocol; in an
@@ -586,7 +590,7 @@ so keep each key written in one region.
 | Partition leader dies | Raft election timeout | New leader in ~1–2 s; front ends retry | Brief `503` on that key range |
 | Hot prefix | Partition budget exceeded | Load-based split, `503 Slow Down`, client backoff | Throttled writer only |
 | Witness unavailable | Health checks | Bypass cache, read leaders | Higher leader load, no stale reads |
-| Witness replica lags or is partitioned | Bump not acknowledged within the timeout | Leader advances the partition's witness epoch, then acknowledges; the lagging replica rejoins under a new epoch | That partition's cache entries all miss once; no stale reads |
+| Witness replica lags or is partitioned | Bump not acknowledged within the timeout (write latency = timeout + lease) | Leader advances the partition's witness epoch, waits out the witness lease, then acknowledges; the lagging replica stops answering and rejoins under a new epoch | That partition's cache entries all miss once; no stale reads |
 | GC or lifecycle bug | Deletion rate vs delete-request rate, audit mismatch | Grace period, soft delete, kill switch, rate limits on deletion | Recoverable if caught within the grace period |
 | Operator command removes too much capacity | Capacity floors in tooling | Tools refuse to go below safe minimums; staged, rate-limited removal | Avoided outage (S3 2017) |
 | Replication lag spike | Oldest unreplicated age | Scale workers; prioritize buckets with RTC-style SLAs | RPO temporarily higher |
