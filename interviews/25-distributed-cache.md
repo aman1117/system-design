@@ -4,6 +4,8 @@
 > **Concepts:** [`caching`](../caching/), [`partitioning`](../partitioning/), [`replication`](../replication/), [`consensus`](../consensus/), [`networking`](../networking/), [`reliability`](../reliability/), [`probabilistic`](../probabilistic/), [`estimation`](../estimation/)
 > **Prerequisite reading:** [`caching/`](../caching/) sections 8–12 (races, stampedes, hot keys, cost); [`partitioning/`](../partitioning/) sections 4–7 (consistent hashing, slots, routing)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 You are not designing "a cache in front of a database"; you are designing the **platform** that
 two hundred teams use as one, with a hit ratio their databases are sized for. The hash ring is
 the easy part. The hard parts are what a lost node or zone does to the databases behind it, the
@@ -572,6 +574,74 @@ roughly 20x larger.
     module's model the total cost is flat between ~20% and 40% of the catalogue.
 
     </details>
+
+### Variants to practice
+
+1. **A new tier-1 tenant caches rendered pages and feature vectors averaging 200 KB, up to 1 MB, at 1 M gets/s.**
+
+   <details><summary>What changes</summary>
+
+   The fleet stops being memory-bound and becomes network-bound: $10^6 \times 200$ KB = 200 GB/s,
+   1.6 Tb/s, which needs ~90 nodes at 70% of a 25 Gb/s NIC however little memory the values use. The
+   decision that flips is topology: AZ-unaware placement would send 2/3 of those bytes across zones,
+   about 345 PB/month or \$6.9M/month at \$0.02/GB, so full copies per AZ (topology B of 6.2) are
+   now far cheaper than the transfer, even at 3x memory. Latency changes too: serializing 1 MB on a
+   25 Gb/s link takes 0.32 ms before any queueing, so the 1 ms p99 becomes a per-size-class SLO, and
+   big values head-of-line block small gets on a single-threaded event loop. Give large values their
+   own pool with multi-threaded I/O and chunked items (memcached's default item limit is 1 MB), and
+   compress on the client ([`networking`](../networking/)).
+
+   </details>
+
+2. **A tenant requires linearizable reads: after a database commit returns, no reader in the region may see the old value.**
+
+   <details><summary>What changes</summary>
+
+   The published contract of 6.3 is bounded staleness (~1 s of CDC lag), and the client L1 for hot
+   keys adds up to 1 s more; both violate the requirement, which is the "decision copy" the platform
+   refuses to cache. If you must serve it, the decision that flips is where invalidation sits:
+   synchronously on the write path, so the database commit does not return until every copy of the
+   key (three in the hot pool) has a versioned tombstone, or the cache becomes the write-through
+   leader for its keys ([`consensus`](../consensus/) section 9 on linearizable reads). An
+   unreachable copy now blocks writes instead of costing a miss, so write availability depends on
+   every copy of the key being reachable, and the L1 must be off for the tenant, losing the 44% read
+   reduction that tames a 1M-reads/s hot key. Price it as a separate tier and steer most tenants to
+   reading the database for the decision.
+
+   </details>
+
+3. **The working set grows to 200 TB of mostly small items (about 180 billion of them) while traffic stays at 10 M ops/s.**
+
+   <details><summary>What changes</summary>
+
+   Memory-bound by 2.3x becomes memory-bound by ~40x: 2,000 RAM nodes, about \$1.16M/month, to serve
+   a load 48 nodes could handle. The decision that flips is the medium: the break-even rule of 6.5
+   sends everything read less often than every couple of hours to NVMe at ~100 µs, a fraction of the
+   price per GB. The trap is the index: a per-item RAM index of even 16 B is ~2.9 TB for 180B items,
+   so small objects need a set-associative flash layout with no per-item index (CacheLib's
+   small-object cache, Kangaroo), with only large objects in a log-structured, indexed region
+   ([`storage_engines`](../storage_engines/)). Flash endurance becomes a design input, so admit to
+   flash only items that survived the RAM tier or pass a probabilistic admission filter, and the p99
+   for tail items rises to the flash read time plus the network.
+
+   </details>
+
+4. **The databases behind the cache become multi-leader across three regions, and writes to the same row can happen in any region.**
+
+   <details><summary>What changes</summary>
+
+   Versioned tombstones and `set_if_newer` assume one total order of versions per row (a row version
+   or commit LSN); with multi-leader replication two regions mint versions independently, and a
+   regional cache invalidated by its local replica stream can see them in either order. The decision
+   that flips is the version type: the cache must compare versions with exactly the rule the
+   database uses to resolve conflicts, for example a hybrid logical clock plus region id under
+   last-writer-wins, or the platform must refuse to compare and simply delete on every replicated
+   write ([`replication`](../replication/) sections 5 and 9). Otherwise a late fill of the losing
+   write's value can be cached after the winner's delete and live until `max_ttl`. Leases still
+   prevent the local stale-set race; the new hazard is a correct-looking version that the database
+   itself would discard.
+
+   </details>
 
 ## 15. Real-world references
 

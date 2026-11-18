@@ -4,6 +4,8 @@
 > **Concepts:** [`consensus`](../consensus/) (replicated log, leases, fencing), [`messaging`](../messaging/) (sequenced logs, idempotent sessions), [`architecture`](../architecture/) (event sourcing, snapshots), [`reliability`](../reliability/) (rate limits, kill switches, static stability), [`estimation`](../estimation/) (latency numbers, queueing), [`networking`](../networking/) (multicast vs unicast fan-out)
 > **Prerequisite reading:** [`architecture/event_sourcing.py`](../architecture/event_sourcing.py) (replay and snapshots), [`consensus/raft.py`](../consensus/raft.py) and [`consensus/quorum_latency.py`](../consensus/quorum_latency.py), [`consensus/lock.py`](../consensus/lock.py) (fencing tokens), [`reliability/rate_limiters.py`](../reliability/rate_limiters.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 A stock exchange inverts the usual interview: there is no database on the hot path, no
 horizontal scaling of the core, and no eventual consistency. A **single thread** per order book,
 fed by a **sequencer** that gives every message a sequence number, produces trades
@@ -620,6 +622,78 @@ guarantees (shared hosts, variable network paths).
     message it saturates a core, so pricing and throttling of message traffic matter as much as hardware.
 
     </details>
+
+### Variants to practice
+
+1. **The venue replaces continuous matching with frequent batch auctions: every 100 ms each symbol clears at one uniform price.**
+
+   <details><summary>What changes</summary>
+
+   Price-time priority, the core rule of 6.1, disappears: orders in the same batch are treated as
+   simultaneous, so arrival order at the sequencer only decides *which* batch an order joins, and a
+   microsecond advantage is worth nothing inside the 100 ms window. The decision that flips is the
+   matching algorithm: the engine accumulates orders, and at the batch boundary (a sequenced
+   message, like the opening auction of follow-up 9) computes the volume-maximizing clearing price
+   from the aggregated supply and demand curves, then allocates at the marginal price pro rata in
+   integer shares with a deterministic remainder rule. Work moves from per-message matching to a
+   burst at every boundary across 8,000 symbols, so partitions are sized for the boundary, not the
+   average. Market data becomes one result per symbol per batch, at most 80,000 updates/s, which
+   ends the multicast bandwidth problem of section 2 and makes conflated distribution acceptable
+   ([`networking`](../networking/)).
+
+   </details>
+
+2. **It is a 24/7 crypto exchange: retail users connect directly over the internet, and the exchange custodies their funds instead of sending trades to a clearing house.**
+
+   <details><summary>What changes</summary>
+
+   Colocation and equal cables are gone, so fairness is defined only at the sequencer and the
+   latency SLO moves from microseconds to milliseconds, set by internet gateways. The decision that
+   flips is pre-trade risk: every order must lock the user's funds, and a user's USD balance is
+   shared by every USD-quoted book across partitions, so a per-partition credit slice is not enough.
+   Either reserve funds in a balance partition through a sequenced message before the order reaches
+   its matching partition, releasing the reservation on cancel or fill, or co-locate all books of a
+   quote currency in one thread and accept its throughput ceiling; trades then post to an internal
+   double-entry ledger ([`payment system`](17-payment-system.md) section 6.2). Market data goes to
+   millions of WebSocket clients, the unicast fan-out section 2 called impossible at 2,000
+   subscribers, so it is conflated per client and spread by a fan-out tier, and 24/7 operation
+   removes the nightly window for snapshots and upgrades ([`messaging`](../messaging/)).
+
+   </details>
+
+3. **A regulator requires RPO = 0 and trading to resume within 30 s on the loss of the primary site; the second site is 50 km away.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.4 replicates synchronously only inside the building and accepts a DR halt with
+   reconciliation; both are now ruled out. The decision that flips is the sequencer's commit point:
+   it must wait for the remote site's in-memory ack, and 100 km of fiber round trip is about 0.5 ms
+   (light travels ~200 km per ms in glass), so every order gains ~0.5 ms against a 20 µs p50 budget.
+   Pipelining keeps throughput intact, because the sequencer streams continuously and each order
+   waits only for its own sequence number's ack, but the latency SLO must be rewritten; the delay is
+   equal for every member, so fairness survives. Automatic failover between two sites needs a third
+   location for the control-plane quorum, or a site partition becomes split brain
+   ([`consensus`](../consensus/) section 10), and the standby site runs hot engines at the same
+   sequence so promotion is an epoch bump, not a replay.
+
+   </details>
+
+4. **The exchange adds options: 1 million series, with market makers re-quoting thousands of series on every tick of the underlying.**
+
+   <details><summary>What changes</summary>
+
+   Fifty market makers each updating 10,000 series 100 times a second is 50M quote updates/s, 50x
+   the 1M msg/s the design was sized for, nearly all of which never trade. The decision that flips
+   is the unit of work and the partition key: a **mass quote** message replaces thousands of
+   individual updates and must apply atomically, so every series of one underlying lives in one
+   partition and a mass quote is one sequenced message. Market-maker protection becomes stateful
+   risk inside that thread: when fills across a maker's series exceed a threshold within a window,
+   the engine pulls all of that maker's quotes in the same deterministic step. Market data is the
+   new bottleneck, so feeds are split by underlying and offered as top-of-book or conflated
+   variants, and message-to-trade ratios become a pricing and throttling policy, the lever of
+   follow-up 10 ([`partitioning`](../partitioning/), [`reliability`](../reliability/)).
+
+   </details>
 
 ## 15. Real-world references
 

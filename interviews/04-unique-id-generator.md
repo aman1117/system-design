@@ -4,6 +4,8 @@
 > **Concepts:** [`partitioning`](../partitioning/), [`replication`](../replication/), [`consensus`](../consensus/), [`storage_engines`](../storage_engines/), [`estimation`](../estimation/), [`observability`](../observability/)
 > **Prerequisite reading:** [`partitioning/`](../partitioning/) section 12 (unique IDs, and the `Snowflake` generator in [`partitioning/ids.py`](../partitioning/ids.py)); [`replication/`](../replication/) on clocks ([`replication/clocks.py`](../replication/clocks.py)); [`consensus/`](../consensus/) on leases and fencing
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Every candidate draws 41 bits of time, 10 bits of worker and 12 bits of sequence. The interview
 is decided by what comes after the drawing: why that bit budget and not another, who hands out
 worker ids and how a reused worker id avoids colliding with its previous owner, what happens
@@ -586,6 +588,75 @@ to keep indexes cached, is why large systems keep 64-bit keys.
     database technology.
 
     </details>
+
+### Variants to practice
+
+1. **IDs must be strictly increasing in issue order across the whole fleet, because consumers use them
+   as a global commit order, not merely k-sorted.**
+
+   <details><summary>What changes</summary>
+
+   No embedded generator can give this: section 6.5 shows k-sorted IDs invert within clock skew. The
+   scheme flips to a central sequencer, a timestamp oracle (Percolator's design, TiDB's PD): one
+   leader hands out values from memory and persists only a high-water mark ahead of them, the
+   reservation trick of section 6.3, so a new leader starts above anything the old one could have
+   issued. Every write in the company now takes a network round trip (~0.5 ms in-zone) and depends
+   on that leader; batching concurrent requests into one RPC reaches 694,000/s, but nothing may
+   prefetch IDs for later use, because a prefetched ID is smaller than IDs other processes obtained
+   in the meantime. Across regions, strict order costs a cross-region round trip to the single
+   leader, or a Spanner-style clock with bounded uncertainty and commit wait
+   ([`consensus`](../consensus/) section 14).
+
+   </details>
+
+2. **IDs appear in public URLs, and a competitor must not learn creation time or volume from them.**
+
+   <details><summary>What changes</summary>
+
+   The layout of section 4 leaks both: `parse(id)` returns the millisecond, and sequence values and
+   worker density reveal rates. Keep the Snowflake ID internally, because its time order is what
+   makes B-tree inserts cheap (section 6.5), and expose a keyed encryption of it: a 64-bit block
+   permutation (a Feistel network, as for the codes in [`01-url-shortener.md`](01-url-shortener.md))
+   with cycle-walking until the result is below $2^{63}$, so the public ID is still a positive
+   64-bit integer. Public-to-internal mapping is a decryption, no lookup table, but public IDs no
+   longer sort, so cursors and "newest first" use the internal ID or an explicit timestamp, and the
+   key becomes as critical as the data: losing it orphans every public link, and rotating it is a
+   migration ([`security`](../security/) section 11). Random 64-bit IDs are no alternative: the
+   birthday bound of section 6.1 gives 2.7% at a billion IDs.
+
+   </details>
+
+3. **Generation moves into serverless functions: 50,000 short-lived instances start every second and
+   each lives for seconds.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.3 has every process acquire a worker id in etcd and leaves a dead owner's id unusable
+   for up to its 60 s reservation, so ids in limbo reach 50,000 x 60 s = 3 M, 22 worker bits, which
+   leaves nothing for sequence or region in 63 bits. 50,000 etcd transactions per second at startup
+   are also far more than a coordination store should carry ([`consensus`](../consensus/) section
+   12). The decision flips from one generator per process to one per host: a host agent (or the ID
+   service of section 3 with batched RPCs) owns the worker id and functions borrow IDs from it,
+   which brings back the IPC or network hop the embedded design avoided. If 64 bits is not a hard
+   constraint, UUIDv7 needs no coordination at all and is the simpler answer.
+
+   </details>
+
+4. **The IDs must last 300 years (archival records under legal retention), still in 64 bits.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.2's lifetime $2^{T} u$ must reach 300 years, about $9.5 \times 10^{12}$ ms: 44
+   timestamp bits at 1 ms (557 years) or 41 bits at 10 ms (697 years, Sonyflake's trade). At 1 ms
+   the 3 extra bits come out of the sequence, leaving 4 bits (16 per ms), far below the 100-per-ms
+   bursts of section 2, so hot processes borrow future milliseconds constantly and hit the 2 s lead
+   bound. At 10 ms, 7 sequence bits give 12,800/s per worker, again below the burst, so you either
+   move bits from the 12 worker bits (9 worker bits is 512 per region, fewer than the 1,500 live
+   processes) or generate per host (section 7). The principal answer names the bit budget as the
+   decision: lifetime, generator count and per-generator rate cannot all grow inside 63 bits, and if
+   all three must, the ID is 128 bits ([`partitioning`](../partitioning/) section 12).
+
+   </details>
 
 ## 15. Real-world references
 

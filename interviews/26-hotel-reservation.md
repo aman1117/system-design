@@ -4,6 +4,8 @@
 > **Concepts:** [`databases`](../databases/) (multi-row invariants, write skew, constraints), [`consensus`](../consensus/) (RPO 0, failover without split brain), [`api_design`](../api_design/) (idempotency, webhooks, ETags), [`architecture`](../architecture/) (sagas, outbox), [`caching`](../caching/) (derived read models), [`messaging`](../messaging/) (CDC, outbox), [`search_geo`](../search_geo/) (geo search)
 > **Prerequisite reading:** sections 5, 9 and 10 of [`databases`](../databases/) with [`anomalies.py`](../databases/anomalies.py), section 3 of [`api_design`](../api_design/) with [`idempotency.py`](../api_design/idempotency.py) and [`webhooks.py`](../api_design/webhooks.py), [`architecture/saga.py`](../architecture/saga.py), [`messaging/outbox.py`](../messaging/outbox.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Hotel booking looks like ticket booking with dates, and that is the trap. The sibling problem
 [`14-ticket-booking.md`](14-ticket-booking.md) is about one hot moment (a flash sale, seat holds, a
 waiting room). This one is about four steady, subtle things: inventory that is a *vector of nights*
@@ -657,6 +659,77 @@ Principal-only insights:
     files catches anything left.
 
     </details>
+
+### Variants to practice
+
+1. **Revenue management switches to dynamic pricing: a model reprices rate cells continuously, and the price a guest saw in search must be honoured at booking.**
+
+   <details><summary>What changes</summary>
+
+   Rates were a slow-moving 44 GB cache next to inventory; if the model reprices 10% of the ~11
+   billion rate cells (10M room types × 3 rate plans × 365 nights) every hour, that is ~300k
+   updates/s, 300x the ~1,000 inventory updates/s the outbox and CDC path was sized for. The
+   decision that flips is where prices live: a price has no invariant to protect, so move rates out
+   of the transactional shard into a versioned, append-only rate store with its own stream to the
+   search matrix, and keep the inventory DB for the `CHECK`-guarded counters only
+   ([`stream_processing`](../stream_processing/)). Search results carry a rate version, and the
+   signed offer pins that version for its 15 minutes, so honouring the displayed price is a lookup,
+   not a race. Add "price changed at re-check" beside "sold out at re-check" as an SLI, because
+   rate-stream lag now shows up as broken price promises rather than stale availability.
+
+   </details>
+
+2. **A tour operator books packages: 30 rooms across three hotels plus flights, all or nothing.**
+
+   <details><summary>What changes</summary>
+
+   Partitioning by property made every booking a single-shard transaction; a package spans three
+   property shards and an airline inventory that, like the PSP, will not join your transaction. The
+   decision that flips is the unit of atomicity: the package becomes an orchestrated saga
+   ([`architecture`](../architecture/) sagas) whose compensatable steps are the three `held` updates
+   (each still one conditional `UPDATE` per shard) and the flight hold, whose pivot is payment, and
+   whose retriable steps are confirmations. Order the holds scarcest first so a failure compensates
+   as little as possible, and set the hold TTL by the slowest participant (an airline's ticketing
+   time limit, not 15 minutes). Thirty rooms on one night can exceed a hotel's availability or eat
+   its whole overbooking buffer, so groups draw from hotel-defined group allotments rather than the
+   public pool.
+
+   </details>
+
+3. **Most large chains require book-through: 70% of bookings must be confirmed synchronously by the chain's reservation system, whose p99 is 3 s and availability 99.5%.**
+
+   <details><summary>What changes</summary>
+
+   Your inventory DB stops being the source of truth for those properties and becomes a cache of
+   someone else's, and a dependency at 99.5% caps a synchronous booking path far below the 99.99%
+   target. The decision that flips is the booking contract: accept the booking as
+   `PENDING_HOTEL_CONFIRMATION` with a hold in your copy, confirm asynchronously within minutes, and
+   compensate (release, void the authorization, rebook) if the chain declines. Most chain systems
+   offer no idempotency keys, so send your reservation id as their reference and treat a timeout as
+   `UNKNOWN`, resolved by querying that reference before any retry, exactly the no-key PSP case of
+   the [`payment system`](17-payment-system.md). Put a circuit breaker per chain, a small owned
+   allotment as fallback while the breaker is open, and reconcile your copy against the chain daily
+   ([`reliability`](../reliability/)).
+
+   </details>
+
+4. **Guests in Asia booking a Paris hotel must get a confirmed booking in p99 < 300 ms, with no single home region for any property.**
+
+   <details><summary>What changes</summary>
+
+   Section 7 homes each property's shard in one region with a consensus quorum nearby; a booking
+   from Asia then pays a round trip to Europe plus a majority commit, roughly 200–250 ms before any
+   other work, and a quorum spanning Asia and Europe costs at least that on every commit. The
+   decision that flips is the invariant's location: split each (room type, night)'s sellable count
+   into **regional escrow slices** whose sum never exceeds `total + overbook_limit` (O'Neil's escrow
+   method; the per-partition credit slice of the [`stock exchange`](23-stock-exchange.md) is the
+   same idea), so a booking commits against its region's slice locally. The cost is sell-through: a
+   region whose slice is empty must borrow from another through a slower cross-region transfer, so
+   the slicing policy follows each property's demand by region, and the last few rooms of a night
+   can sit in one shared slice that accepts the slower cross-region commit
+   ([`consensus`](../consensus/), [`databases`](../databases/)).
+
+   </details>
 
 ## 15. Real-world references
 

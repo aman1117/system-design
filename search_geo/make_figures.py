@@ -3,13 +3,15 @@ Draws every figure in search_geo/README.md from the module's own code (real runs
 seeds). Output: search_geo/images/*.png. Takes about a minute.
 
 Run:
-    python search_geo/make_figures.py
+    python search_geo/make_figures.py                  # all figures
+    python search_geo/make_figures.py geohash_grid     # only the named figure(s)
 """
 from __future__ import annotations
 
 import math
 import os
 import random
+import sys
 
 import matplotlib
 
@@ -237,9 +239,11 @@ def fig_geohash_grid():
             ax.add_patch(Rectangle((lo, la), w, h, fill=inb, alpha=0.12 if inb else 1,
                                    facecolor="C1" if inb else "none",
                                    edgecolor="C1" if inb else "#bbb", lw=1.5 if inb else 0.6))
-            ax.text(lo + w / 2, la + h * 0.88, gh, ha="center", fontsize=7,
-                    color="C1" if inb else "#999", weight="bold" if inb else "normal",
-                    clip_on=True)
+            ax.text(lo + w / 2, la + h * 0.88, gh, ha="center", va="center", fontsize=7,
+                    color="C1" if inb else "#777", weight="bold" if inb else "normal",
+                    clip_on=True, zorder=6,
+                    bbox=dict(boxstyle="round,pad=0.15", facecolor="white", alpha=0.8,
+                              edgecolor="none"))
             lo += w
         la += h
     index = GeohashIndex(pts)
@@ -436,11 +440,16 @@ def fig_drivers():
     save(fig, "driver_grid.png")
 
 
-def main():
-    for fn in (fig_compression, fig_bm25, fig_fanout, fig_typeahead, fig_geohash_grid,
-               fig_geo_cost, fig_quadtree, fig_curves, fig_drivers):
+def main(names=()):
+    figs = (fig_compression, fig_bm25, fig_fanout, fig_typeahead, fig_geohash_grid,
+            fig_geo_cost, fig_quadtree, fig_curves, fig_drivers)
+    by_name = {fn.__name__[len("fig_"):]: fn for fn in figs}
+    unknown = [n for n in names if n not in by_name]
+    if unknown:
+        raise SystemExit(f"unknown figure(s) {unknown}; choose from {sorted(by_name)}")
+    for fn in ([by_name[n] for n in names] if names else figs):
         fn()
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

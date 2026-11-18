@@ -4,6 +4,8 @@
 > **Concepts:** [`replication`](../replication/) (OT vs CRDT, RGA, Lamport clocks), [`networking`](../networking/) (WebSockets, connection servers, reconnect storms), [`consensus`](../consensus/) (leases, fencing tokens), [`architecture`](../architecture/) (event sourcing, snapshots), [`storage_engines`](../storage_engines/), [`blob_storage`](../blob_storage/)
 > **Prerequisite reading:** [`replication/crdt.py`](../replication/crdt.py) (`RGA`, `ot_transform`), [`networking/ws_fanout.py`](../networking/ws_fanout.py), [`consensus/lock.py`](../consensus/lock.py), [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Two people type into the same paragraph at the same moment, on different continents, one of
 them on a train. Both must see their own keystrokes instantly, both must end with the same
 document, and nothing either typed may be lost. The interview tests whether you can make
@@ -573,6 +575,75 @@ and snapshotting on session end so old ops can be archived.
     or applies unauthorized changes.
 
     </details>
+
+### Variants to practice
+
+1. **Regulated customers require end-to-end encryption: the servers must never see document content.**
+
+   <details><summary>What changes</summary>
+
+   Section 9 already notes the cost: the owner can no longer transform, validate or snapshot ops,
+   and the indexer and previews lose their input. The decision that flips is where transformation
+   happens: the owner becomes a sequencer of ciphertext that only assigns `rev` with the same
+   conditional append, and every client deterministically transforms each batch against the ops
+   between its `base_rev` and its assigned `rev`; because the order is total, TP1 still suffices.
+   Snapshots are built and encrypted by clients, divergence can only be caught by the client
+   checksums of section 8, and ops must be signed per member so a malicious collaborator cannot
+   forge another's edits. Revocation becomes key rotation: wrap a new document key for the remaining
+   members and re-encrypt the snapshot, accepting that the removed user keeps what they already
+   decrypted ([`security`](../security/), [`replication`](../replication/)).
+
+   </details>
+
+2. **The product is a spreadsheet: sheets of 1 million cells with formulas, and 200 people editing during a financial close.**
+
+   <details><summary>What changes</summary>
+
+   A 1M-cell sheet at ~100 B per cell is ~100 MB in the owner's memory, 1,000x the ~100 KB per
+   document that sized 16 session servers, and a 100 MB snapshot every 500 ops is unaffordable. The
+   merge decision flips: concurrent edits to one cell are last-writer-wins in the owner's order (the
+   Figma row of 6.1), so text OT shrinks to inside a cell, while the real transform surface becomes
+   structural ops: inserting a row must shift every pending op's coordinates and every formula
+   reference (`A5` becomes `A6`). Recalculation is the new bottleneck: one edit can dirty 100k
+   dependent cells, so the owner keeps a dependency graph and recomputes only dirty cells
+   authoritatively, while clients compute optimistically for local echo. Snapshots become chunked by
+   row blocks with copy-on-write so only dirty chunks are uploaded
+   ([`blob_storage`](../blob_storage/), [`architecture`](../architecture/)).
+
+   </details>
+
+3. **Legal requires every keystroke, with its author, to be retained for 7 years, and an audit must be able to prove the history was never altered.**
+
+   <details><summary>What changes</summary>
+
+   The 30-day fine-grained window of 6.3 becomes 7 years: 4.9 PB/year raw, about 1.2 PB/year at 4x
+   compression, ~8.6 PB at year 7. Storage is not the hard part (archive tiers at
+   ~\$0.004/GB-month are about \$4,800/month per retained year); integrity is. The decision that
+   flips is the op log's trust model: each op row stores a hash over the previous row's hash and its
+   own content, and the per-document chain heads are periodically signed and appended to a
+   Merkle-tree audit log, so any rewrite is detectable ([`security`](../security/) audit log). The
+   history compactor may still build revisions but must never fold ops away, and "delete forever"
+   from section 9 now yields to legal hold: purge happens by crypto-shredding the document key only
+   after the hold and retention expire ([`blob_storage`](../blob_storage/)).
+
+   </details>
+
+4. **Each document is co-edited by 50 AI agents at about 20 ops/s each, alongside a few humans.**
+
+   <details><summary>What changes</summary>
+
+   One doc now carries 1,000 ops/s, against the "few ops/s" that justified one in-memory owner. CPU
+   is not the limit (1,000 × 20 µs is 2% of a core); fan-out and intent are. Each op goes to ~50
+   receivers, about 50k frames/s for one doc, a quarter of a gateway box's 200k frames/s, and with
+   one batch in flight and ~60 ms round trips every batch rebases over ~60 concurrent ops, so agents
+   rewriting the same paragraph converge to text nobody intended (6.1: convergence, not meaning).
+   The decision that flips is unrestricted character-level co-editing: agents take short section
+   leases fenced by epochs (the paragraph-lock row of 6.1, made safe by 6.2's mechanism) or submit
+   edits as suggestions, and they subscribe only to their sections' ops. The op log fills a
+   100,000-rev bucket every 100 s and adds 86.4M ops/day per doc, so revision compaction matters
+   more than log throughput ([`consensus`](../consensus/), [`networking`](../networking/)).
+
+   </details>
 
 ## 15. Real-world references
 

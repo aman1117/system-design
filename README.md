@@ -119,9 +119,10 @@ Each module lives in its own folder with:
   fail the same test
 
 `python run_checks.py` runs every module's check in learning order, plus a docs check that
-verifies every link, image, answer and required section. CI runs it on every push (see
-`.github/workflows/checks.yml`). Everything except `make_figures.py` uses only the Python
-standard library.
+verifies every link, `#anchor`, image, answered question and required section.
+`python tools/mermaid_check.py` parses every diagram with the real Mermaid parser (needs
+Node.js). CI runs both on every push (see `.github/workflows/checks.yml`). Everything except
+`make_figures.py` uses only the Python standard library.
 
 ## How to study (a 16-week plan)
 
@@ -166,7 +167,8 @@ The loop for every module:
 - [ ] You can explain, without notes: LSM vs B-tree, the isolation anomalies, consistent
       hashing, quorums and why they're not linearizable, Raft's election restriction,
       exactly-once as at-least-once + idempotency, watermarks, token bucket vs sliding
-      window, burn-rate alerts, HyperLogLog, erasure coding, sagas, and why each exists.
+      window, burn-rate alerts, Zanzibar-style authorization and envelope encryption,
+      HyperLogLog, erasure coding, sagas, and why each exists.
 - [ ] You can state each decision as "X gives us A at the cost of B; we accept that because
       C; we'd revisit if D", and do the cost arithmetic.
 - [ ] You can do any of the 28 problems in 45 minutes from a blank page and land the

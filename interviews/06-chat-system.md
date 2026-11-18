@@ -4,6 +4,8 @@
 > **Concepts:** [`networking`](../networking/), [`messaging`](../messaging/), [`databases`](../databases/), [`partitioning`](../partitioning/), [`replication`](../replication/), [`consensus`](../consensus/), [`reliability`](../reliability/), [`blob_storage`](../blob_storage/)
 > **Prerequisite reading:** real-time communication and scaling WebSockets in [`networking`](../networking/) (run [`networking/ws_fanout.py`](../networking/ws_fanout.py)), delivery semantics and the outbox in [`messaging`](../messaging/), fencing tokens in [`consensus`](../consensus/), the Discord message-partitioning case study in [`partitioning`](../partitioning/). Offline delivery uses [`07-notification-system.md`](07-notification-system.md).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Chat looks like CRUD with a socket. It isn't: the dominant resource is **concurrent connections**,
 the hardest correctness problem is **ordering and exactly-once display over at-least-once
 transport**, the hidden cost is **presence**, and the biggest cost decision (keep history on the
@@ -681,6 +683,78 @@ infrequent-access storage (\$0.0125 vs \$0.023), compress text, and raise connec
     are rate-limited and sampled. Copies per message are bounded by gateways (~330), not members.
 
     </details>
+
+### Variants to practice
+
+1. **Enterprise customers require server-side search over 7 years of history and legal hold: nothing
+   under hold may be deleted, even by "delete for everyone".**
+
+   <details><summary>What changes</summary>
+
+   The retention choice of section 6.3 is forced to server-side history (4.38 PB/year of text with
+   replicas, section 2) plus an inverted index on the order of the text itself, partitioned by
+   workspace, because every query is scoped to one workspace and per-tenant shards make holds and
+   exports single-shard ([`search_geo`](../search_geo/) sections 6–7). The indexer consumes the
+   Kafka message events, so search lags delivery by seconds and never sits on the send path. "Delete
+   for everyone" becomes a visibility change for users while the held copy stays in a compliance
+   store, and user erasure requests are reconciled with holds by policy, not by ad hoc code paths.
+   This requirement and end-to-end encryption are mutually exclusive for the same workspace: name
+   the trade and let the tenant choose.
+
+   </details>
+
+2. **Most conversations span two continents (a global workforce), and cross-region delivery must be
+   p99 < 300 ms instead of < 1 s.**
+
+   <details><summary>What changes</summary>
+
+   Section 7 forwards every send to the conversation's home region and back through the recipient's
+   region; with the home in a third region that is two intercontinental one-way legs (each roughly
+   half of a 70–150 ms RTT) plus the quorum write, and the tails compound. Place the owner in one
+   participant's region, so a send costs one intercontinental leg plus a local quorum write, and
+   move ownership when the active participants change: the old owner releases its lease, the new
+   owner bumps `owner_epoch` and reads `last_seq`, exactly the failover of section 6.2
+   ([`consensus`](../consensus/) section 13). Handover needs hysteresis, or a conversation that
+   alternates between continents thrashes. Acknowledging only after a cross-region quorum, the RPO 0
+   option of section 7, now competes for the same 300 ms and stays off by default.
+
+   </details>
+
+3. **Disappearing messages: each message must be erased from servers 7 days after it is sent, and from
+   devices 1 hour after it is read.**
+
+   <details><summary>What changes</summary>
+
+   Retention becomes per message, and the cheap form is a TTL set at write time (7 days), which the
+   LSM store expires during compaction: group data by write-time window so whole SSTables drop,
+   instead of issuing 463k explicit deletes/s whose tombstones would sit in every
+   `(conv_id, bucket)` partition read ([`storage_engines`](../storage_engines/) section 7).
+   Read-relative expiry cannot be enforced by the server: it is a device-side timer that starts when
+   that device displays the message, so the guarantee is only as strong as the client, and the
+   product must say so (a screenshot defeats it). Backups, search indexes, push payloads and the
+   `user_inbox` log of section 4 must carry the same TTL, or the message survives somewhere else.
+   With store-and-forward the server copy is already gone on delivery, so the requirement lands
+   mostly on devices.
+
+   </details>
+
+4. **Messages are end-to-end encrypted with multi-device, in groups of up to 1,000, and a new device
+   must still see past history.**
+
+   <details><summary>What changes</summary>
+
+   The server stores and routes ciphertext only, so section 6.3's server-side search and content
+   moderation go away, and push payloads are empty or encrypted per device. Pairwise encryption to
+   every recipient device would turn one message to a 1,000-member group with ~3 devices each into
+   ~3,000 ciphertexts; sender keys (Signal's group scheme, used by WhatsApp) encrypt each message
+   once and distribute the sender key pairwise only when it changes, which is on every membership
+   change, the system message of section 6.4. History for a new device can no longer come from
+   server plaintext: the old device transfers it directly, or history lives in an encrypted backup
+   under a key the user holds, which brings back the account-recovery problem. Ordering, fan-out and
+   delivery work exactly as before, and sequence numbers, receipts and membership are metadata the
+   operator still sees: say so ([`security`](../security/) section 11).
+
+   </details>
 
 ## 15. Real-world references
 

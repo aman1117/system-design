@@ -4,6 +4,8 @@
 > **Concepts:** [`reliability`](../reliability/), [`caching`](../caching/), [`consensus`](../consensus/), [`partitioning`](../partitioning/), [`replication`](../replication/), [`api_design`](../api_design/), [`estimation`](../estimation/), [`observability`](../observability/)
 > **Prerequisite reading:** [`reliability/`](../reliability/) sections 6 (load shedding), 8 (algorithms) and 9 (distributed limiting); [`caching/`](../caching/) section 11 (hot keys)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 The algorithm is the easy third of this problem, and [`reliability/rate_limiters.py`](../reliability/rate_limiters.py)
 already proves seven of them correct. The hard two thirds: counting one key's requests that
 arrive at dozens of gateways in several regions without a synchronous hop you can't afford,
@@ -596,6 +598,76 @@ far more per request than the limiter.
     gives a strict upper bound at the cost of another critical dependency.
 
     </details>
+
+### Variants to practice
+
+1. **The limit is a prepaid quota: a customer buys 10 M requests, and the API must never serve one
+   beyond the balance, even during a counter-store failover.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.4 treats counters as soft state that may over-admit one burst on failover and fails
+   open to a static split; a prepaid balance is money, so neither is allowed. Keep the balance in a
+   consensus-replicated, ledger-backed store ([`17-payment-system.md`](17-payment-system.md)) and
+   let gateways lease blocks of it, the token-lease row of section 6.2 with a durable source: tokens
+   are debited before they are spent, so admitted/limit ≤ 1.0 survives any crash, and unused tokens
+   are credited back when a lease expires. With 1,000-request leases a region at 175,000 req/s makes
+   ~175 durable writes/s, trivial for a Raft group ([`consensus`](../consensus/)); shrink lease
+   sizes as a balance nears zero so 69 gateways do not strand the last 69,000 requests. When the
+   ledger is unreachable and leases run out, this rule fails closed: it is a billing boundary, while
+   the GCRA fairness limits in front of it still fail open.
+
+   </details>
+
+2. **A security limit, 5 failed logins per account per 15 minutes, must hold worldwide although logins
+   arrive in all three regions.**
+
+   <details><summary>What changes</summary>
+
+   A per-region copy of the limit triples the budget to 15 guesses, and the demand-weighted split of
+   section 6.5 lets an attacker who moves between regions overshoot by demand x (sync interval +
+   RTT), which for a limit of 5 is the whole limit. Here the home-region row that section 6.5
+   rejects for the request path becomes the answer: each account has a home region, its exact
+   sliding-log check runs there, and a login from elsewhere pays one cross-region round trip (70–150
+   ms). That is affordable because logins are a tiny share of traffic and already spend ~100 ms or
+   more on password hashing, unlike API calls. If the home region is unreachable the rule fails
+   closed or drops to a conservative local limit of 1 attempt per region, the per-rule failure
+   semantics of section 6.4 ([`reliability`](../reliability/) section 9).
+
+   </details>
+
+3. **The limiter must protect a shared database that collapses above 50,000 queries/s in total,
+   whichever customers send them.**
+
+   <details><summary>What changes</summary>
+
+   Per-key GCRA cannot do this: principal insight 1 of section 12 says thousands of customers each
+   under their limit can still exceed capacity. The protected quantity becomes in-flight work: by
+   Little's law 50,000 queries/s at 20 ms is 1,000 concurrent queries, so the rule becomes a
+   concurrency limit, split over the 69 gateways of section 11 (~14 slots each) and redistributed by
+   demand through a central lease server, the Doorman row of section 6.5. Because the database slows
+   down before it collapses, make the limit adaptive (AIMD or a latency-gradient controller that
+   removes slots when p99 rises) and shed by priority when slots run out, so checkout queries keep
+   their slots while batch exports wait ([`reliability`](../reliability/) section 6). Per-customer
+   GCRA stays in front for fairness; it just stops being mistaken for protection.
+
+   </details>
+
+4. **Customers change their own limits through a self-serve plan page, every API key has its own rule
+   (10 M rules), and a change must apply within 1 second.**
+
+   <details><summary>What changes</summary>
+
+   Section 2 pushes 50 MB of rules to every gateway with < 10 s propagation; 10 M rules at ~500 B is
+   5 GB, which no longer belongs in every gateway's memory or in a global push. Store each key's
+   rule next to its counters under the same hash tag, so the Lua script of section 6.1 reads the
+   rule and the TAT in one atomic call: a change is visible on the very next request, and ~5 GB more
+   Redis memory per region is cheap next to the 3 GB of counter state. Gateways cache rules only for
+   hot, leased keys and invalidate them from a change stream ([`caching`](../caching/) section 8). A
+   self-serve edit touches one key, so it can skip the staged rollout of section 6.4; rules that can
+   deny everyone keep it.
+
+   </details>
 
 ## 15. Real-world references
 

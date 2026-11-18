@@ -4,6 +4,8 @@
 > **Concepts:** [`search_geo`](../search_geo/) (top-k trie), [`caching`](../caching/), [`stream_processing`](../stream_processing/), [`probabilistic`](../probabilistic/), [`partitioning`](../partitioning/), [`messaging`](../messaging/), [`blob_storage`](../blob_storage/), [`reliability`](../reliability/)
 > **Prerequisite reading:** section 9 of [`search_geo/README.md`](../search_geo/README.md) and [`search_geo/trie.py`](../search_geo/trie.py); windows and watermarks in [`stream_processing`](../stream_processing/); heavy hitters in [`probabilistic`](../probabilistic/); hot keys and the cost model in [`caching`](../caching/).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Typeahead looks like a data-structure question ("use a trie") and is really a systems
 question: a read path that answers every keystroke in milliseconds at a million requests per
 second, fed by a write path that turns billions of logged searches into a ranked, safe, fresh
@@ -554,6 +556,73 @@ Serving is ~70% and scales with requests, so the levers are **requests per searc
     constant-time lookup cached at every layer.
 
     </details>
+
+### Variants to practice
+
+1. **Typeahead completes products in a shop, and an out-of-stock or delisted product must vanish from
+   suggestions within 10 seconds.**
+
+   <details><summary>What changes</summary>
+
+   The hourly rebuild of section 6.4 and the per-minute overlay are both too slow, and mutating the
+   radix tree in place walks into the decrement trap of section 6.1. Do what Lucene does for
+   deletes: keep the immutable snapshot and apply a live bitmap of suppressed product ids at serve
+   time, pushed as deltas every second (100 M products is a 12.5 MB bitmap;
+   [`search_geo`](../search_geo/) section 6). The spare-entry rule of 6.1 (cache 15, serve 10, fall
+   back to the parent prefix when more than 5 are dropped) now fires constantly during a sale, so
+   raise the spares or scan the subtree live for the affected prefixes. The `max-age=60` of section
+   3 must drop to a few seconds, or browsers keep showing what is gone.
+
+   </details>
+
+2. **Suggestions must work offline in a mobile keyboard within a 20 MB on-device budget.**
+
+   <details><summary>What changes</summary>
+
+   The 19 GB index of section 2 cannot ship, so the decision becomes which completions to ship: the
+   head of the distribution per locale, encoded as a weighted FST or the sorted-array layout of 6.1,
+   both far more compact than a radix tree with 15 cached ids per node. Size it by measured
+   coverage, the share of last week's accepted suggestions the 20 MB set would have produced, not by
+   a guessed count. Updates ship as periodic diffs, and trends and blocklist removals arrive
+   whenever the device is online; the blocklist must be enforced on the device too, because a
+   removed phrase can no longer be filtered at serve time. Privacy improves: personal history never
+   leaves the device ([`search_geo`](../search_geo/) section 9).
+
+   </details>
+
+3. **Typeahead is sold as a service to 50,000 customer sites with corpora from 1,000 to 50 M entries
+   each.**
+
+   <details><summary>What changes</summary>
+
+   Full replicas (section 6.3) assumed one corpus that fits a server; the sum of all tenants does
+   not, and most tenants are tiny. Place tenants on shards by size through a tenant-to-shard
+   directory, give the few large tenants dedicated replicas, and isolate noisy ones in cells
+   ([`partitioning`](../partitioning/) section 13). Rebuild cost now scales with the tenant: a
+   10,000-entry corpus rebuilds in milliseconds, so small tenants get a new snapshot on every change
+   instead of hourly, while large ones keep the build, validate and canary pipeline of 6.4. The
+   privacy floor of 6.2 does not apply to catalogue entities, but tenant isolation does: tenant A's
+   suggestions must never reach tenant B, so the tenant id is part of every cache key and every
+   snapshot path.
+
+   </details>
+
+4. **The search box also completes the user's own private items (documents, contacts, mail subjects)
+   alongside public queries.**
+
+   <details><summary>What changes</summary>
+
+   Private items can never enter the shared index or a shared cache, so the response is no longer
+   global per `(locale, prefix)` and the `Cache-Control: public` of section 3 becomes `private`.
+   Keep the global path and add a per-user index: ~10,000 items x 50 B is ~500 KB per user, 50 TB
+   for 100 M users, too big to replicate everywhere, so it is sharded by `user_id` and loaded into
+   the serving node's memory when the search box gains focus, one fetch per session instead of per
+   keystroke. Every private suggestion is checked against the item's current ACL at serve time,
+   because shared documents lose members ([`security`](../security/) section 7), and the merge with
+   global suggestions runs on the server inside the 15 ms budget. The privacy floor protects
+   aggregated queries; per-user data needs authorization instead.
+
+   </details>
 
 ## 15. Real-world references
 

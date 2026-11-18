@@ -4,6 +4,8 @@
 > **Concepts:** [`reliability`](../reliability/), [`networking`](../networking/), [`caching`](../caching/), [`observability`](../observability/), [`messaging`](../messaging/), [`estimation`](../estimation/), [`architecture`](../architecture/)
 > **Prerequisite reading:** the companion ML repo's [serving module](https://github.com/aman1117/ml/tree/main/serving) sections 1–5 (TTFT/TPOT, the KV cache, memory-bound decode, continuous batching, PagedAttention); [`reliability`](../reliability/) sections 6, 8–9 (admission control, rate limiting); [`networking`](../networking/) sections 7–9 and 13 (load balancing, consistent hashing with bounded loads, SSE)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 The companion ML repo builds the **engine**: continuous batching, a paged KV cache,
 quantization, speculative decoding. This interview is about the **platform** around thousands of
 such engines: how many GPUs you need for a token mix, where to route a request so its prefix is
@@ -623,6 +625,74 @@ and speculative decoding**, which help most at low batch, far below the compute 
    a single authority for that org (a strongly consistent counter), and release the unused part
    at completion. That adds a round trip per request, so offer it only to hard-capped accounts;
    others get the eventually consistent counter with a small overdraft.
+
+   </details>
+
+### Variants to practice
+
+1. **Most traffic becomes agent loops: a task makes 20 sequential model calls on a context that grows to 30k tokens, with tool calls of 2–10 s between them.**
+
+   <details><summary>What changes</summary>
+
+   Each step re-sends the whole context plus a small delta, so the prefix-hit rate approaches 100%
+   and prefill gets cheap, but a 30k-token context holds 30,000 × 0.33 MB ≈ 9.8 GB of KV that sits
+   idle for seconds during every tool call. The decision that flips is KV residency: idle contexts
+   must leave HBM (220 GB per replica holds only ~22 of them) for host DRAM, where ~1 TB holds ~100
+   agents instead of 1,400 conversations, and then local NVMe or a remote KV tier, with the router
+   pinned to the agent session rather than chasing load (6.2). Admission flips from per request to
+   per task: shedding step 15 of 20 wastes the GPU time of the first 14, so admit a task with a
+   reservation and give in-flight tasks priority over new ones ([`reliability`](../reliability/)
+   section 7). The SLO becomes task completion time, roughly 20 × (TTFT + decode) plus tool time, so
+   TTFT per step matters more than TPOT.
+
+   </details>
+
+2. **A voice-assistant customer needs TPOT p99 < 20 ms and TTFT p99 < 300 ms, on dedicated capacity.**
+
+   <details><summary>What changes</summary>
+
+   The section 2 curve sets the price: $t_{\text{step}} = (70 + 0.72B) / 7.37$ ms, so 20 ms allows
+   $B \le 107$ before any interference, and with headroom for prefill chunks joining decode steps
+   you plan at $B = 64$: 15.7 ms per step, ~4,060 tokens/s per replica, about
+   \$0.68 per million output tokens against \$0.48 at $B = 128$, 42% more per token. The decision
+   that flips is the shared, chunked-prefill pool: one long prompt landing in a decode step breaks a
+   20 ms p99, so this tier gets a dedicated pool with disaggregated prefill (the KV transfer of 6.1,
+   ~15 ms, fits a 300 ms TTFT), sold as reserved units rather than per-token pay-as-you-go. Its idle
+   time is lent to the batch tier only with preemption within one step, and TPOT is measured per
+   stream at p99, not as a fleet average ([`estimation`](../estimation/) on queueing).
+
+   </details>
+
+3. **Residency spreads to 30 countries: prompts, KV caches and logs may not leave the country, and several countries have only a few hundred GPUs.**
+
+   <details><summary>What changes</summary>
+
+   The global router of section 7 balanced load by sending traffic wherever GPUs were free and by
+   following the sun; for pinned traffic both are now illegal, so the fleet fragments into 30 pools
+   that each carry their own peak, their own N+2 replicas and their own copies of every pinned model
+   version. A 25-replica pool spends 8% on N+2 alone, cannot absorb a failure of its largest failure
+   domain, and has no other country's trough to borrow, so the 23% average utilization of section 2
+   gets worse and the \$ per million tokens rises in proportion. The decision that flips is pricing
+   and placement: residency becomes a priced SKU with reserved capacity, small countries serve the
+   8B model or a quantized flagship by default, and the batch tier is residency-aware so it can fill
+   each pool's local trough. Prefix indexes, stream buffers and logs stay in-country; only usage
+   counts, which carry no content, flow to central billing ([`security`](../security/)).
+
+   </details>
+
+4. **Customers can explicitly cache a 100k-token document for an hour and query it hundreds of times, paying for cache storage.**
+
+   <details><summary>What changes</summary>
+
+   The prefix cache of 6.2 is best effort; now it is a contract with a price per hour. One cached
+   document is 100,000 × 0.33 MB ≈ 33 GB of KV, 15% of a replica's 220 GB of HBM, and re-creating it
+   costs ~9 s of prefill (the attention-heavy long-context rate of section 2), so a miss is not a
+   latency blip but a broken promise. The decision that flips is the KV hierarchy: cached contexts
+   are pinned in host DRAM (~30 per replica) or a KV store, the router must send every query for
+   that cache id to a replica that holds it, and reload into HBM over PCIe at ~50 GB/s takes ~0.66
+   s, two-thirds of the TTFT budget, so hot caches stay in HBM. Capacity planning gains a storage
+   dimension (GB-hours of KV per org), eviction becomes an explicit expiry, and the cache stays per
+   org so cached documents never leak across tenants ([`caching`](../caching/)).
 
    </details>
 

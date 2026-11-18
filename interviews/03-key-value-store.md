@@ -4,6 +4,8 @@
 > **Concepts:** [`partitioning`](../partitioning/), [`replication`](../replication/), [`storage_engines`](../storage_engines/), [`consensus`](../consensus/), [`reliability`](../reliability/), [`observability`](../observability/)
 > **Prerequisite reading:** [`partitioning`](../partitioning/) sections 4–6, [`replication`](../replication/) sections 6–10, [`storage_engines`](../storage_engines/) sections 5–8.
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Everyone draws the same ring. The interviewer is testing whether you know what a quorum actually
 guarantees, where a write goes while a node is down, how deleted data comes back from the dead,
 and what 100 storage nodes cost. You built every mechanism already: the Dynamo-style cluster in
@@ -615,6 +617,76 @@ reads; TTLs and archiving cold tables.
     archive WAL segments and replay to T.
 
     </details>
+
+### Variants to practice
+
+1. **Every table must offer linearizable reads and conditional writes (it now stores account
+   balances), and losing write availability on the minority side of a partition is acceptable.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.2's leaderless choice existed to stay writable through sloppy quorums; now each of the
+   8,192 partitions becomes a Raft group with its three replicas in three AZs, and placement
+   (section 6.1) is unchanged. Hinted handoff, siblings and read repair disappear because a write
+   commits only on the leader plus one follower, while a leader election makes that partition
+   unwritable for seconds after a failure, so the availability SLO is restated per partition. Reads
+   go to the leader under a lease or ReadIndex ([`consensus`](../consensus/) section 9), which
+   concentrates 1.6 M reads/s on 8,192 leaders (~85 per node) instead of spreading them over
+   replicas, and 24,576 group members need heartbeats coalesced per node pair rather than one timer
+   per group. CAS stops being the four-round-trip Paxos path of 6.2 and becomes an ordinary
+   conditional write on the leader.
+
+   </details>
+
+2. **The store becomes an event-ingest store: 2 M writes/s of 1 KB items with a 30-day TTL, read
+   mostly as recent ranges of one partition key.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.5's leveled default now wears out the disks: 2 M x 3 replicas x 1 KB over 96 nodes is
+   62.5 MB/s of user writes per node, and with the WAL plus ~10x leveled compaction about 690 MB/s,
+   ~60 TB/day on 7.5 TB drives, 8 drive writes per day. Switch to time-window compaction: SSTables
+   are grouped by write-time window, compacted about once, and dropped whole when every item in them
+   has expired, so expiry needs no per-item tombstones and no longer races repair (section 6.4;
+   [`storage_engines`](../storage_engines/) section 7). Even at ~3x total write amplification that
+   is ~190 MB/s, ~2.2 DWPD, so node count is now set by drive endurance (or by buying
+   write-intensive drives), not by capacity or ops, and section 2 is redone around that constraint.
+   Sort keys become time-ordered so a recent range is one sequential read.
+
+   </details>
+
+3. **Acknowledged writes must survive the loss of a whole region (RPO 0), while reads stay in-region.**
+
+   <details><summary>What changes</summary>
+
+   Section 7's independent regional clusters with async replication have RPO = replication lag, so a
+   write is now acknowledged only by a local quorum plus at least one replica in another region.
+   Every write pays the RTT to the nearest other region: the p99 put < 20 ms target survives only
+   for regions within roughly 1,000 km of each other, and across oceans it becomes 70+ ms and the
+   SLO is restated. With N = 3 in each of three regions, storage triples from 300 TB to 900 TB and
+   cross-region transfer becomes a cost line: 200 MB/s of average write ingress sent to two remote
+   regions is ~1 PB a month. Local `QUORUM` reads can now miss a write acknowledged elsewhere, so
+   state that cross-region reads are eventual, or route read-your-writes to the writer's region
+   ([`replication`](../replication/) section 6).
+
+   </details>
+
+4. **Clients need ordered scans across partition keys, such as every key between `order:2026-11-01`
+   and `order:2026-11-02` in the whole table.**
+
+   <details><summary>What changes</summary>
+
+   Hash placement (section 6.1) scatters adjacent keys over all 8,192 partitions, so such a scan is
+   a full scatter-gather. The placement row that flips is range partitioning with splits (Bigtable,
+   Spanner): partitions are contiguous key ranges that split when large or hot, and the control
+   plane's map becomes a range map that changes over time instead of a fixed `hash mod Q`. The price
+   is the hot tail: time-ordered keys like these send all 400,000 writes/s at peak to the last
+   range, and splitting only moves the hot spot to the new last range
+   ([`partitioning`](../partitioning/) section 2). Either salt the key with a small prefix and scan
+   each salt in parallel, or keep hash placement for the table and maintain a separate
+   range-partitioned index whose key leads with something non-monotonic.
+
+   </details>
 
 ---
 

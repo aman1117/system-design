@@ -4,6 +4,8 @@
 > **Concepts:** [`api_design`](../api_design/) (idempotency, webhooks), [`databases`](../databases/) (transactions, lost updates), [`architecture`](../architecture/) (sagas, event sourcing), [`messaging`](../messaging/) (outbox, inbox), [`reliability`](../reliability/) (timeouts, retries, breakers), [`partitioning`](../partitioning/), [`principal`](../principal/) (decision matrix)
 > **Prerequisite reading:** [`api_design/idempotency.py`](../api_design/idempotency.py) and [`api_design/webhooks.py`](../api_design/webhooks.py), [`architecture/saga.py`](../architecture/saga.py), [`messaging/outbox.py`](../messaging/outbox.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Scale is easy here and correctness is everything. The write rate fits on a few relational
 primaries; candidates fail on a double charge after a timeout, a balance updated in place, or no
 answer to "how do you know the money arrived?". Design the chain of idempotency keys, the
@@ -625,6 +627,77 @@ reserved database instances and archiving old partitions are the levers.
     otherwise refund. Then fix the recovery gap and add the case to the break taxonomy.
 
     </details>
+
+### Variants to practice
+
+1. **Add stored-value wallets: users hold balances and pay each other instantly, and 30% of payments become wallet-to-wallet transfers.**
+
+   <details><summary>What changes</summary>
+
+   The design keeps journals single-shard by co-locating a merchant's accounts (6.2), but two random
+   users land on the same of 8 shards only 1 time in 8, so 87.5% of P2P journals become cross-shard,
+   and the sender's side carries an invariant (its balance may not go negative). The decision that
+   flips is single-shard ACID as the default posting path: either run each transfer as an idempotent
+   saga through per-shard suspense accounts, debiting the sender first so a failure compensates with
+   a refund rather than conjuring money, or re-run the decision matrix, where cross-shard
+   transactions push you toward NewSQL ([`principal`](../principal/),
+   [`architecture`](../architecture/)). Only debits need the guarded update; credits to a popular
+   recipient can be split sub-accounts like the hot revenue row. Wallet balances are now customer
+   funds held by you, so reconciliation gains a daily check that total wallet liabilities equal the
+   safeguarded bank balance.
+
+   </details>
+
+2. **Sellers demand instant payouts seconds after capture instead of after a reserve window.**
+
+   <details><summary>What changes</summary>
+
+   The reserve window of 6.5 exists so refunds and chargebacks come out of the seller's balance;
+   removing it moves that credit risk onto the platform's cash, at an assumed 0.1% dispute rate
+   about \$3 M/day of the \$3 B/day volume. The decision that flips is payout timing as a fixed
+   timer: instant payout becomes a risk-scored limit per seller (history, dispute rate, a held-back
+   percentage), funded by a platform account allowed to go negative and recovered from future
+   captures. Push-to-card and real-time bank rails are irrevocable, so the payout attempt id is the
+   rail's idempotency key, a timeout is `unknown` exactly like a PSP timeout, and the guarded
+   seller-payable update must read the ledger primary, which puts outbox and CDC lag (< 5 s p99) on
+   the critical path ([`architecture`](../architecture/) sagas, [`reliability`](../reliability/)).
+
+   </details>
+
+3. **Bank debits (ACH and SEPA Direct Debit) become 40% of pay-in volume.**
+
+   <details><summary>What changes</summary>
+
+   A bank debit is submitted in batch files, not as an RPC with a deadline, and fails late: ACH
+   returns arrive mostly within two banking days but unauthorized consumer debits can be returned
+   for 60 days, and SEPA payers can claim refunds for 8 weeks (13 months if unauthorized). The
+   decision that flips is that `succeeded` is final at capture: the state machine gains
+   `pending_settlement` and a late `returned` transition, and the ledger credits sellers to a
+   pending balance that becomes available only after a per-rail return window. Idempotency moves
+   from a PSP key to the (file, trace number) of each entry, and a resubmitted file must not
+   double-debit. Return files join reconciliation as a fourth input, and the payout reserve becomes
+   a function of rail mix rather than one window ([`api_design`](../api_design/)).
+
+   </details>
+
+4. **A regulator requires RPO = 0 and RTO under one minute on the loss of a whole region.**
+
+   <details><summary>What changes</summary>
+
+   Section 7 replicates synchronously only across zones and asynchronously across regions, then
+   reconciles the last seconds against PSPs before a failover that takes minutes; both numbers now
+   fail. The decision that flips is the storage choice of section 2: synchronous cross-region commit
+   needs a consensus-replicated store across at least three regions (two cannot keep a majority
+   after losing one), which is the multi-region weight that tips the decision matrix to NewSQL
+   ([`consensus`](../consensus/), [`principal`](../principal/)). Each commit on the confirm path now
+   pays an inter-region round trip, tens of ms: two or three commits still fit the 300 ms overhead
+   budget, and end-to-end latency is still dominated by the PSP. Because every attempt row commits
+   before the PSP call, the surviving region's recovery workers know every in-flight attempt and
+   resolve them by attempt id, so failover needs no reconciliation pause. Keep a home region per
+   merchant anyway: it places the consensus leaders for that merchant's rows next to its traffic, so
+   most commits pay one cross-region round trip, not two.
+
+   </details>
 
 ## 15. Real-world references
 

@@ -4,6 +4,8 @@
 > **Concepts:** [`stream_processing`](../stream_processing/) (event time, watermarks, checkpoints, exactly-once sinks), [`probabilistic`](../probabilistic/) (HyperLogLog, Count-Min, heavy hitters), [`messaging`](../messaging/) (Kafka partitions, idempotent producer, transactions), [`partitioning`](../partitioning/) (hot keys), [`reliability`](../reliability/) (backpressure, rate limits), [`api_design`](../api_design/) (signed tokens)
 > **Prerequisite reading:** [`stream_processing/stream.py`](../stream_processing/stream.py) (watermarks, lateness), [`stream_processing/checkpoint.py`](../stream_processing/checkpoint.py) (aligned barriers, sinks), [`probabilistic/hll.py`](../probabilistic/hll.py) and [`probabilistic/cms.py`](../probabilistic/cms.py), [`messaging/transactions.py`](../messaging/transactions.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Advertisers pay per click, so every count is an invoice line. You must count tens of billions of
 events a day, show them within seconds, and still be able to defend each daily total to the cent.
 The interview is about **exactly-once counting under failures, late data, hot keys and fraud**,
@@ -565,6 +567,75 @@ Parquet older than 30 days to infrequent-access storage.
     deleted (crypto-shredding) so the hash can no longer be linked to the person.
 
     </details>
+
+### Variants to practice
+
+1. **Advertisers can also buy on CPM, so impressions (50 B/day) become billed events, counted only when viewable.**
+
+   <details><summary>What changes</summary>
+
+   Impressions were the events where approximation was allowed: no per-id dedup (6.4), and section
+   7's main lever pre-aggregates them at the ad servers. Both flip, because a duplicate impression
+   is now money. Exact keyed dedup costs 104 GB of state per hour of window, so keep it over a short
+   window (producer and beacon retries arrive within minutes) and make the daily batch the exact
+   dedup over all 50 B ids. Viewability needs a client beacon (the industry standard is 50% of
+   pixels on screen for 1 s), so billing becomes a stream-stream join of the served impression with
+   an untrusted, late, forgeable client event on `impression_id`, the shape of Google's Photon, with
+   join state held for the beacon's allowed lateness ([`stream_processing`](../stream_processing/)).
+   The pipeline you sized as "large but approximate" (1.16 M events/s peak) now carries the
+   correctness requirements you designed for 23k clicks/s.
+
+   </details>
+
+2. **Billing moves to cost per acquisition: advertisers pay per purchase attributed to a click within the previous 7 days.**
+
+   <details><summary>What changes</summary>
+
+   Attribution, out of scope in section 1, becomes the billing path: a keyed join of conversions
+   (server-to-server postbacks carrying the `click_id` the redirect appended) against clicks, with
+   last-click selection. Join state for 7 days of clicks is $7 \times 10^9 \times$ ~100 B ≈ 700 GB
+   of RocksDB state, 14x the 50 GB of today's dedup, and the day can no longer close at T+1, so
+   billing closes by conversion date or restates up to T+7. The trust model flips too: the
+   advertiser now reports the billed event and gains by under-reporting it, so conversions are
+   deduplicated on the advertiser's order id and audited against pixel-side signals. Invalid-click
+   filtering keeps its role, because a bot click that later "converts" is attribution fraud
+   ([`stream_processing`](../stream_processing/), [`api_design`](../api_design/)).
+
+   </details>
+
+3. **Advertisers require that the numbers on the dashboard are the numbers they pay: no T+1 restatements.**
+
+   <details><summary>What changes</summary>
+
+   The design's core split, streaming for freshness and batch for billing with versioned
+   restatements (6.1), is now forbidden. The streaming path becomes the billing truth: late events
+   after the 15-minute allowed lateness may no longer go to a side output that only the batch sees,
+   so day rows accept upserts until a published close, and dashboards show minutes as `open` until
+   then. The offline invalid-traffic model can no longer rewrite yesterday; its findings become
+   append-only credit notes on the next invoice, the reversing-journal discipline of the
+   [`payment system`](17-payment-system.md). The batch job and reconciler survive as an auditor: a
+   stream/batch difference above 0.1% is now an incident against an issued number, not a silent
+   restatement, so canary jobs and checkpoint correctness carry the money
+   ([`stream_processing`](../stream_processing/)).
+
+   </details>
+
+4. **EU users' raw events may never leave the EU, but a US advertiser still wants one global dashboard and one invoice.**
+
+   <details><summary>What changes</summary>
+
+   Section 7 already aggregates regionally, but it bills from replicated raw Parquet in one place;
+   that flips to a billing batch per jurisdiction whose totals (counts and spend, which merge by
+   addition) are the only thing that crosses. Dedup must be homed: a click routed to a US tracker
+   for an impression served in the EU is deduplicated in the impression's region, so the signed
+   token carries its home region and the tracker forwards the event there. Uniques are the trap:
+   HLLs merge by register max across regions, but sketches built from user hashes leak whether a
+   given user is in the set (Desfontaines et al., PETS 2019), so treat cross-border sketches as
+   personal data or ship only thresholded counts ([`probabilistic`](../probabilistic/),
+   [`security`](../security/)). The global OLAP holds aggregates only, with the minimum-cell
+   thresholds of section 9 applied before export.
+
+   </details>
 
 ## 15. Real-world references
 

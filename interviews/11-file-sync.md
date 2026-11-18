@@ -4,6 +4,8 @@
 > **Concepts:** [`blob_storage`](../blob_storage/), [`databases`](../databases/), [`messaging`](../messaging/), [`networking`](../networking/), [`replication`](../replication/), [`caching`](../caching/), [`reliability`](../reliability/), [`architecture`](../architecture/)
 > **Prerequisite reading:** [`blob_storage`](../blob_storage/) sections 7–9 (content-defined chunking, content addressing, the GC race), [`networking`](../networking/) sections 13–14 (long polling, connection servers), [`databases`](../databases/) section 10 (contention)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Most candidates draw "upload file to S3, save path in a DB" and stop. The interviewer is waiting
 for three things: **delta sync** (upload only changed bytes), a **metadata journal** that gives
 every device a total order of changes it can resume from, and **conflict handling** that never
@@ -624,6 +626,77 @@ its data from S3 to its own Magic Pocket system around 2015–2016.
    parallel; each is idempotent by hash, so after a disconnect the client asks which hashes are
    missing and continues. The commit references the blocklist only at the end. Throttle on
    metered networks.
+
+   </details>
+
+### Variants to practice
+
+1. **A company puts its whole drive in one shared namespace: 200,000 members, 50 M files, with
+   per-folder permissions inside it.**
+
+   <details><summary>What changes</summary>
+
+   The namespace is today the unit of order, placement and permission (section 4); per-folder ACLs
+   inside it mean the `changes` feed must filter every journal entry by what the reading user may
+   see. Store permissions as relation tuples checked Zanzibar-style ([`security`](../security/)
+   sections 8–9), batch the check per page of journal entries, and carry a consistency token so a
+   member removed from a folder never receives an entry committed after the removal (the new-enemy
+   problem). The commit rate is fine, 200,000 x 15 a day is ~100/s at peak on one shard, but 50 M
+   files make first sync, listing and folder moves the bottlenecks, so new devices need selective
+   sync and placeholders. Splitting the drive into sub-namespaces per top-level folder keeps
+   journals and permission checks small, at the price of moves between them becoming cross-namespace
+   copies.
+
+   </details>
+
+2. **Version history must be kept forever, with legal hold, instead of 30 days.**
+
+   <details><summary>What changes</summary>
+
+   The GC of section 6.4 no longer reclaims old versions: edited versions add ~0.3 PB/day of new
+   blocks (section 2), ~110 PB a year that 30-day retention used to free, so content-defined
+   chunking's cross-version dedup and cold tiers stop being optimisations and become the storage
+   plan ([`blob_storage`](../blob_storage/) section 13). Refcounts must cover every retained
+   blocklist, and the mark-and-sweep audit becomes slower and more critical, since a GC bug now
+   destroys data the user was promised forever. Deletion collides with holds: crypto-shredding a
+   per-account key (section 6.4) erases everything at once, exactly what a hold forbids, so holds
+   are checked before any key is destroyed. Versions also become a product surface (restore a folder
+   to a date), which needs a per-namespace index by time over the journal.
+
+   </details>
+
+3. **Developers sync repositories and build trees: 10 M small files per user, and one device produces
+   10,000 file changes per second during a build.**
+
+   <details><summary>What changes</summary>
+
+   One commit transaction per file (section 3) lets a single device saturate its namespace shard and
+   its rate limit, so the protocol flips to batched commits of many files per transaction, and the
+   client coalesces changes for a second or two before committing. Files under 64 KiB are one block
+   each (6.1), so 10 M of them are 10 M block-index entries and 10 M tiny objects: pack small blocks
+   into large storage files with an offset index, the small-file problem of
+   [`blob_storage`](../blob_storage/) section 12. Metadata at 300 B per entry is 3 GB for such a
+   user against 600 KB for the average user of section 2, so these users dominate shard sizing. The
+   client hits limits first: walking and hashing 10 M files, OS watcher limits and the three-tree
+   comparison of 6.5 need incremental indexes, and ignore rules for build outputs save more than any
+   server change.
+
+   </details>
+
+4. **A shared namespace has members in the EU and the US, EU data residency applies to its contents,
+   and both sides want commits to feel local.**
+
+   <details><summary>What changes</summary>
+
+   Section 7 gives each namespace one home region; the tempting fix, a leader in each region, would
+   end the total order of the journal and turn edits made within one RTT of each other into
+   conflicted copies. The better answer keeps the single leader in the EU (residency decides the
+   home) and observes that commits do not need local latency: the client already queues changes and
+   the target is 5 s p95, so a 70–150 ms commit RTT for US members is invisible. Blocks stay in EU
+   storage and US members read them across the ocean, or through a non-persistent edge cache if the
+   residency policy allows it, a legal question to raise rather than assume
+   ([`architecture`](../architecture/) section 11). The namespace stays the unit of placement, so
+   moving a team between jurisdictions is a namespace migration with a CDC cutover.
 
    </details>
 

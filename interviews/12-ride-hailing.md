@@ -4,6 +4,8 @@
 > **Concepts:** [`search_geo`](../search_geo/) (moving-object index, S2/H3), [`stream_processing`](../stream_processing/) (event-time windows, surge), [`consensus`](../consensus/) (leases, fencing), [`networking`](../networking/) (persistent connections), [`partitioning`](../partitioning/) (hot cells), [`reliability`](../reliability/) (degradation, cells), [`databases`](../databases/) (conditional writes), [`api_design`](../api_design/) (idempotency)
 > **Prerequisite reading:** section 15 of [`search_geo`](../search_geo/) and [`driver_index.py`](../search_geo/driver_index.py), [`consensus/lock.py`](../consensus/lock.py) (fencing tokens), [`stream_processing/stream.py`](../stream_processing/stream.py) (sliding windows), [`api_design/idempotency.py`](../api_design/idempotency.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Candidates who treat this as "find the nearest car" spend 40 minutes on a geo index. You are being
 graded on three harder things: an index that takes a quarter of a million writes per second and is
 allowed to forget, a dispatcher that never gives one driver two riders while machines fail, and a
@@ -608,6 +610,75 @@ Principal-only insights:
     cuts cities on arbitrary lines and gives the dense downtown prefix all the load.
 
     </details>
+
+### Variants to practice
+
+1. **The product becomes food delivery: a courier can carry up to 2 orders, and every order has a
+   predicted preparation time.**
+
+   <details><summary>What changes</summary>
+
+   "Nearest is not best" (6.2) gains a time dimension: the courier should arrive when the food is
+   ready, not as early as possible, so an order can wait in the batch until close to its ready time
+   and the batching window grows from 2 s to minutes, giving the optimiser far more to combine. The
+   assignment invariant changes from a status flip to a capacity check: `driver_state` carries
+   `active_jobs`, and the offer is a conditional update `WHERE active_jobs < 2` plus a
+   route-compatibility check, still fenced by the dispatch epoch of 6.3
+   ([`databases`](../databases/) section 10). The state machine gains a third party, the restaurant,
+   and new costs for the objective: food waiting for a courier, and a courier waiting at the
+   counter. One active ride per rider no longer applies, since one customer may have several orders
+   in flight.
+
+   </details>
+
+2. **The fleet is autonomous: the company owns every vehicle, there is no accept or decline, and empty
+   vehicles can be repositioned at will.**
+
+   <details><summary>What changes</summary>
+
+   The 15 s offer and accept round of section 3 disappears, so assignment is a command, and the
+   exactly-once machinery of 6.3 moves into the command channel: a vehicle executes a command only
+   with the current dispatch epoch and acknowledges it idempotently. Matching becomes fleet
+   optimisation, global batched assignment plus rebalancing empty vehicles toward forecast demand,
+   so the per-cell stream of 6.4 turns into a demand-forecasting input
+   ([`stream_processing`](../stream_processing/)). Surge pricing loses its supply-side purpose
+   (supply is fixed) and remains only to shape demand. Supply is no longer allowed to vanish: a
+   vehicle missing from the index is a stranded asset, so the 20 s expiry of 6.1 becomes an alert,
+   not a cleanup.
+
+   </details>
+
+3. **Drivers report location every 1 s instead of every 4 s, for precise airport pickups and smoother
+   live ETAs.**
+
+   <details><summary>What changes</summary>
+
+   Writes rise to 1 M/s and Kafka ingress to 200 MB/s, but the expensive cell-set moves do not: with
+   $s = 10$ m per update `p_cross` is 0.025, so 1 M x 0.025 = 25k moves/s, the same as today,
+   because cars do not cross cells any faster ([`search_geo`](../search_geo/) section 15). The
+   in-memory index absorbs it; the cost lands on the gateways (4x frames), Kafka, location history
+   (~1.3 TB/day columnar instead of 324 GB) and drivers' batteries and data plans. So the decision
+   is an adaptive rate: 1 s only on pickup approach and in dense pickup zones, 4 s on trips, 15 s
+   when stationary, with history downsampled to 4 s before storage.
+
+   </details>
+
+4. **Regulators require every fare to be computed from the actual GPS trace and kept auditable for 7
+   years.**
+
+   <details><summary>What changes</summary>
+
+   Location updates are fire-and-forget (section 3) and Kafka keeps them for 3 days, fine for
+   dispatch but not evidence, so for on-trip segments the trace becomes hard state. The driver app
+   buffers the full trace with its per-session `seq`, signs it and uploads it at trip end, retrying
+   until acknowledged; the server reconciles it with the streamed points and computes the fare from
+   the reconciled trace. Storage is cheap: 1,200 s at one point per 4 s is 300 points x 30 B = 9 KB
+   per trip, 180 GB/day for 20 M trips, ~460 TB over 7 years in object storage. Integrity is the
+   hard part: chain each day's trip hashes into a Merkle root that is published or anchored
+   ([`security`](../security/) section 16), and version the fare code, because a dispute replays the
+   stored trace through the rules in force at the time.
+
+   </details>
 
 ## 15. Real-world references
 

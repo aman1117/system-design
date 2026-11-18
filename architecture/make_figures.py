@@ -24,6 +24,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 
 from cells import (GLOBAL, WAVES, Plan, affected_over_time, expected_blast,  # noqa: E402
                    p_full_overlap, simulate_rollouts)
@@ -69,14 +70,23 @@ def fig_composition():
     for remote in (False, True):
         lat = [chain_latency(h, remote, 20000, 1) for h in hops]
         rows[remote] = ([percentile(x, 50) for x in lat], [percentile(x, 99) for x in lat])
-    b.plot(hops, rows[False][0], "o-", color="tab:blue", label="monolith p50")
-    b.plot(hops, rows[False][1], "o--", color="tab:blue", label="monolith p99")
-    b.plot(hops, rows[True][0], "s-", color="tab:red", label="microservices p50")
-    b.plot(hops, rows[True][1], "s--", color="tab:red", label="microservices p99")
+    b.plot(hops, rows[False][0], "o-", color="tab:blue")
+    b.plot(hops, rows[False][1], "o--", color="tab:blue")
+    b.plot(hops, rows[True][0], "s-", color="tab:red")
+    b.plot(hops, rows[True][1], "s--", color="tab:red")
     b.set_xlabel("sequential service boundaries crossed by one request")
     b.set_ylabel("latency (ms)")
     b.set_title("Same work, remote hops: p99 jumps once hops x 0.2% slow ~ 1%")
-    b.legend(fontsize=8)
+    arch = b.legend(handles=[Line2D([], [], color="tab:blue", marker="o", ls="", label="monolith"),
+                             Line2D([], [], color="tab:red", marker="s", ls="",
+                                    label="microservices")],
+                    title="architecture (colour)", loc="upper left", fontsize=8,
+                    title_fontsize=8)
+    b.add_artist(arch)
+    b.legend(handles=[Line2D([], [], color="black", ls="-", label="p50 (solid)"),
+                      Line2D([], [], color="black", ls="--", label="p99 (dashed)")],
+             title="percentile (line style)", loc="upper left", bbox_to_anchor=(0.0, 0.78),
+             fontsize=8, title_fontsize=8, handlelength=3.5)
     save(fig, "composition.png")
 
 

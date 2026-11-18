@@ -4,6 +4,8 @@
 > **Concepts:** [`blob_storage`](../blob_storage/), [`networking`](../networking/) (CDN), [`messaging`](../messaging/), [`caching`](../caching/), [`stream_processing`](../stream_processing/), [`reliability`](../reliability/), [`observability`](../observability/), [`estimation`](../estimation/)
 > **Prerequisite reading:** [`blob_storage`](../blob_storage/) sections 10, 13 and 15 (multipart uploads, tiers, CDN and video), [`networking`](../networking/) section 12 (CDNs and the origin shield), [`messaging`](../messaging/) section 3 (visibility timeouts and DLQs)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 The trap is spending 30 minutes on the upload path. Upload is a few hundred Gbit/s; delivery is
 100–200 **Tbit/s**. This is a CDN problem with a transcoding factory behind it, and every
 big decision is about bytes on the wire per watched hour and compute per uploaded hour. You
@@ -644,6 +646,76 @@ per-title encoding for the head and encoding hardware fleet-wide.
    (per-shot optimization, several codecs) and push files to ISP-embedded appliances off-peak so
    peak traffic is served from inside ISPs. With UGC, the long tail and upload rate make eager
    expensive encoding and full push uneconomic: pull caches plus push for the predicted head.
+
+   </details>
+
+### Variants to practice
+
+1. **The product becomes short-form vertical video: 15–60 s clips, 100x the uploads, and the next clip
+   must start within 300 ms of a swipe.**
+
+   <details><summary>What changes</summary>
+
+   Section 5 shows the p95 start is ~1.3 s even with prefetch, dominated by first-segment bytes over
+   client throughput, so 300 ms is reachable only if the bytes are already on the device: the player
+   prefetches the first ~1 s of the next 2–3 clips while the current one plays (~90 KB each at 360p
+   and 0.7 Mbit/s), which means the feed decides what comes next before the swipe. Prefetch is
+   wasted on clips skipped unseen, so it is a measured fraction of egress. Split-and-stitch (6.1) is
+   pointless for a 30 s clip: one task per rung, fast rungs only until a clip shows traction
+   (section 7). 100x uploads of small renditions create the small-object problem, so segments are
+   packed into larger files and served by range requests ([`blob_storage`](../blob_storage/) section
+   12).
+
+   </details>
+
+2. **Videos up to 1 hour long must be playable within 10 s of the upload completing (a news
+   organisation's uploads).**
+
+   <details><summary>What changes</summary>
+
+   Split-and-stitch leaves ~1–2 minutes of wall time after `complete` (6.1), so the flip is to
+   process while uploading, the Facebook SVE row: encode each chunk as soon as its bytes arrive,
+   leaving only the last chunk for after completion. That requires parts to arrive in order, at
+   least as a contiguous prefix, instead of 4 arbitrary parts in parallel, and chunk boundaries cut
+   at keyframes found in the bytes so far. Keep the tail chunk short: at ~3 core-seconds per second
+   of source for the fast rungs (30% of the 10 core-s ladder), a 10 s tail chunk is ~30 core-s,
+   under 4 s on 8 threads; publish with the fast rungs and add the rest later. The cost is encoding
+   work on uploads abandoned halfway, which is why this is a per-channel option on the same leased
+   task queues ([`messaging`](../messaging/) section 3), not the default.
+
+   </details>
+
+3. **Every title must be DRM-protected, with per-country licensing windows that open and close daily.**
+
+   <details><summary>What changes</summary>
+
+   Rights become a playback-time check: the playback API evaluates `(title, country, now)` against a
+   rights table cached with invalidations, and signed URLs and DRM licenses carry short expiries so
+   a closing window takes effect within minutes, as takedowns already do. Packaging must not double
+   storage: encrypt once in CMAF with the `cbcs` scheme, which FairPlay, Widevine and recent
+   PlayReady versions all accept, instead of storing a `cenc` and a `cbcs` copy of every rendition.
+   The cache key still excludes the per-session token (section 3), because encrypted segments are
+   identical for every viewer and only the license is personal. The license server joins the 2 s
+   start budget, so it gets the playback API's availability target and its request is issued
+   alongside the manifest fetch ([`security`](../security/) section 11).
+
+   </details>
+
+4. **The service has no ISP-embedded caches and pays a commercial CDN per GB, so delivery cost must
+   fall 3x.**
+
+   <details><summary>What changes</summary>
+
+   The 900 PB/day of section 2 is ~27 EB a month, so bits per view dominate the bill and compute
+   becomes the cheap side of every trade ([`networking`](../networking/) section 12). Re-encode the
+   popular head in AV1 (~30% fewer bits, the conservative figure of section 11): at an assumed
+   \$0.005/GB, 30% of a 10-minute view at 2 Mbit/s (150 MB) saves ~\$0.0002, while an AV1 encode at
+   an assumed 5x H.264's 10 core-s per second of source costs 30,000 core-s, ~\$0.08 at \$0.01 per
+   core-hour, so it pays back after ~400 views. Per-title ladders and capping phones at the
+   resolution their screens can show stack on top, and a second CDN steered by price as well as
+   performance adds negotiating leverage. If all of that falls short of 3x, the remaining lever is
+   the one this variant removed: own PoPs and ISP caches, a build-vs-buy decision made with the
+   arithmetic above.
 
    </details>
 

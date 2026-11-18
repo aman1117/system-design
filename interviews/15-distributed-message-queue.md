@@ -4,6 +4,8 @@
 > **Concepts:** [`messaging`](../messaging/), [`replication`](../replication/), [`storage_engines`](../storage_engines/), [`consensus`](../consensus/), [`partitioning`](../partitioning/), [`reliability`](../reliability/), [`blob_storage`](../blob_storage/)
 > **Prerequisite reading:** [`messaging`](../messaging/) sections 3–13 and 16, [`consensus`](../consensus/) sections 5–8, [`storage_engines`](../storage_engines/) sections 2–3.
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Two traps: designing "a queue" with per-message state and discovering at minute 30 that it cannot
 do 3 GB/s, replay or seven days of retention; or reciting Kafka configs without knowing why
 `acks=all` alone is not enough. You built the pieces: the replicated partitioned log in
@@ -585,6 +587,76 @@ logs (no inter-AZ replication); then commitments on brokers.
     Push suits low-latency fan-out to many light clients, but needs per-consumer flow control.
 
     </details>
+
+### Variants to practice
+
+1. **A regulator requires that no acknowledged record is lost even if a whole region is lost (RPO = 0 per region, not per AZ).**
+
+   <details><summary>What changes</summary>
+
+   Async mirroring (section 7, RPO = mirror lag) no longer qualifies: the ack must wait for a copy
+   in a second region, so the 20 ms produce p99 becomes the inter-region RTT plus the local path,
+   and you renegotiate the SLO instead of pretending. With ISR, acks=all waits for *every* in-sync
+   replica, so one replica per region means every ack waits for the farthest region; a majority
+   quorum per partition (section 6.2) acks on the nearest other region and hides the slowest. The
+   controller quorum must span three regions as well, because two regions cannot keep a majority
+   after losing one ([`consensus`](../consensus/) section 10). Per-partition throughput is now
+   bounded by in-flight batches per RTT (5 in flight with idempotence: 5 × 1 MB / 70 ms ≈ 70 MB/s),
+   so producers raise linger and batch size, and inter-region transfer replaces the cross-AZ lines
+   of section 11 ([`replication`](../replication/)).
+
+   </details>
+
+2. **Instead of 2,000 topics you need 5 million logical streams, one per IoT device at about 200 B/s each, with per-device replay.**
+
+   <details><summary>What changes</summary>
+
+   The total is unchanged ($5 \times 10^6 \times 200$ B/s = 1 GB/s), but a partition per device
+   means 15 million replicas, ~417,000 per broker across 36, each with its own segment files,
+   indexes and fetch-session state, and a KRaft metadata log every broker must replay. Batches also
+   collapse: at 200 B/s a partition never fills a batch, so per-request overhead dominates. The
+   decision that flips is that a logical stream is no longer a physical partition: multiplex devices
+   into the ~600 partitions of section 2 by `murmur2(device_id)`, which keeps per-device order
+   ([`partitioning`](../partitioning/)). Per-device replay then scans a partition shared by ~8,300
+   devices, reading ~8,300x the bytes it needs, so add a (device, time) → offset index or write a
+   keyed copy to an LSM store, the way BookKeeper interleaves many ledgers into one entry log behind
+   a RocksDB index ([`storage_engines`](../storage_engines/)).
+
+   </details>
+
+3. **The main consumer of a 50,000 records/s topic makes a 50 ms remote call per record and must keep per-customer order.**
+
+   <details><summary>What changes</summary>
+
+   The sizing of section 2 assumed 5 MB/s (5,000 records/s) per consumer partition; a sequential
+   consumer at 50 ms per record drains 20 records/s, so the topic would need 2,500 partitions and
+   2,500 consumers, and a per-key order guarantee forbids simply leasing records out of order as the
+   queue layer of 6.4 does. The parallelism unit flips from the partition to the key. By Little's
+   law you need $50{,}000 \times 0.05 = 2{,}500$ records in flight: each consumer dispatches records
+   to a worker pool with at most one in flight per key and commits the lowest incomplete offset, the
+   same acked-range bookkeeping as [`messaging/work_queue.py`](../messaging/work_queue.py)
+   ([`messaging`](../messaging/) sections 6–7). A crash replays the uncommitted window, so the sink
+   must be idempotent, and one hot customer is still capped at 20 records/s, which you surface as a
+   per-key lag metric rather than hide.
+
+   </details>
+
+4. **The log becomes the system of record: infinite retention, new services bootstrap by replaying from offset 0, and users can demand erasure.**
+
+   <details><summary>What changes</summary>
+
+   Tiered storage moves from an optimisation to the primary store: one year is 31.5 PB stored once,
+   about \$725,000/month at \$0.023/GB-month, three times the whole section 11 bill, so lifecycle
+   rules to colder object tiers become part of the design ([`blob_storage`](../blob_storage/)). The
+   new bottleneck is replay: reading 31.5 PB even at 10 GB/s takes about 36 days, so bootstrapping
+   from offset 0 is not a plan; keep compacted snapshot topics (latest value per key) or periodic
+   snapshots with their source offset, and replay only the suffix. Immutable segments cannot delete
+   one user's records, so erasure becomes crypto-shredding: encrypt payloads with per-user data keys
+   and destroy the key ([`security`](../security/)), with tombstones on compacted topics for keyed
+   state. Cold reads go through a separate fetch path with parallel range GETs so they never touch
+   the tail's page cache.
+
+   </details>
 
 ---
 

@@ -4,6 +4,8 @@
 > **Concepts:** [`messaging`](../messaging/), [`architecture`](../architecture/), [`blob_storage`](../blob_storage/), [`consensus`](../consensus/) (leases and fencing), [`reliability`](../reliability/), [`networking`](../networking/), [`observability`](../observability/), [`estimation`](../estimation/)
 > **Prerequisite reading:** [`messaging`](../messaging/) sections 3 and 12 (visibility timeouts, outbox), [`consensus`](../consensus/) `lock.py` (leases with fencing tokens), [`architecture`](../architecture/) sections 7 and 10 (durable workflows, cells), [`blob_storage`](../blob_storage/) section 8 (content addressing)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 A CI/CD platform is a **multi-tenant job scheduler that runs untrusted code with secrets nearby**.
 Candidates draw "webhook → queue → workers" and stop. The hard parts are: dispatching each job
 to exactly one runner and surviving runner loss; fairness between a monorepo and a million small
@@ -625,6 +627,76 @@ default PR builds to 30 days.
    environment, run ID); the cloud's identity provider trusts the platform's issuer and maps
    claims to a role with conditions (only `main` deploying to production). Tokens live minutes,
    nothing long-lived is stored, and a leaked token is useless soon after.
+
+   </details>
+
+### Variants to practice
+
+1. **macOS and GPU runners grow to 30% of job-minutes; Mac hosts must be Apple hardware allocated for at least 24 hours, and GPUs take months to procure.**
+
+   <details><summary>What changes</summary>
+
+   The warm-pool rule of 6.2, $N_{\text{warm}} \approx \lambda \times T_{\text{boot}}$, assumes you
+   can rent and release VMs by the second; with fixed fleets, queue time is set by utilization
+   instead, and waits explode as utilization approaches 100% ([`estimation`](../estimation/) on
+   queueing). The decision that flips is capacity management: plan these pools months ahead at a
+   utilization that holds the 30 s p95 (well below 100%), sell guaranteed concurrency as
+   reservations, and fill idle capacity with preemptible low-priority jobs instead of fair share
+   over an elastic pool. Isolation gets expensive: the macOS licence allows at most two virtual
+   machines per Mac, so a fresh VM per job means two concurrent jobs per host, and the reimage or
+   snapshot restore between jobs adds to every job's service time. Cancelling superseded runs and
+   test selection save scarce hardware, not just money, on these pools.
+
+   </details>
+
+2. **Regulated customers require SLSA Build Level 3: provenance for every artifact that the tenant's own workflow cannot forge, from hermetic, isolated builds.**
+
+   <details><summary>What changes</summary>
+
+   In the base design provenance is just another step in a job (section 9), and the job runs
+   untrusted code, so it could sign anything. The decision that flips is who signs: the platform
+   generates and signs provenance in the control plane from what it observed (repo, commit,
+   workflow, runner image, input digests), with a signing key no user step can reach, and the runner
+   only reports digests. Builds must not be influenced by other runs: network egress is denied
+   except to a pinned, proxied dependency mirror, and the branch-scoped key-value cache of 6.5
+   becomes a tampering channel, so only content-addressed entries keyed by input digests are
+   allowed. Fork and privileged-trigger rules from section 9 become hard platform policy, and
+   verification moves to the consumer: a deploy job admits only artifacts whose provenance names the
+   expected repository, branch and builder ([`security`](../security/),
+   [`blob_storage`](../blob_storage/)).
+
+   </details>
+
+3. **Continuous delivery grows up: each of 10,000 services deploys through canary waves across 30 regions with automated rollback, and a pipeline takes hours.**
+
+   <details><summary>What changes</summary>
+
+   A job holds a runner VM for its whole duration; a deploy that spends hours waiting for metrics
+   and approvals would pin idle VMs and hold the environment lock of 6.1 through a runner's
+   heartbeats. The decision that flips is the execution model: a deploy pipeline becomes a durable
+   workflow in the control plane with timers and waits ([`architecture`](../architecture/) section
+   7, and the [`job scheduler`](19-job-scheduler.md) for timers), and only the short steps (push a
+   wave, run a smoke test) borrow a runner. Every wave step carries a deployment id that targets
+   check, so a retried step is idempotent and a zombie cannot roll a region back to an older
+   version. Automated rollback reads SLO burn rates per region
+   ([`observability`](../observability/)), and because the control plane now gates every production
+   change, its 99.95% target and single-region design from section 7 must be revisited.
+
+   </details>
+
+4. **A large monorepo merges 1,000 pull requests an hour, CI takes 30 minutes, and `main` must never break.**
+
+   <details><summary>What changes</summary>
+
+   Testing each PR serially on top of `main` allows two merges an hour; Little's law says 1,000/hour
+   × 0.5 h keeps 500 PRs in flight, so the decision that flips is the unit of CI: a PR is tested on
+   top of the *predicted* future `main` that includes the PRs ahead of it (the merge queue of
+   section 7). Speculation is expensive: at a 5% PR failure rate, the chance that 20 PRs ahead all
+   pass is $0.95^{20} \approx 36\%$, so deep chains mostly waste compute, the dominant cost line of
+   section 11. Partition the queue by the build graph, so PRs touching disjoint targets never wait
+   for each other (Uber's SubmitQueue conflict analysis), batch the rest and bisect failures in
+   parallel rather than serially, and make content-addressed caching and test selection mandatory,
+   because each speculative build repeats mostly identical work.
 
    </details>
 

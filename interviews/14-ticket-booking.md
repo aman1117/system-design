@@ -4,6 +4,8 @@
 > **Concepts:** [`databases`](../databases/) (write skew, conditional updates, `FOR UPDATE`, `SKIP LOCKED`), [`reliability`](../reliability/) (admission control, load shedding, rate limits), [`caching`](../caching/) (CDN, stampedes, hot keys), [`partitioning`](../partitioning/) (hot rows), [`api_design`](../api_design/) (idempotency), [`architecture`](../architecture/) (sagas, holds, cells), [`estimation`](../estimation/) (Little's law)
 > **Prerequisite reading:** sections 5 and 10 of [`databases`](../databases/) with [`anomalies.py`](../databases/anomalies.py) and [`contention.py`](../databases/contention.py), section 6 of [`reliability`](../reliability/) (overload), [`api_design/idempotency.py`](../api_design/idempotency.py), [`architecture/saga.py`](../architecture/saga.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 This problem is about one moment: 2 million people press "buy" for 50,000 seats at 10:00:00. Storage
 is trivial and steady-state traffic is boring. The interviewer wants to see you protect a small,
 correct core (the seat inventory) from an enormous, partly hostile crowd, decide who gets in and in
@@ -654,6 +656,75 @@ Principal-only insights:
     every minute during onsales and alert on any mismatch.
 
     </details>
+
+### Variants to practice
+
+1. **Seats are also sold by venue box offices that must keep selling for up to 10 minutes when their
+   network link is down.**
+
+   <details><summary>What changes</summary>
+
+   The single conditional `UPDATE` on the event's shard (6.2) cannot run offline, so a box office
+   cannot share seats with the online sale. Use escrow: give each box office an exclusive block of
+   seats (or a GA quantity) ahead of time, sold locally and reconciled later, the bounded-counter
+   idea from the CRDT literature ([`replication`](../replication/) section 11) and the same block
+   allocation as the URL shortener's counter blocks. Online inventory is the remainder, and unsold
+   escrow is pulled back by a conditional transfer when the box office is online, so every seat
+   always has exactly one seller. The cost is stranded inventory: size each escrow for a 10-minute
+   outage at that box office's peak rate, not for the whole day.
+
+   </details>
+
+2. **A buyer may hold at most 6 tickets across all 40 dates of a tour, and each date is its own event
+   shard or cell.**
+
+   <details><summary>What changes</summary>
+
+   The per-account limit is today a constraint inside one event's shard (the unique index on
+   `(event, payment fingerprint)` of section 9); across 40 shards it becomes a cross-shard
+   check-then-act. Add a per-user quota row in a user-sharded table and make it the first step of
+   the saga ([`architecture`](../architecture/) section 6):
+   `UPDATE quota SET held = held + :n WHERE user_id = :u AND held + sold + :n <= 6`, then the seat
+   hold of 6.2, with a compensating release if the seat hold fails. The quota reservation needs the
+   same TTL and lazy expiry as the seat hold, or an abandoned hold locks the fan out of the whole
+   tour. It costs one single-row write per hold (~85/s per onsale), but every onsale cell now
+   depends on that table, so it must meet the waiting room's availability target.
+
+   </details>
+
+3. **The largest tours replace the queue with a lottery: 5 M fans register over a week for 50,000
+   seats, and winners get 24 hours to buy.**
+
+   <details><summary>What changes</summary>
+
+   The flash crowd disappears (the waiting room of 6.1 becomes a registration form), so the hard
+   parts become a draw that is provably fair and identity. Commit to the random seed by publishing
+   its hash before registration closes and reveal it afterwards, so anyone can recompute the
+   winners, and dedupe registrants by verified phone, card fingerprint or device, since section 12
+   notes that randomisation moves the bot incentive to account count ([`security`](../security/)).
+   The hold TTL becomes a 24-hour purchase window, and the seat-minutes economics of 6.2 now apply
+   at the scale of a day: unredeemed windows lock seats for 24 hours, so plan second-chance draws
+   sized from the measured redemption rate. Inventory load spreads over a day, and the database
+   barely notices.
+
+   </details>
+
+4. **A theatre forbids leaving a single empty seat between sold or held seats in a row (the
+   orphan-seat rule).**
+
+   <details><summary>What changes</summary>
+
+   Section 6.2's per-seat conditional `UPDATE` is no longer enough, because the rule spans
+   neighbouring seats: two fans holding A-3–A-4 and A-6–A-7 concurrently each see a valid row, and
+   together they orphan A-5, the write-skew anomaly of [`databases`](../databases/) section 5. The
+   hold must lock the row segment it validates (`SELECT ... FOR UPDATE` over the row's seats in seat
+   order, the first row of the 6.2 table) or run under serializable isolation, which turns the
+   conflict into an abort and a retry. Lock scope grows from 2 seats to a row of ~30, so popular
+   rows serialise, harmless at ~85 holds/s but a reason for best-available to prefer whole-row
+   blocks. The rule also applies when holds expire or are released, because releasing A-4 alone
+   between two sold seats orphans it.
+
+   </details>
 
 ## 15. Real-world references
 

@@ -4,6 +4,8 @@
 > **Concepts:** [`caching`](../caching/) (Redis sorted sets, hot keys, stampedes), [`partitioning`](../partitioning/) (hot keys, scatter-gather, range vs hash), [`databases`](../databases/) (rank queries, idempotent updates), [`stream_processing`](../stream_processing/) (windows, exactly-once), [`observability`](../observability/) (sketches for approximate rank), [`estimation`](../estimation/) (fan-out tail)
 > **Prerequisite reading:** section 11 of [`caching`](../caching/) and [`hot_keys.py`](../caching/hot_keys.py), section 8 of [`partitioning`](../partitioning/) and [`hotkeys.py`](../partitioning/hotkeys.py), [`partitioning/secondary_index.py`](../partitioning/secondary_index.py) (scatter-gather), [`observability/sketches.py`](../observability/sketches.py)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 The textbook answer is one line: "Redis sorted set, `ZADD` and `ZREVRANK`". The interviewer knows
 it. What they grade is everything around it: why a database `COUNT(*)` can't give a rank, how big
 one sorted set can get before it stops fitting one machine, what to do when one board is the
@@ -569,6 +571,76 @@ Principal-only insights:
     for the hot key ahead of time (the event is scheduled), and shed browsing of deep pages first.
 
     </details>
+
+### Variants to practice
+
+1. **The product insists on a true sliding "last 24 hours" board for 50 million daily players, updated in real time.**
+
+   <details><summary>What changes</summary>
+
+   The key-per-fixed-window design of 6.3 makes a reset free because nothing ever has to be
+   subtracted; a sliding board subtracts continuously, since every point expires exactly 24 hours
+   after it was earned. The decision that flips is the aggregator: per-player event-time state with
+   expiry timers (the stream-processor row of 6.4), which keeps each player's non-empty buckets for
+   the last day, about 10 entries × 16 B × 50M players ≈ 8 GB of keyed state, and writes the new
+   absolute total (or `ZREM` at zero) when a bucket expires
+   ([`stream_processing`](../stream_processing/)). Expiries roughly double board writes, and the
+   granularity decides their shape: hourly buckets rewrite every player who was active in that hour
+   yesterday at once on the hour boundary, while minute buckets or per-event timers spread the same
+   work evenly. The absolute-write rule still makes replays harmless, because an expiry recomputes
+   the total rather than decrementing it.
+
+   </details>
+
+2. **For an esports final, viewers in five regions must see the same global top 100 within 200 ms of a match ending.**
+
+   <details><summary>What changes</summary>
+
+   Section 7 funnels everything through one global aggregator region and accepts 1–2 s of lag; a
+   match in Asia scored in a US region pays two intercontinental one-way trips (~100 ms or more
+   each) before anyone in Asia sees it, and the 1 s top-N cache plus CDN `max-age` alone exceed the
+   budget. The decision that flips is central aggregation: home each player in one region, keep each
+   region's top 100 exactly there, and broadcast only changes to it to every other region, which
+   merges five lists locally. The merge is exact because a player's total lives in exactly one
+   region, so the global top 100 is contained in the union of the regional top 100s
+   ([`partitioning`](../partitioning/)). Viewers receive pushed deltas over WebSockets instead of
+   polling a cache, and only top-tier changes, a handful per second, cross regions
+   ([`networking`](../networking/)).
+
+   </details>
+
+3. **Players belong to clans (10 million of them), and clan boards rank clans by their members' cumulative points with per-member contributions.**
+
+   <details><summary>What changes</summary>
+
+   The aggregator is partitioned by player, so it cannot compute a clan's absolute total without
+   reading every member's total, and sending increments to the view breaks the rule of 6.4 that
+   makes retries safe. The decision that flips is single-stage aggregation: the player aggregator
+   emits `(event_id, clan_id, points)` to a topic keyed by clan, and a clan aggregator dedupes on
+   event id with a conditional write to `clan_totals` and writes absolute clan totals and per-member
+   contributions ([`messaging`](../messaging/), [`stream_processing`](../stream_processing/)). Stamp
+   `clan_id` on the event at ingestion so points stay with the clan they were earned for when a
+   player switches; that is a product rule you state, not an accident of timing. Each event now fans
+   out to clan boards as well: two of them (say season and weekly) add 29k × 2 = 58k writes/s at
+   peak, so check it against the boards-per-event budget of section 12.
+
+   </details>
+
+4. **The game has no authoritative servers: matches run peer-to-peer on phones and clients submit their own scores.**
+
+   <details><summary>What changes</summary>
+
+   Section 9's first rule, scores only from game servers over mTLS, is impossible, so trust flips
+   from the ingestion path to verification after the fact. Re-simulating every reported result from
+   signed input logs at an assumed 1 CPU-second each would be 500M CPU-seconds a day, about 5,800
+   cores busy around the clock; instead verify only results that would enter an exact top tier or
+   prizes, a tiny fraction. Unverified results update the approximate tail histogram immediately
+   (low stakes) but enter the top 10,000 only after a quarantine and replay check, so the exact tier
+   is now "verified" by construction. Device attestation, per-device rate limits and plausibility
+   rules cut the replay queue, and bans become the retroactive removal events of section 8
+   ([`security`](../security/)).
+
+   </details>
 
 ## 15. Real-world references
 

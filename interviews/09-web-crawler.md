@@ -4,6 +4,8 @@
 > **Concepts:** [`messaging`](../messaging/), [`probabilistic`](../probabilistic/) (Bloom, SimHash), [`blob_storage`](../blob_storage/), [`partitioning`](../partitioning/), [`reliability`](../reliability/) (rate limits, backoff), [`networking`](../networking/) (DNS), [`stream_processing`](../stream_processing/) (batch link analysis), [`storage_engines`](../storage_engines/)
 > **Prerequisite reading:** sections 3 and 10 of [`probabilistic/README.md`](../probabilistic/README.md) with [`probabilistic/bloom.py`](../probabilistic/bloom.py) and [`probabilistic/minhash.py`](../probabilistic/minhash.py); the small-file problem in [`blob_storage`](../blob_storage/); queues and partitioning by key in [`messaging`](../messaging/).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 A crawler is unusual: **you control the load you generate, but not the systems you load.** The
 fleet is cheap; the hard parts are politeness to millions of servers you don't own, choosing
 which of tens of billions of known URLs deserve a fetch today, dedup at ~200k checks per
@@ -578,6 +580,74 @@ estimates, push notifications.
    Almost certainly a spider trap (calendar, session ids, faceted navigation). Per-host budgets
    proportional to importance should cap it; add pattern detection (repeating segments,
    parameter permutations with identical SimHash) and alert on budget overruns.
+
+   </details>
+
+### Variants to practice
+
+1. **The crawl feeds a training corpus: one pass over 50B pages in 30 days, freshness irrelevant, and
+   a site that later opts out in robots.txt must be removed from every future export.**
+
+   <details><summary>What changes</summary>
+
+   The recrawl allocation of section 6.4 disappears and the rate becomes
+   $5 \times 10^{10} / 2.59 \times 10^{6} \approx 19{,}300$ pages/s, 5x section 2, which by the
+   politeness math needs ≥ 38,600 hosts in rotation at one request per 2 s. Near-duplicate removal
+   moves from fetch time to an offline corpus-wide MinHash/LSH pass
+   ([`probabilistic`](../probabilistic/) section 10), because training cares about duplicates across
+   the whole corpus and the pigeonhole tables of 6.3 would need 5x the memory. Retroactive opt-out
+   hits the weak spot of packed WARC files (6.5: deleting a record means rewriting a file): keep a
+   per-host tombstone list applied at export, plus compaction that rewrites files with many
+   tombstoned records. Robots.txt is also checked for AI-specific user-agent tokens, and the
+   robots.txt version that allowed each fetch is stored as evidence.
+
+   </details>
+
+2. **A startup builds a vertical search engine over 100 M pages with a \$5,000/month budget.**
+
+   <details><summary>What changes</summary>
+
+   Everything distributed in this doc is sized for 10B pages; at 100 M pages a month the rate is
+   $10^{8} / 2.59 \times 10^{6} \approx 39$ pages/s, which one machine fetches. The exact seen-set
+   is 100 M x 8 B = 800 MB in RAM, so the Bloom fast path and batched merge of 6.2 go away, and 100
+   M x 25 KB = 2.5 TB of compressed pages fits on one disk. The hard problem becomes which 100 M
+   pages: a focused crawler scores every discovered link with a topical classifier over anchor text
+   and source page, and spends its budget through frontier priority instead of machines
+   ([`estimation`](../estimation/)). Politeness, robots.txt and trap defences stay exactly as
+   strict, because the sites you load do not care how small you are.
+
+   </details>
+
+3. **The crawler serves a web archive: every version of every page is kept forever and replayable by
+   (URL, timestamp).**
+
+   <details><summary>What changes</summary>
+
+   Keeping the latest two versions (500 TB in section 2) becomes ~8.3 TB/day forever, ~3 PB a year,
+   so unchanged captures must not be stored twice: when the payload hash matches the previous
+   capture, write a WARC revisit record that points to the earlier payload instead of the bytes.
+   Replay needs a capture index sorted by reversed-host URL then timestamp (the CDX index of the
+   Wayback Machine, the same key order as the URL table of section 4), so "closest capture to t" is
+   one range scan. Old WARC files move down storage tiers ([`blob_storage`](../blob_storage/)
+   section 13), and the recrawl objective changes from freshness to capturing changes. Removal
+   becomes a policy action handled by access exclusion, not by rewriting immutable files.
+
+   </details>
+
+4. **Politeness is redefined per IP address: a shared-hosting provider serves 1 M hosts from 50 IPs
+   and allows 20 requests/s per IP.**
+
+   <details><summary>What changes</summary>
+
+   The frontier is partitioned by registered domain (section 4) and politeness is per host (6.1), so
+   this provider's 20,000 hosts per IP would each get a request every 2 s: 10,000 requests/s per IP.
+   The Mercator heap must be keyed by resolved IP (or /24 or ASN) with hosts as sub-queues, and
+   because one IP's hosts are spread over many domain shards, either shard by resolved IP (re-homing
+   hosts when DNS changes) or add a shared per-IP token bucket that every shard consults
+   ([`reliability`](../reliability/) section 9). DNS resolution moves to enqueue time, since the
+   scheduler needs the IP to decide politeness, and DNS TTLs make that mapping a moving target. The
+   7,700 hosts in rotation of section 2 become a count of distinct IPs, and shared hosting packs
+   many hosts onto few IPs, so the achievable rate for that slice of the web drops sharply.
 
    </details>
 

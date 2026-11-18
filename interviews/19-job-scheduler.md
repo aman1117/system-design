@@ -4,6 +4,8 @@
 > **Concepts:** [`consensus`](../consensus/), [`messaging`](../messaging/), [`reliability`](../reliability/), [`partitioning`](../partitioning/), [`databases`](../databases/), [`observability`](../observability/), [`architecture`](../architecture/)
 > **Prerequisite reading:** [`consensus`](../consensus/) sections 9 and 13 (leases, fencing), [`messaging`](../messaging/) sections 3, 8 and 12 (visibility timeouts, delivery semantics, outbox), [`reliability`](../reliability/) sections 3, 8 and 14.
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 "Run this at 02:00 every day" sounds like a cron table on one machine. At 50 million schedules it
 becomes three hard problems: finding what is due without scanning everything, firing each run once
 even while machines pause and fail, and surviving 15 million `0 * * * *` jobs becoming due in the
@@ -613,6 +615,78 @@ of the hot store.
    failover point may fire twice (once before the loss, once after promotion), which the `run_id`
    contract absorbs. Synchronous cross-region commits would add 70+ ms to every fire transaction
    and hold row locks that long, cutting per-shard throughput at the herd.
+
+   </details>
+
+### Variants to practice
+
+1. **A trading-operations tenant needs 200,000 schedules fired at their exact instant, no jitter, with p99 lateness under 50 ms.**
+
+   <details><summary>What changes</summary>
+
+   Stable jitter, the design's main herd control, is forbidden, and the 2 s SLO shrinks 40x: 200,000
+   runs released within 50 ms is a burst of 4M releases/s, which no outbox relay, queue and executor
+   chain (dispatch p99 < 1 s) can deliver. The decision that flips is where the instant is enforced:
+   extend section 2's pre-staging so the run row and the dispatch message are committed and
+   *delivered* to executors during the preceding minute with `not_before`, and each executor
+   releases from a local timing wheel, so the release is a local timer across, say, 100 executors at
+   40k/s each. The 10 s lease failover gap now exceeds the SLO by 200x, so each partition gets a hot
+   standby holding the same staged messages, and both may release with the target deduplicating on
+   `run_id` ([`consensus`](../consensus/) section 13 on why fencing, not timing, keeps that safe).
+   Executor clocks become part of the SLO: NTP's few-ms error is acceptable, an unsynchronised host
+   is not.
+
+   </details>
+
+2. **The targets are legacy systems (a bank file transfer, a bulk SMS gateway) that cannot deduplicate, and a duplicate run is worse than a missed one.**
+
+   <details><summary>What changes</summary>
+
+   The contract of 6.3, at-least-once with "dedupe on `run_id`", is void, so the semantics flip to
+   at-most-once per run: the executor commits `DISPATCHING` before calling the target, and any
+   crash, timeout or redelivery after that point moves the run to `UNKNOWN` instead of retrying, the
+   same unknown-outcome state as a PSP timeout in the [`payment system`](17-payment-system.md).
+   `UNKNOWN` runs are resolved by a status query if the target has one, otherwise by a human queue,
+   and the missed-run detector now feeds that queue rather than auto-backfilling. Automatic retries,
+   `FIRE_ALL` misfire catch-up and the multi-region failover of section 7 (which expects duplicates
+   near the failover point) are all disabled for these schedules. The durable fix is an idempotency
+   proxy in front of each legacy target that records `run_id` in the target's own failure domain,
+   turning the problem back into the default design ([`messaging`](../messaging/) section 8).
+
+   </details>
+
+3. **One-off timers grow to 50 billion a day (a messaging product's "send later" and expiry timers) with delays from seconds to 30 days.**
+
+   <details><summary>What changes</summary>
+
+   That is $5 \times 10^{10} / 86{,}400 = 579{,}000$ fires/s on average; at 4 row writes per fire
+   the relational store needs 2.3M row writes/s, plus the insert that created each timer and the
+   delete that retires it, and Little's law with a 1-day mean delay keeps 50 billion pending timers,
+   50 TB at 1 KB each. The decision that flips is the store and its index: a mutable `due_idx`
+   B-tree with insert-then-delete churn gives way to append-only time buckets in an LSM or
+   wide-column store keyed by (bucket, shard), the time-bucket row of 6.1
+   ([`storage_engines`](../storage_engines/)). Use a hierarchical wheel on disk: far-future timers
+   sit in day buckets and are re-bucketed into minute buckets as they approach, so only the near
+   window is ever scanned, and expired buckets are dropped as files, not rows. Payloads move to a
+   blob or log with only a pointer in the bucket, and cancellation becomes a tombstone keyed by
+   timer id ([`partitioning`](../partitioning/)).
+
+   </details>
+
+4. **Tenants require that a schedule keeps firing within 2 s even if its home region is lost, and never fires twice.**
+
+   <details><summary>What changes</summary>
+
+   Follow-up 9's answer, async replication with duplicates near failover, now fails both halves of
+   the requirement. The decision that flips is replication of the fire transaction: the run row and
+   the partition's ownership must commit through a consensus group spanning three regions, so a
+   surviving majority knows exactly which runs fired ([`consensus`](../consensus/) section 10).
+   Every fire commit now waits a cross-region round trip, 70+ ms with row locks held, so batch all
+   runs due in a partition's 100 ms tick into one commit (about 12 runs per partition per tick at
+   the 120k/s herd) to keep the 480k row writes/s affordable. The 10 s lease TTL must drop to about
+   a second to meet the 2 s RTO, which makes WAN jitter a false-failover risk; make the firer the
+   Raft leader of the partition so ownership and commit are the same mechanism and a deposed leader
+   simply cannot commit a fire.
 
    </details>
 

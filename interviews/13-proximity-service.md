@@ -4,6 +4,8 @@
 > **Concepts:** [`search_geo`](../search_geo/) (geohash, quadtree, S2/H3), [`caching`](../caching/), [`databases`](../databases/), [`partitioning`](../partitioning/), [`messaging`](../messaging/) (CDC), [`blob_storage`](../blob_storage/) (photos), [`replication`](../replication/)
 > **Prerequisite reading:** sections 10–14 of [`search_geo/README.md`](../search_geo/README.md) with [`search_geo/geohash.py`](../search_geo/geohash.py) and [`search_geo/quadtree.py`](../search_geo/quadtree.py); the CDC indexing pipeline (section 8 of the same README); cache-aside and invalidation in [`caching`](../caching/).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 "Find ramen open now within walking distance" combines a spatial query, filters, ranking and a
 read-mostly catalogue. The geohash math is the part candidates rehearse; the parts that
 separate levels are elsewhere: Manhattan has thousands of places per square kilometre and
@@ -597,6 +599,70 @@ bytes saves more than the entire search tier costs.
     they request.
 
     </details>
+
+### Variants to practice
+
+1. **One million food trucks and pop-ups move during the day and update their position every minute.**
+
+   <details><summary>What changes</summary>
+
+   The pipeline of section 6.4 (CDC, Kafka, indexer, refresh) is built for ~140 updates/s of static
+   places; 1 M moving places at one update a minute add ~16,700/s, 120x, each a delete and reinsert
+   in a segment-based engine. Split the catalogue: moving places live in an in-memory grid with TTL
+   expiry, the supply index of [`12-ride-hailing.md`](12-ride-hailing.md)
+   ([`search_geo`](../search_geo/) section 15), and the search service queries both and merges
+   before re-ranking. Their candidates are never held in the 60 s candidate cache of 6.5, and the
+   nightly density map either ignores them or is kept per hour, because a lunchtime cluster of
+   trucks changes local density.
+
+   </details>
+
+2. **Users search along a route: "coffee within a 5-minute detour on my drive to the airport".**
+
+   <details><summary>What changes</summary>
+
+   The query shape flips from a circle to a corridor: cover a buffered polyline with S2 cells
+   ([`search_geo`](../search_geo/) section 13) and query every geo shard that covers it, so one
+   query may touch several shards and the scatter-gather tail of 6.4 comes back. Straight-line
+   distance stops being the ranking signal: a candidate's cost is its detour time, which needs a
+   one-to-many routing call per query (the ETA service of
+   [`12-ride-hailing.md`](12-ride-hailing.md)), so cap candidates per corridor before routing. A 30
+   km route with a 1 km buffer is ~30 km², ~1,500 places of all categories at suburban density
+   (section 2) and a few dozen coffee shops, which bounds the routing work. The candidate cache
+   still pays when keyed per (cover cell, category) rather than per query.
+
+   </details>
+
+3. **An emergency closure must disappear from search within 5 seconds and never show as "open" again.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.4's ~10 s typical freshness and the 60 s candidate cache of 6.5 both break this: a
+   cached candidate list can show a closed place for a minute after the index is right. Keep the
+   cache, but carry `(place_id, version)` in cached candidates and filter them at re-rank against a
+   small in-memory map of recently changed places fed from the same Kafka topic: at 23 edits/s a 60
+   s window is ~1,400 entries, so every search node holds it. Shorten the indexer batch from ≤ 5 s
+   to ~1 s and give closures a priority lane in it. This is filter-at-read, the move the news feed
+   makes for deletes, applied to a geo cache ([`caching`](../caching/) section 8).
+
+   </details>
+
+4. **A filter "has a table for 4 at 19:30" must use live availability from a reservation system that
+   changes thousands of times a second.**
+
+   <details><summary>What changes</summary>
+
+   Availability is too volatile for the index of section 6.1 (every booking would be a reindex), so
+   it becomes a join at query time: the index returns geo candidates (74 in the sequence of section
+   5), the search service batch-checks their availability against the reservation service, and only
+   then ranks and paginates. If 10% of the 17,400 searches/s at peak use the filter, that is ~130k
+   availability lookups/s, so cache per `(place, slot)` for a few seconds, rely on the booking step
+   to re-check, and fetch more candidates than needed because filtering after retrieval underfills
+   pages ([`partitioning`](../partitioning/) section 10). The page token must tolerate availability
+   changing between pages, so it encodes the last score and place id, never an offset into a
+   filtered list.
+
+   </details>
 
 ## 15. Real-world references
 

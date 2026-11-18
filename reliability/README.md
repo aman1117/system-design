@@ -341,7 +341,10 @@ zero. This is congestion collapse (first described for TCP in the 1980s). `goodp
 **What to look at:** red falls off a cliff: at 110 req/s (10% overload) goodput is 3 req/s, at
 120 it is 0, because once the queue holds more than one timeout of work every reply is late.
 Green (shedding) and purple (adaptive LIFO) stay near capacity at 3x overload. Shedding costs a
-few percent at exactly $\rho = 1$ (95.4 vs 99.9): the price of the insurance.
+few percent at exactly $\rho = 1$ (95.4 vs 99.9): the price of the insurance. Purple's 100.8
+req/s at 120 offered is not a bug: service times are exponential with *mean* 10 ms, and in this
+seed's 30-s window the always-busy server's 3,024 services averaged 9.92 ms (other seeds give
+98-104 req/s), so capacity is an average, not a hard ceiling.
 
 **Load shedding** rejects work you cannot finish in time, early and cheaply, so the work you
 accept succeeds. In the order a request meets them:

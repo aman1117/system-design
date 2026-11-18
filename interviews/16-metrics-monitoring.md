@@ -4,6 +4,8 @@
 > **Concepts:** [`observability`](../observability/), [`storage_engines`](../storage_engines/), [`stream_processing`](../stream_processing/), [`partitioning`](../partitioning/), [`replication`](../replication/), [`messaging`](../messaging/), [`reliability`](../reliability/), [`blob_storage`](../blob_storage/)
 > **Prerequisite reading:** [`observability`](../observability/) sections 3–7 and 11–12, [`storage_engines`](../storage_engines/) sections 6–7, [`stream_processing`](../stream_processing/) sections 7–9.
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 A metrics system looks like "store numbers with timestamps". The hard parts are elsewhere: one
 careless label multiplies your series count by 1,000; percentiles cannot be averaged; recent data
 must answer in milliseconds while a year of data must be cheap; and the alerting path must keep
@@ -605,6 +607,74 @@ integers.
    A meta-monitoring stack in another failure domain scrapes the main system's health, and a dead
    man's switch alert fires continuously through the main pipeline into an external service that
    pages when the heartbeat stops. Without it, silence looks like health.
+
+   </details>
+
+### Variants to practice
+
+1. **Metrics become billable: customers are charged per ingested data point and SLA credits are computed from them, so an acknowledged sample may never be lost.**
+
+   <details><summary>What changes</summary>
+
+   Section 1 accepted losing seconds of samples on a crash, and the write path acks at 2 of 3
+   ingesters while the third "catches up or loses a few samples"; that contract is now wrong. The
+   decision that flips is the "log first" row of 6.2: distributors append to a replicated log
+   (acks=all, min ISR 2) and ack only then, and ingesters become consumers rebuilt by replaying the
+   log from the offset of their last uploaded block ([`messaging`](../messaging/)). The log adds its
+   end-to-end latency to ingest-to-queryable and another ~2 × 400 MB/s of cross-AZ replication
+   (about \$42,000/month, the arithmetic of section 11), while ingester RF can drop toward 2 because
+   it now buys query availability, not durability. Billing counts come from the log, deduplicated on
+   (series, timestamp), never from what three ingesters happen to hold.
+
+   </details>
+
+2. **50 million IoT devices each push 20 metrics once a minute, and most devices are online only a few hours a day.**
+
+   <details><summary>What changes</summary>
+
+   That is 1 billion series but only $10^9 / 60 \approx 16.7$M samples/s, less than today's 20M/s:
+   the load is all identity, no volume. At ~4 KiB of head per series the ingesters need 4 TB of RAM
+   per replica (12 TB at RF 3), while a 2-hour block holds 120 samples × 2 B = 240 B of data per
+   series, so per-series overhead is ~17x the data. The decision that flips is "device" as a label
+   in series identity: pre-aggregate fleet series by (model, firmware, region) in a stream job for
+   dashboards and alerts ([`stream_processing`](../stream_processing/)), and write per-device
+   samples to a columnar store sorted by (metric, device_id, time), where a device lookup is a range
+   scan and an offline device costs nothing ([`storage_engines`](../storage_engines/)). The
+   cardinality limits of 6.4 then protect the aggregate path instead of rejecting the fleet.
+
+   </details>
+
+3. **Alerts for a CDN edge or a trading desk must page within 10 s of the condition starting.**
+
+   <details><summary>What changes</summary>
+
+   The baseline spends the budget several times over: a 10 s scrape interval, the 30 s
+   ingest-to-queryable p99, a 30 s rule interval, the `for:` duration and Alertmanager's 30 s group
+   wait each exceed 10 s alone. The decision that flips is evaluating rules by querying storage: tee
+   samples at the distributor into a streaming evaluator that keeps each rule's window state
+   incrementally and fires as samples arrive, so alerting no longer waits for queryability
+   ([`stream_processing`](../stream_processing/)). Scrape only the alerted series at 1–2 s (all 200M
+   series at 1 s would be 200M samples/s, 10x today's ingest) and shrink group wait on that route.
+   The multiwindow burn-rate pair of 6.5 cannot react in 10 s through its 5-minute window, so fast
+   threshold rules page and burn-rate alerts keep guarding the budget, and the streaming path's own
+   lag becomes an SLI watched by meta-monitoring ([`observability`](../observability/)).
+
+   </details>
+
+4. **Leadership wants quarterly SLO reports with exact error budgets and p99.9 latency per service, kept for 5 years.**
+
+   <details><summary>What changes</summary>
+
+   The 5-minute and 1-hour rollups of section 2 keep (min, max, sum, count), from which no quantile
+   can be recovered, and averaging 5-minute p99.9s is the mistake of follow-up 1. The decision that
+   flips is what a rollup stores: for latency histograms the compactor must keep each window's
+   bucket-count increases, which merge exactly (native exponential histograms or DDSketch,
+   [`observability`](../observability/) section 5), and error budgets come from good and total
+   counters summed over the quarter, never from averaged ratios. A rollup point grows from 4 values
+   to the number of populated buckets (tens to a few hundred), so restrict exact rollups to the SLO
+   series named by recording rules or the 182 TB rollup estimate grows by 10x or more. A quarterly
+   report then merges $90 \times 24 = 2{,}160$ hourly histograms per series, and because past
+   quarters are immutable it is computed once and stored.
 
    </details>
 

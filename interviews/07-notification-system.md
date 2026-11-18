@@ -4,6 +4,8 @@
 > **Concepts:** [`messaging`](../messaging/), [`reliability`](../reliability/), [`api_design`](../api_design/), [`databases`](../databases/), [`caching`](../caching/), [`networking`](../networking/), [`estimation`](../estimation/), [`observability`](../observability/)
 > **Prerequisite reading:** queues, DLQs, the outbox and "exactly-once = at-least-once + idempotency" in [`messaging`](../messaging/) ([`messaging/work_queue.py`](../messaging/work_queue.py), [`messaging/outbox.py`](../messaging/outbox.py)); backoff with jitter, retry budgets, circuit breakers, bulkheads and rate limiters in [`reliability`](../reliability/); webhook signatures in [`api_design/webhooks.py`](../api_design/webhooks.py). Producers of notifications: [`05-news-feed.md`](05-news-feed.md), [`06-chat-system.md`](06-chat-system.md).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 A notification system looks like "put a message on a queue and call APNs". The real problems are
 elsewhere: **isolation** (a 200 M-user marketing blast must not delay a login code), **choosing
 between duplicates and losses per category** at a provider boundary that offers no transactions,
@@ -698,6 +700,74 @@ rounding errors; don't optimize them first.
    that apply across teams (the user experiences the total), review for new templates in
    marketing categories, and cost/volume dashboards per team. Weighted fair queueing within a
    lane stops one team's burst from starving others.
+
+   </details>
+
+### Variants to practice
+
+1. **Fraud alerts from a bank must be acknowledged by the user within 2 minutes or escalate from push
+   to SMS to a voice call, with an auditable record of every step.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.1 ends a notification at the provider hand-off, but APNs and FCM accept a request
+   without proving anyone saw it, so the system needs an end-to-end acknowledgement: the app calls
+   back when the alert is displayed or acted on. Each alert becomes a durable state machine with
+   timers (sent, then acked, or escalate at 60 s and again at 120 s), which the minute buckets of
+   section 6.4 cannot drive: use a durable workflow engine or a timer service with second precision
+   and fenced shard ownership ([`architecture`](../architecture/) section 7). Escalation steps must
+   be idempotent and cancel themselves when the ack races them, and the audit trail is the workflow
+   history itself. The cost line moves too: every unacknowledged push becomes a billed SMS segment,
+   so the escalation rate is a metric finance watches.
+
+   </details>
+
+2. **The system is sold as a platform to 10,000 external tenants, each with its own templates, sending
+   domains and provider credentials.**
+
+   <details><summary>What changes</summary>
+
+   Per-producer quotas inside four shared lanes (section 6.2) stop being isolation: one tenant's
+   poison template, provider throttling on its own credentials, or a complaint spike on its sending
+   domain must not stall the others. Use weighted fair queueing across tenants inside each lane and
+   shuffle-shard tenants onto worker groups: with 64 groups and 2 per tenant, two tenants share both
+   groups with probability 1/2,016 ([`reliability`](../reliability/) section 14). Kafka keys become
+   `(tenant, user)`, preferences and unsubscribes are scoped per tenant, and per-tenant reputation
+   forces dedicated or tiered sending IPs. Cost attribution per tenant stops being a dashboard and
+   becomes the billing system.
+
+   </details>
+
+3. **A live-sports app must alert 50 M subscribers within a few seconds of a goal.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.4 spreads campaigns over time zones and jitter on purpose; here the whole audience is
+   due at one instant. 50 M users x 1.5 devices is 75 M pushes; even over 10 s that is 7.5 M/s, 41x
+   the 182k/s push peak of section 2, and the per-user policy pipeline of section 6.5 would need ~20
+   M cache lookups/s. Flip the order: evaluate preferences when a user subscribes to a team (a
+   materialized audience per topic), render once per locale instead of per user, and send through
+   provider-side fan-out (FCM topic messaging, which Firebase documents as optimized for throughput
+   rather than latency) or, for apps in the foreground, over the persistent-connection tier
+   ([`networking`](../networking/) section 14). The SLO is then stated per channel, because the
+   provider's fan-out latency is not yours to promise.
+
+   </details>
+
+4. **Non-critical notifications become one daily digest per user at 08:00 local time instead of
+   individual sends.**
+
+   <details><summary>What changes</summary>
+
+   Aggregation in section 6.5 keeps Redis keys for 5-minute windows; a 24-hour window for 500 M
+   users is too much state for RAM and must survive restarts, so pending items go to a durable
+   per-user store keyed `(user_id, day)` with a TTL. The send becomes a scheduled batch: the minute
+   buckets of section 6.4 fire one digest job per user, and the largest time zone (~30% of users) is
+   150 M digests over the jittered 60-minute window, ~42k/s, while the request path only appends.
+   Each digest selects and ranks the day's items, so the job reads a day of one user's events
+   (fan-in) instead of reacting to each one, the batch-versus-stream trade of
+   [`stream_processing`](../stream_processing/) section 1. Critical categories bypass the digest,
+   and an unsubscribe between enqueue and 08:00 still wins because policy is evaluated at send time.
 
    </details>
 

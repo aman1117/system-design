@@ -4,6 +4,8 @@
 > **Concepts:** [`blob_storage`](../blob_storage/), [`networking`](../networking/) (CDN), [`caching`](../caching/), [`messaging`](../messaging/), [`partitioning`](../partitioning/), [`databases`](../databases/), [`architecture`](../architecture/), [`reliability`](../reliability/)
 > **Prerequisite reading:** the **feed** half of this problem is [`05-news-feed.md`](05-news-feed.md): read it first, this document does not repeat it. Then multipart uploads, presigned URLs, Haystack/f4, erasure coding and tiers in [`blob_storage`](../blob_storage/) ([`blob_storage/object_store.py`](../blob_storage/object_store.py), [`blob_storage/durability.py`](../blob_storage/durability.py)); CDNs and origin shields in [`networking`](../networking/) ([`networking/cdn.py`](../networking/cdn.py)). Long-form video streaming is [`10-video-streaming.md`](10-video-streaming.md).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 "Design Instagram" is a news feed plus a **media pipeline**. Interviewers who ask it usually want
 the second half: how a 25 MB video leaves a phone on a flaky network, becomes a dozen renditions,
 lands in storage that grows by hundreds of petabytes a year, and reaches a billion screens through
@@ -736,6 +738,78 @@ archive for cold originals, prune unwatched renditions (each year of uploads oth
    the background with checksum verification, flip per-object pointers in metadata, read through
    the pointer so there is no global cutover, and delete from the old store after a grace period.
    Egress from the old cloud for a multi-petabyte backfill is a large one-time cost; budget it.
+
+   </details>
+
+### Variants to practice
+
+1. **Users can create end-to-end encrypted private albums: only the owner and chosen friends can decrypt, and the servers never see the content.**
+
+   <details><summary>What changes</summary>
+
+   The whole processing pipeline of 6.2 assumes the server can decode the original; now it cannot,
+   so the decision that flips is where renditions are made: the uploader's device produces and
+   encrypts the ladder itself, which roughly doubles photo upload bytes (the original plus ~500 KB
+   of renditions, ~1 MB instead of 500 KB) and forces a short ladder for video because phones pay in
+   battery and time. Server-side EXIF stripping, hash matching before publish and classifiers all
+   become impossible, so abuse handling for these albums moves to user reports and metadata signals,
+   a policy decision you must state rather than hide. Each album has a content key wrapped for every
+   member's device key; removing a member means rotating the key for future uploads and accepting
+   that past media they already decrypted is out of reach ([`security`](../security/)). The CDN
+   still works, because ciphertext URLs are immutable, but cross-user dedupe and on-the-fly resizing
+   disappear.
+
+   </details>
+
+2. **A new law requires deleted media to be unrecoverable everywhere, including warm EC tiers, CDN caches and backups, within 24 hours, with proof.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.3 deletes physically and asynchronously (compaction, EC stripe rewrites, backup
+   expiry), which can take weeks and is hard to prove. The decision that flips is crypto-shredding
+   from an option to the foundation: every media item (or user) gets its own data key, wrapped by a
+   key service, and deletion destroys the key, so every EC stripe and backup becomes unreadable at
+   once. The key service is now the most critical store in the system: at ~170M new keys a day it
+   holds about 62 billion keys after a year, its durability must exceed the 11 nines of the media it
+   protects (losing a key is losing the photo), and origins fetch keys on every cache miss, about
+   58k/s for photos alone ([`security`](../security/) envelope encryption). CDN copies are
+   plaintext, so deletions also purge by surrogate key (one tag per media id covering every
+   rendition and segment), and the proof is a per-deletion audit record of key destruction and purge
+   acknowledgements.
+
+   </details>
+
+3. **A regulator requires every photo and video to pass classifier review before it becomes visible, not after.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.2 runs only cheap hash matching before publish and classifiers after it, precisely to
+   keep the 3 s time to publish. GPUs are not the bottleneck: 150M photos plus 20M videos sampled at
+   one frame per second is ~750M inferences a day, about 26k/s at peak: a few dozen GPUs at an
+   assumed 1,000 images/s each. Humans are: a classifier blocks with some false-positive rate, and
+   if 1% of 170M items a day need human review at 30 s each, that is ~14,000 reviewer-hours a day,
+   about 1,800 reviewers on eight-hour shifts every day. The decision that flips is publish
+   semantics: the media state machine gains `PENDING_REVIEW` with its own time-to-publish SLO, the
+   threshold becomes a staffing and false-positive trade-off you tune explicitly, and the review
+   queue needs priority by reach (a creator with 10M followers first) and fairness by language
+   ([`reliability`](../reliability/) on queues and admission).
+
+   </details>
+
+4. **Forty percent of users are on 2G/3G links of about 200 kb/s with expensive data.**
+
+   <details><summary>What changes</summary>
+
+   The numbers of 6.1 turn hostile: a 22.5 MB video takes 15 minutes to upload at 200 kb/s, and at a
+   2% per-minute drop rate a single stream succeeds only $0.98^{15} \approx 74\%$ of the time, so
+   the client must transcode to a low bitrate before uploading, not just resize photos. On the read
+   side a 100 KB feed image takes 4 s, so the 300 ms p75 first-image SLO is meaningless; the
+   decision that flips is the rendition ladder and the SLO definition: add very small renditions
+   (tens of KB, low-bitrate video), ship a ~30-byte blurred placeholder in the metadata so the feed
+   renders instantly, and set SLOs per network class. Prefetching flips from "next 3–5 images" to
+   "only on Wi-Fi"; every byte saved by AVIF and efficient video codecs pays off more here than
+   anywhere, and ISP-embedded caches in those countries (section 7) cut the long round trips of
+   those networks ([`networking`](../networking/)).
 
    </details>
 

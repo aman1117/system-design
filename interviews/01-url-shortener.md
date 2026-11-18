@@ -4,6 +4,8 @@
 > **Concepts:** [`estimation`](../estimation/), [`api_design`](../api_design/), [`partitioning`](../partitioning/), [`caching`](../caching/), [`networking`](../networking/), [`probabilistic`](../probabilistic/), [`stream_processing`](../stream_processing/), [`reliability`](../reliability/)
 > **Prerequisite reading:** [`estimation/`](../estimation/) section 4 (the recipe), [`partitioning/`](../partitioning/) section 12 (IDs), [`caching/`](../caching/) sections 8–11 (invalidation, stampedes, hot keys)
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 Everyone gets the map from 7 characters to a URL right. The signal is in the rest: minting codes
 without a bottleneck or a guessable sequence, treating a redirect as a decades-long promise, a
 viral link on one cache shard, click analytics that is 40x the data of the links, and a CDN bill
@@ -574,6 +576,81 @@ year.
     irreversible parts: code format, alias syntax, key custody, the 302 default.
 
     </details>
+
+### Variants to practice
+
+1. **Enterprise customers are billed per redirect, so click counts must be exact and auditable instead
+   of ±0.1%.**
+
+   <details><summary>What changes</summary>
+
+   Section 6.4's rule that click events are dropped and counted when Kafka is slow becomes a revenue
+   leak. Every redirect server now appends events to a local durable spool (an append-only file,
+   group-committed every few ms) and ships them later: 350,000 x 200 B = 70 MB/s fleet-wide, under 2
+   MB/s per server, which is cheap. Each event carries a unique id (server id + sequence) and the
+   aggregator dedupes by id inside checkpointed state with idempotent or transactional sinks, so
+   at-least-once transport yields exactly-once counts ([`stream_processing`](../stream_processing/)
+   section 12). The contract must define a billable click: the 60 s browser cache of section 6.2
+   means repeat clicks never reach you, and bots must be excluded by a published rule, not a silent
+   heuristic. HyperLogLog uniques stay a display metric; anything billed is counted exactly and
+   reconciled daily against load-balancer logs.
+
+   </details>
+
+2. **Active-active in 3 regions: custom aliases are a third of all creates, can be created in any
+   region, and must be globally unique.**
+
+   <details><summary>What changes</summary>
+
+   Section 7 accepts a synchronous cross-region conditional put for aliases because they are rare;
+   at ~1,200 alias creates/s at peak (a third of 3,500) that path is the create path. Put aliases in
+   a consensus-replicated store with one replica per region, partitioned by alias hash so leaders
+   spread across regions: a create commits when its partition's leader and the nearest follower
+   agree, so it costs at least one cross-region round trip (tens of ms within a continent, 70–150 ms
+   across oceans), plus a forwarding hop when the leader is elsewhere ([`consensus`](../consensus/)
+   section 10). No design gets global uniqueness for less, so the alias create SLO is renegotiated,
+   not engineered away. The redirect side changes too: an alias, unlike a generated code, does not
+   encode its home region, so a miss on a fresh alias does a linearizable read (ReadIndex through
+   the leader, section 9 of the same module) before answering 404 or negative-caching.
+
+   </details>
+
+3. **Links guard private documents: a botnet probing $10^9$ codes a day must find fewer than one live
+   link per year, even after 10 years of creation.**
+
+   <details><summary>What changes</summary>
+
+   After 10 years there are $3.65 \times 10^{11}$ live links and the botnet sends
+   $3.65 \times 10^{11}$ probes a year, so the code space must exceed
+   $1.3 \times 10^{23} \approx 2^{77}$; the 7-character space of section 6.1 is 10% full by then and
+   yields ~$4 \times 10^{10}$ hits a year. Codes become 16 random base62 characters (95 bits) from a
+   CSPRNG: collisions are negligible, so the conditional put almost never retries, but counter
+   blocks and the Feistel permutation go, and with them the free validity filter of 6.1 and the home
+   region encoded in the code (section 7). Every random probe now reaches the cache or the store, so
+   negative caching and per-IP and per-ASN 404 limits ([`security`](../security/) section 14) carry
+   the load the filter used to absorb, and the home region needs an explicit prefix character. A
+   code is now a capability: keep it out of analytics and logs, because one leak makes it public
+   forever.
+
+   </details>
+
+4. **The shortener wraps every link sent in a messaging app: 10 B creates a day, an average of one
+   click per link, most links never clicked.**
+
+   <details><summary>What changes</summary>
+
+   Reads now equal writes, so the design stops centring on hot-read caching and becomes mint- and
+   storage-bound. At $3.65 \times 10^{12}$ links a year the 40-bit counter of section 6.1 lasts 0.3
+   years, so start at 8 characters with the 47-bit permutation ($2^{47} = 1.4 \times 10^{14}$, 38
+   years). Storage is $10^{10} \times 500$ B = 5 TB/day, 1.8 PB/year before replication instead of
+   18.3 TB, so links get a retention TTL that compaction enforces instead of per-row deletes
+   ([`storage_engines`](../storage_engines/) section 7), and repeated shares of one popular URL
+   dedupe by URL hash, the "dedupe is the product" row of 6.1, since per-sender analytics is not the
+   product here. Cache-aside fills are wasted on links nobody clicks: write each new link into the
+   cache for its first hour, when nearly all its clicks arrive, and let older ones fall through to
+   the store.
+
+   </details>
 
 ## 15. Real-world references
 

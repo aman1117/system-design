@@ -4,6 +4,8 @@
 > **Concepts:** [`search_geo`](../search_geo/) (inverted index, BM25, WAND, segments, scatter-gather), [`partitioning`](../partitioning/), [`stream_processing`](../stream_processing/), [`messaging`](../messaging/), [`caching`](../caching/), [`probabilistic`](../probabilistic/) (SimHash), [`reliability`](../reliability/) (hedging, deadlines)
 > **Prerequisite reading:** sections 3–8 of [`search_geo/README.md`](../search_geo/README.md) with [`search_geo/inverted_index.py`](../search_geo/inverted_index.py) and [`search_geo/distributed_search.py`](../search_geo/distributed_search.py); the inverted-index job in [`stream_processing/mapreduce.py`](../stream_processing/mapreduce.py); the fan-out tail in [`estimation`](../estimation/).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 You will design search over a firehose of short public posts: half a billion new documents a
 day, searchable within seconds, ranked either by time ("Latest") or by relevance and
 engagement ("Top"), with deletions that must vanish fast, over an archive of years. The
@@ -592,6 +594,78 @@ replica plus rebuild-from-object-storage for rarely queried old slices).
    They live in per-segment forward arrays, overwritten in place by a stream of `Engagement`
    events (coalesced per post per few seconds). They are features, not postings, so updates
    never touch the inverted index.
+
+   </details>
+
+### Variants to practice
+
+1. **Search must also cover protected (followers-only) posts and the viewer's direct messages.**
+
+   <details><summary>What changes</summary>
+
+   Section 1 excluded private content, and the design depends on that: one global index, a
+   viewer-independent results cache, and visibility applied as a filter after retrieval. A viewer
+   can see the protected posts of perhaps tens of accounts out of hundreds of millions, so
+   retrieving from a global index and filtering would discard almost every candidate and never fill
+   a page. The decision that flips is the partitioning key for private content: DMs go into a
+   per-user index partitioned by user (one partition per query, the Gmail shape), and protected
+   posts into an index partitioned by author, queried for the viewer's followed protected authors
+   (the "partition by author" row of 6.1, now primary) and merged with public results
+   ([`partitioning`](../partitioning/)). The results cache can only hold the public part, and an
+   unfollow or block must revoke access within the 60 s deletion SLO, so the author filter becomes
+   per viewer ([`security`](../security/)).
+
+   </details>
+
+2. **Posts become editable at any time, and search must match only the current text within 10 s of an edit.**
+
+   <details><summary>What changes</summary>
+
+   Postings are append-only, so an edit is a tombstone on the old local doc id plus an append of the
+   new version, idempotent by `(post_id, version)`. The trap is time: the design assumes a post
+   lives in the segment of its arrival, so tiers, segment pruning and Latest's early termination all
+   walk arrival order, and a 3-year-old post edited today lands in today's segment with its old
+   `created_at`. The decision that flips is "segment time = post time": Latest must not surface the
+   edit as new, so either index edits into a small overlay segment that is merged by `created_at`
+   during the backward walk, or re-insert into the tier that owns the original date. Archive
+   segments now need a per-segment `post_id → live doc id` map and tombstones, so a delete or edit
+   on the 60 TB archive is no longer rare, and daily compaction must physically drop superseded
+   versions ([`search_geo`](../search_geo/) section 6).
+
+   </details>
+
+3. **A research and compliance product sends half of all queries over the full 1-trillion-post archive, with date ranges and exact total match counts.**
+
+   <details><summary>What changes</summary>
+
+   Archive queries were ~2% and cost bounded by $k / \text{selectivity}$; exact totals were refused
+   because they force a full traversal (6.3). Now the archive's 55 nodes per replica, sized for
+   storage, become query-bound: a full-range count traverses every matching posting in every time
+   slice, with no early termination and no WAND. The decision that flips is the interaction model:
+   counts come from pre-aggregated (term, day) → count tables built by the daily archive job, so a
+   10-year count is a sum of ~3,650 rows per term, while full result sets become asynchronous export
+   jobs over time slices with quotas, not 300 ms interactive queries
+   ([`stream_processing`](../stream_processing/)). Boolean combinations cannot be summed from
+   per-term counts, so either restrict exact counts to single terms and phrases or run them as batch
+   jobs, and say which in the API.
+
+   </details>
+
+4. **Top must be personalized: posts from accounts the viewer follows, and the engagement of their network, rank first.**
+
+   <details><summary>What changes</summary>
+
+   Each shard returns its top 50 by a viewer-independent cheap score, so a relevant post from a
+   followed account with little global engagement is cut at the shard and no later ranker can
+   recover it: personalization in the blender comes too late. The decision that flips is the first
+   stage, and there are two ways to make it viewer-aware. Send viewer context to every shard, for
+   example a Bloom filter of the viewer's ~1,000 followed author ids (about 1.2 KB at 10 bits each,
+   [`probabilistic`](../probabilistic/)) that the cheap score boosts, which makes every shard
+   response viewer-specific and kills the results cache for Top; or keep the viewer-independent
+   candidates cached and add a second retrieval over an author-partitioned index of followees'
+   recent posts, merged before ranking. The second keeps the fan-out cacheable, but either way every
+   Top query is now reranked per viewer, so ranker cores scale with all Top traffic, not just cache
+   misses; weigh that against the 16-nodes-per-10-points cache lever of section 11.
 
    </details>
 

@@ -4,6 +4,8 @@
 > **Concepts:** [`caching`](../caching/), [`messaging`](../messaging/), [`partitioning`](../partitioning/), [`databases`](../databases/), [`api_design`](../api_design/), [`reliability`](../reliability/), [`estimation`](../estimation/), [`stream_processing`](../stream_processing/)
 > **Prerequisite reading:** the hot-key and cost-model sections of [`caching`](../caching/) (run [`caching/hot_keys.py`](../caching/hot_keys.py)), the celebrity problem in [`partitioning`](../partitioning/) ([`partitioning/hotkeys.py`](../partitioning/hotkeys.py)), fan-out and the outbox in [`messaging`](../messaging/), keyset cursors in [`api_design/pagination.py`](../api_design/pagination.py). Media upload and the CDN are covered in [`27-instagram.md`](27-instagram.md); notifications in [`07-notification-system.md`](07-notification-system.md).
 
+> **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
+
 The news feed is the canonical "read-heavy, skewed, eventually consistent" problem. Every
 candidate draws "fan-out on write vs fan-out on read". What separates levels is whether you can
 *derive* where the boundary between them sits, size the timeline cache down to the byte, keep
@@ -737,6 +739,75 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
     The pull model converts 10^8 scattered writes into one hot read that caching handles.
 
     </details>
+
+### Variants to practice
+
+1. **The feed is strictly chronological and users can scroll back a full year without gaps.**
+
+   <details><summary>What changes</summary>
+
+   The ranked snapshot of section 6.3 disappears, because a keyset cursor on `post_id` is stable,
+   but the 800-entry cap of section 6.2 covers only ~10 days. A year is 80 x 365 = 29,200 entries,
+   467 KB per user at 16 B and 234 TB per copy for 500 M users, so RAM is out: either serve older
+   pages from a durable SSD timeline store (the third row of the 6.2 table,
+   [`storage_engines`](../storage_engines/)), or by pull, merging the 200 followees'
+   `(author_id, post_id DESC)` ranges. Because post IDs are time-ordered, one `post_id` cursor
+   drives that k-way merge across all followees, so the cursor stays small. Deep scrolling is rare,
+   so pull is usually the cheaper answer; measure the share of loads beyond page 40 (800 entries at
+   20 per page) before buying 234 TB.
+
+   </details>
+
+2. **Every post, celebrity posts included, must reach followers' feeds within 1 s p99 (a live-sports
+   product).**
+
+   <details><summary>What changes</summary>
+
+   Section 6.1 derives the push/pull threshold from the freshness SLO, so it moves:
+   $F_{\max} = 140\text{k/s} \times 1\ \text{s} = 140\text{k}$ followers instead of 700k, many more
+   accounts become pull-mode, and each feed load merges more `recent:{author}` lists. The pull
+   side's own staleness now counts: a 1 s L1 TTL alone spends the whole budget, so drop it to ~200
+   ms (still only ~750 fetches/s per hot key from 150 feed servers) or push invalidations to it.
+   Polling every 60 s for the "new posts" pill no longer fits; clients get a hint over a persistent
+   connection, the gateway tier of [`06-chat-system.md`](06-chat-system.md)
+   ([`networking`](../networking/) section 14). The fan-out path (CDC relay, Kafka, workers) gets an
+   end-to-end latency budget measured per hop.
+
+   </details>
+
+3. **The timeline RAM budget is cut 10x, from 12.8 TB to about 1.3 TB.**
+
+   <details><summary>What changes</summary>
+
+   Push to 800 entries per active user no longer fits, so the 6.1 trade tilts toward pull: the
+   per-author `recent:{author}` lists (100–200 GB, section 4) become the main structure and feeds
+   are built at read time. The cost moves from RAM to read fan-out: 174k loads/s x ~200 followees is
+   ~35 M list reads/s, 3.5x the hydration load of section 2, affordable only when lists are batched
+   per cache shard and the merge runs close to the data (Facebook's Multifeed and LinkedIn's
+   FollowFeed are pull designs for this reason). A middle point fits the budget exactly: cap
+   timelines at 80 entries, one day of inserts at 0.4 x 200, which is 500 M x 80 x 16 B = 640 GB per
+   copy and 1.28 TB for two, and fall back to pull for anything older. The cost model of
+   [`caching`](../caching/) section 12 decides between the two.
+
+   </details>
+
+4. **The app must work offline: the last 200 feed items are downloaded to the device and shown on a
+   plane.**
+
+   <details><summary>What changes</summary>
+
+   Filter-at-hydration (section 6.4) is no longer enough, because items already on a device were
+   hydrated before a later delete, block or visibility change. The sync protocol must carry
+   invalidations: on reconnect the device sends the ~200 post ids it holds (1.6 KB) and the server
+   answers with those now deleted or invisible to that viewer, stateless and cheap, or the server
+   keeps a per-user change log like the inbox log of [`06-chat-system.md`](06-chat-system.md)
+   ([`api_design`](../api_design/) section 4 for the cursor). Prefetch is a bandwidth decision: 200
+   items at ~1 KB of JSON is 200 KB per sync, but thumbnails (20% of posts at ~200 KB) push it to ~8
+   MB, so media prefetch runs on Wi-Fi only. Deletion now has a hard edge you must state: a device
+   that never reconnects keeps what it downloaded, so the guarantee covers servers and devices at
+   their next sync.
+
+   </details>
 
 ## 15. Real-world references
 
