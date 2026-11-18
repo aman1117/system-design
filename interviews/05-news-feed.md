@@ -129,7 +129,9 @@ egress. Media thumbnails: 20 posts × 20% × 200 KB = 0.8 MB per load; 57.9 k ×
 = **~370 Gb/s** average, served by a CDN.
 
 **Machines:** feed service at ~2 k loads/s per box at 60% target utilization:
-174 k / (2 k × 0.6) = 145 boxes at peak. To survive losing one of 3 zones at that utilization
+174 k / (2 k × 0.6) = 145 boxes at peak. **Capacity policy A** (keep the SLO-safe 60% even after
+losing one of 3 zones; policy B would instead accept ~85% emergency utilization during the loss,
+see [`estimation`](../estimation/) `servers_needed` and [`principal`](../principal/) section 11):
 the fleet needs $z/(z-1) = 1.5$ times that, plus N+2 per zone:
 145 × 1.5 + 3 × 2 ≈ **224 boxes** (the cheat-sheet formula in [`README.md`](README.md) section
 5.1). Fan-out workers at ~50 k pipelined inserts/s each: 1.39 M / (50 k × 0.6) ≈ 47 workers, with

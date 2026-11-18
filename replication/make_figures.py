@@ -113,7 +113,7 @@ def fig_swim():
     ns = [8, 16, 32, 64, 128, 256]
     first, spread = [], []
     for n in ns:
-        runs = [detection_run(n, seed, stop="suspected") for seed in range(24)]
+        runs = [detection_run(n, seed, stop="suspected") for seed in range(300)]
         first.append(np.mean([r["first"] for r in runs]))
         spread.append(np.mean([r["spread"] for r in runs]))
     ax = axes[0, 0]

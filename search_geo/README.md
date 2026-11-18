@@ -39,7 +39,7 @@ fast path against brute force.
 | `space_curves.py` | `z_index` (Morton/Z-order: what geohash is) vs `hilbert_index`/`hilbert_xy` (what S2 uses); `ranges_for_rect` (key-range seeks per query); `max_jump` (locality). |
 | `driver_index.py` | `GridIndex` for moving points: O(1) `update` that only touches cell sets on a cell change, `radius`, ring-search `knn`; `simulate` (drivers moving every 4 s) and `p_cross_formula` (the closed form for cell-change churn). |
 | `search_check.py` | 36 checks: every index vs a brute-force scan, formula or invariant, plus six negative controls (local IDF, `shard_size = size`, a stale trie cache, a single-cell geo search, Z-order jumps, deleted docs skewing scores). ~9 s measured on a busy shared machine (faster when idle). |
-| `vector_check.py` | 13 checks of HNSW, IVF and filtered search against exact k-NN (layer distribution, degree caps, recall vs `ef`, heuristic, `nprobe = nlist`, filters), negative controls: one-way links, post-filtering. ~5 s. |
+| `vector_check.py` | 15 checks of HNSW, IVF and filtered search against exact k-NN (layer distribution, degree caps, no self-loops with `extend_candidates`, recall vs `ef`, heuristic, `nprobe = nlist`, filters), negative controls: self-loops when a shrink does not exclude the node, one-way links, post-filtering. ~8 s. |
 | `geo_visual.py` | Step-by-step terminal walkthrough: the Eiffel Tower's coordinates become `u09tun` bit by bit, then a 500 m "near me" query over the 3x3 cells, and what a single-cell search misses. |
 | `make_figures.py` → `images/` | Draws every figure in this README from the code above (~75 s). |
 
@@ -668,7 +668,9 @@ while work and len(kept) < m:
 
 Without it, a node at the edge of a dense cluster spends all $M$ links inside it and the graph
 breaks into islands. (The paper's optional `extend_candidates` and `keep_pruned` flags are
-implemented, both off, as in the reference library hnswlib.) Measured by
+implemented, both off, as in hnswlib; shrinking node $i$ with `extend_candidates` must pass
+`exclude=i`, since $i$ is its neighbours' neighbour: without it the check counts 218 self-loops
+on 500 vectors.) Measured by
 `python search_geo/vector_search.py` (200 queries; brute force costs 3,000 distances):
 
 | `ef` (search beam) | 10 | 20 | 40 | 80 | 160 |
@@ -685,8 +687,10 @@ implemented, both off, as in the reference library hnswlib.) Measured by
 | $M = 8$, links in one direction only (negative control) | **0.000** | 3 | |
 
 The heuristic matters most on clustered data, exactly the paper's claim. One-directional links
-are useless: each node links only to nodes older than itself, the entry point is old, and the
-search has nowhere to go. Vectors are 384 KB of the 525 KB; at 768 dimensions and $M = 16$ the
+are useless: every link points to an *earlier-inserted* node, so **every node inserted after the
+entry point is unreachable**. The entry point is the highest-level node, not necessarily an old
+one (here node 33, top layer 3), and the 33 older nodes were linked by equally crippled inserts:
+2 nodes are reachable on layer 0, hence ~3 distance computations and recall 0. Vectors are 384 KB of the 525 KB; at 768 dimensions and $M = 16$ the
 links are ~128 bytes next to a 3 KB vector: **HNSW's memory is the vectors**, all in RAM.
 
 ![ANN recall vs cost, and filtered search](images/vector_search.png)
@@ -1479,9 +1483,14 @@ Answer each one out loud in under two minutes, then open the answer.
     shard travel, and writes are local. Term-partitioning needs posting lists shipped for
     AND, has hot-term shards, and spreads each document's update over many shards.
 
-    **Follow-up:** When does term-partitioning win? — Huge corpora, very short queries,
-    throughput bound by machines touched: 2 terms touch 2 machines, not every shard. The price
-    (shipped lists, hot terms, multi-machine updates) makes it rare today.
+    **Follow-up:** You term-partition anyway over 100 machines. A 2-term AND query pairs a rare
+    term with one in 10M documents. What crosses the network, and when does this design still
+    win? — The intersection needs both lists on one machine: ship the *rare* list to the common
+    term's machine (a few KB), never the common one (10M doc ids are ~5-10 MB even block-packed,
+    section 3; at 1,000 QPS that is 5-10 GB/s). Two common terms force a multi-MB transfer per
+    query, and the common terms' machines are hot for every query that uses them. It wins only
+    for huge corpora with short queries of rare terms, where touching 2 machines instead of 100
+    is the throughput limit; document partitioning wins almost everywhere else.
 
     </details>
 11. [Senior] Prove that each shard only needs to return its local top $k$.
@@ -1687,7 +1696,7 @@ Answer each one out loud in under two minutes, then open the answer.
     an exact point-in-polygon test. One hash probe per lookup; an R-tree suffices at lower QPS.
 
     </details>
-27. [Principal] Find the 10 nearest drivers among 1M moving drivers. Design the index.
+27. [Staff] Find the 10 nearest drivers among 1M moving drivers. Design the index.
     <details><summary>Answer</summary>
 
     In-memory grid (or H3/S2 cells) sharded by region: cell → driver set, driver → position,
@@ -1778,25 +1787,50 @@ Answer each one out loud in under two minutes, then open the answer.
    extent by `dlat`. Predict which queries now miss points, then run the check.
    <details><summary>Observed</summary>
 
-   Both radius-search checks fail (the 3x3 path also prunes through `cover_circle`), and only
-   Tromsø queries miss points (9 of 40 in a quick run, 25 points): at 69.6° N a degree of
-   longitude is 0.35 of a degree of latitude, so `dlng = dlat` covers a third of the width.
+   Only "radius search via exact cover one level finer == brute force" fails: `nearby_3x3`
+   never calls `cover_circle`. 29 of 140 queries miss 623 points, all far from the equator:
+   Tromsø (69.6° N), Paris (48.9° N), Greenwich (51.5° N). A degree of longitude is
+   $\cos\varphi$ of a degree of latitude (0.35 at Tromsø, 0.66 in Paris), so `dlng = dlat`
+   covers only that fraction of the width. `margin = 0` alone fails nothing here: it guards
+   rounding at cell edges, which random queries rarely hit.
 
    </details>
 4. **Extend: PForDelta.** Add exceptions to `block_packed_bytes` (store the top 10% of gaps of a
    block separately) and measure bits per posting for rank 1,000 terms; add a round-trip check.
+   Success: decode(encode(postings)) is exact for every term of the 20,000-document corpus, and
+   the sizes beat plain frame-of-reference. Reference (per block: width and exception-count
+   bytes; each exception a 1-byte position + varint gap): rank 1 1.75 → 1.28, rank 1,000
+   9.84 → 9.57 bits per doc id; all doc ids 0.92 → 0.90 MB (random documents give few
+   outlier gaps; real, clustered postings gain more).
 5. **Extend: block-max WAND.** Store an upper bound per block of 64 postings and skip whole
    blocks; report the fraction of documents scored vs plain WAND on the same 50 queries.
+   Success: top-10 identical to the exhaustive top-10 on all 50 queries (reuse the WAND check),
+   and strictly fewer documents fully scored than plain WAND's reference of 45,782 of 341,553
+   matching (13.4%, `python search_geo/inverted_index.py` step 4); report blocks skipped.
 6. **Extend: fuzzy typeahead.** Return completions within edit distance 1 of the prefix by
    walking the trie with a Levenshtein row; check against brute force over all terms.
+   Success: identical to brute force (every term whose prefix of the same length is within
+   distance 1) for all prefixes of length 1-4 of 200 sampled queries; for prefixes of length
+   ≥ 3 the walk must visit far fewer than the 14,636 trie nodes of the 4,994-term trie in
+   `python search_geo/trie.py` (report the mean).
 7. **Extend: geohash kNN.** Implement k-nearest with expanding geohash rings and compare
    candidates read against `QuadTree.knn` on `clustered_points`; check equality with brute force.
+   Success: equal to brute force for k = 1, 5, 20 on 200 random queries over the 20,000
+   clustered points (ties by id); stop a ring only when its inner edge is farther than the k-th
+   best. Reference: `QuadTree.knn` needs 14 heap pops for the 5 nearest to point 0; report your
+   candidates read in a downtown and in an empty suburb (expect many more in the suburb).
 8. **Extend: H3-like hex grid.** Implement axial hexagon coordinates on the plane, `cell_of`,
    and k-ring; repeat the cell-change churn experiment of `driver_index.py` and derive the
-   formula for hexagons.
+   formula for hexagons. Success: for short steps the crossing probability is
+   $s \cdot P / (\pi A)$ (perimeter $P$, area $A$; for the square it gives the $4s/(\pi c)$ of
+   `p_cross_formula`); your simulation must match it within 5% at every cell size. Reference: a
+   hexagon of the same area as a 500 m square has $P = 3.72\sqrt{A}$ instead of $4\sqrt{A}$, so
+   churn falls from 0.100 to ~0.093 cell changes per update (7% fewer).
 9. **Extend: hot-spot sharding.** Shard `GridIndex` by coarse cell across 8 "machines", put 30%
    of drivers in one stadium cell, and implement splitting a hot shard; measure the max/mean
-   load before and after.
+   load before and after. Reference: before splitting, the stadium's machine holds at least
+   $0.30 + 0.70/8 \approx 0.39$ of the drivers, max/mean ≈ 3.1; success is max/mean ≤ 1.25
+   after splitting, with radius queries still equal to brute force (reuse the check).
 10. **Break it (HNSW).** In `HNSW.__init__`, set `self.mL = 1.0` instead of `1.0 / math.log(M)`.
     Predict which check in `python search_geo/vector_check.py` fails, and what happens to the
     number of layers, the build cost and the recall.
@@ -1816,8 +1850,12 @@ Answer each one out loud in under two minutes, then open the answer.
     and personalized ranking. Write a one-page design doc using the templates in
     [`../principal/`](../principal/) (sections 1, 7, 8, 9 of this module).
     Success criteria:
-    - Shard count, replica count and RAM derived from the index size with the arithmetic shown
-      (within 2x of your own estimate), and the fan-out p99 consequence stated (section 7).
+    - Shard count, replica count and RAM derived from the index size with the arithmetic shown,
+      and the fan-out p99 consequence stated (section 7). Reference (assumptions: ~1 KB of
+      index per item, 5,000 peak QPS, ~500 QPS per shard copy): ~50 GB of index → 2-4 primary
+      shards of 12-25 GB (Elastic's "tens of GB per shard"), ~10 copies of each for QPS + one
+      AZ lost, and a 4-way fan-out whose p99 is roughly each shard's p99.75 (section 7). Your
+      answer may differ if your assumptions do; state them.
     - The freshness budget adds up to ≤ 2 s (CDC lag + queue + bulk batch + refresh interval).
     - Names the trade-offs: refresh interval vs segment count, typo tolerance vs precision,
       exact vs approximate facet counts (section 7.2).
@@ -1829,8 +1867,12 @@ Answer each one out loud in under two minutes, then open the answer.
     rules from case study 16.6.
     Success criteria:
     - Update rate derived from opted-in users and the update interval, and the cell-change rate
-      from section 15's formula for your cell size.
+      from section 15's formula for your cell size. Reference (assumptions: 10% opt in, 10% of
+      those active at peak, one update per 30 s): 5M active users → ~170k updates/s; walking
+      1.4 m/s × 30 s = 42 m steps in 1 km cells → $4s/(\pi c) \approx 5.3\%$ → ~9k cell moves/s.
     - Memory per shard and shard count with arithmetic; hot-spot handling (a stadium) named.
+      Reference: 5M × ~64 B ≈ 320 MB, so one machine per region holds it all; shard by cell
+      for query and update throughput, not for memory.
     - Concrete anti-trilateration rules: distance buckets, snapping to cells, rate limits on
       repeated queries, and a minimum count per cell before anything is shown.
     - Blast radius of a location-data leak and the retention policy (raw positions TTL).

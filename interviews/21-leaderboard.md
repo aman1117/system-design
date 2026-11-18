@@ -93,7 +93,8 @@ hash entry + the member string; measure with `MEMORY USAGE`):
 | Global season / all-time | 100M each | 2 x 100M x 100 B | 20 GB |
 | Global weekly / daily | 70M + 50M | 120M x 100 B | 12 GB |
 | Country boards (same members, split) | 320M | 320M x 100 B | 32 GB |
-| **Total primary** | 640M | | **64 GB**, 128 GB with one replica each |
+| Version hashes for the write fence (6.4) | 640M | 640M x ~60 B | ~38 GB |
+| **Total primary** | 640M | | **~102 GB**, ~205 GB with one replica each |
 
 **Rank cost.** Redis's skip list promotes a node with probability 1/4, so 100M members need about
 $\log_4(10^8) \approx 13$ levels and a search visits roughly $\log_4 N / p \approx 13 \times 4 = 53$
@@ -104,7 +105,8 @@ budget ~50k/s per shard to keep headroom.
 **Durable data:** events 500M/day x 100 B = 50 GB/day ≈ **18 TB/year** in the log archive;
 per-player totals 100M x 2 families (season, all-time) x 50 B = 10 GB.
 
-**So what.** (1) The largest single board (100M members, 10 GB) **fits one machine**: do not shard a
+**So what.** (1) The largest single board (100M members, 10 GB, ~16 GB with its version hash)
+**fits one machine**: do not shard a
 board until you must. (2) The hottest key is the global season board: ~29k writes + ~43k rank reads =
 ~72k ops/s on one key, beyond one shard's budget, so you need read replicas and caching, not more
 shards. (3) The cluster's real load is the 8x write fan-out across boards, spread over many keys,
@@ -240,11 +242,12 @@ flowchart LR
    ([`idempotency.py`](../api_design/idempotency.py)) and appends one event per player to Kafka, keyed
    by player so a player's events stay ordered.
 2. **Score aggregator** (a consumer group, one partition per worker) applies each event to
-   `player_totals` with a conditional write, computes the new absolute values, and writes them to every
-   board the player belongs to with `ZADD` (pipelined, one round trip per batch).
+   `player_totals` with a conditional write, computes the new absolute values and a per-player
+   version, and writes them to every board the player belongs to through a compare-and-set script
+   (6.4; pipelined, one round trip per batch).
 3. **Redis cluster** holds one sorted set per board; the hottest boards have 2 read replicas.
 4. **Read API** serves top N from a 1 s cache, rank and neighbours from replicas (`ZREVRANK` then
-   `ZREVRANGE rank-5 rank+5`), friends via `ZMSCORE`.
+   `ZRANGE board max(0, r-5) r+5 REV`), friends via `ZMSCORE`.
 5. **Window scheduler** opens new keys at window start, snapshots closing boards to the archive and lets
    old keys expire.
 6. **Anti-cheat** consumes the same log; a ban is just another event (remove from all boards).
@@ -264,8 +267,8 @@ sequenceDiagram
     K->>A: event match_8f2e for p_1
     A->>DB: update totals if event not applied yet
     DB-->>A: new total 4410, best 128450
-    A->>R: ZADD absolute encoded totals on 8 boards, pipelined
-    Note over A,R: absolute values make a replay harmless
+    A->>R: versioned CAS script per board, 8 boards, pipelined
+    Note over A,R: absolute value plus version: replays and zombie writes are no-ops
     C->>R: ZREVRANK and neighbours on a replica
     R-->>C: rank 1843227, 5 above, 5 below
 ```
@@ -290,7 +293,8 @@ top N in $O(\log N + N)$.
 search for a score accumulates those spans, so the rank falls out of the same $O(\log N)$ walk. Small
 sets (≤ 128 entries by default) use a compact listpack instead. The operations you will use:
 `ZADD key GT` (Redis 6.2+: only raise a best score), `ZADD` with an absolute value for cumulative
-totals, `ZREVRANK`, `ZREVRANGE start stop WITHSCORES`, `ZMSCORE` (6.2+, friends),
+totals, `ZREVRANK`, `ZRANGE key start stop REV WITHSCORES` (6.2+; the older `ZREVRANGE` is
+deprecated but equivalent), `ZMSCORE` (6.2+, friends),
 `ZREMRANGEBYRANK` (trim), `ZCOUNT` (count in a score range, used for sharded ranks).
 
 ### 6.2 One board beyond one node
@@ -328,9 +332,10 @@ DDSketch).
 
 **Choice: one key per fixed window, keyed by event time.** The aggregator derives the key from
 `ended_at`, not arrival time, so a result delayed past midnight still lands in yesterday's board while
-it is open for late data (allowed lateness, [`stream.py`](../stream_processing/stream.py)). At close
-+ grace (say 10 minutes), the scheduler snapshots the board to the archive (`ZREVRANGE 0 -1` streamed
-in pages), publishes final standings from the snapshot, and sets a 7-day TTL. Ask which timezone
+it is open for late data (allowed lateness, [`stream.py`](../stream_processing/stream.py)). At close plus
+grace (say 10 minutes), the scheduler snapshots the board to the archive (`ZRANGE key 0 -1 REV`
+streamed in pages of rank ranges), publishes final standings from the snapshot, and sets a 7-day
+TTL. Ask which timezone
 "daily" means: per-country boards can reset at local midnight; a global board needs one reference time.
 Push back on sliding windows: a fixed daily board is usually what the product means.
 
@@ -349,6 +354,35 @@ id; whatever happens next (crash, retry, Kafka redelivery) the next attempt read
 issues the same `ZADD p_1 <encoded total>`, which is idempotent. This is "at-least-once delivery +
 idempotent effect = exactly-once result" from [`messaging`](../messaging/) and the transactional/
 idempotent sinks of [`checkpoint.py`](../stream_processing/checkpoint.py).
+
+**Absolute writes are idempotent but not ordered: fence them with a per-player version.** Picture a
+consumer-group rebalance. Aggregator A (paused by GC, about to lose partition 7) has computed
+`total = 4410`; aggregator B now owns partition 7, applies the next event and writes `4460`. A wakes
+up and its pipelined `ZADD p_1 4410` lands last: the board shows a score that went **down**, and it
+stays wrong until p_1 plays again. Replays make this worse, not better. `ZADD GT` would block it only
+for scores that never fall, but totals do fall (penalties, corrections, decayed windows, bans). Two
+fixes, both cheap:
+
+- **Per-player version, compare-and-set in Lua (the choice).** `player_totals` keeps a `version`
+  bumped on every applied event; the aggregator ships `(member, encoded score, version)` and a
+  script writes only if the version is newer (KEYS = board, version hash; ARGV = member, score,
+  version):
+
+  ```lua
+  local cur = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '-1')
+  if cur < tonumber(ARGV[3]) then
+    redis.call('HSET', KEYS[2], ARGV[1], ARGV[3])
+    redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+  end
+  ```
+
+  Hash-tag both keys (`lb:{season}`, `lbv:{season}`) so they share a slot. Cost: one more hash
+  field per member, roughly +50–70 B, so the 10 GB season board grows to ~15–17 GB; batch the
+  script per shard to keep one round trip.
+- **Generation fencing.** Stamp each write with the consumer-group generation (or a lease epoch from
+  [`consensus`](../consensus/)) and reject writes from older generations. It stops zombies wholesale
+  with one stored number per board, but it does not order two writes from the same generation, so
+  the per-player version is still the safer default.
 
 **Rebuild is the recovery plan.** If a Redis shard is lost with its replica, rebuild each board from
 `player_totals` (season/all-time) or by replaying today's log (daily/weekly): 100M members pipelined
@@ -381,6 +415,7 @@ must read a replica, not a cache older than the score.
 | Redis primary fails | cluster failover | replica promoted; a few in-flight `ZADD`s lost, re-applied from the log (absolute values) | seconds of stale ranks |
 | Shard lost with replicas | cluster state | rebuild from totals/log (~200 s per big board); serve archived snapshot meanwhile | minutes of stale boards |
 | Aggregator lag | consumer lag metric | scale consumers (partitions by player); boards show `as_of` | ranks a few seconds behind |
+| Zombie aggregator after a rebalance | rejected-CAS counter in the script | per-player version makes its stale write a no-op (6.4) | none |
 | Duplicate results | idempotency key, event-id dedupe | replay returns original response; DB conditional write | none |
 | Hot key overload | per-key ops, replica CPU | more replicas, longer top-N cache, short client-side rank cache | slightly staler ranks |
 | Window close bug (missed reset) | expected key absent at window start | writers derive key from event time, so a scheduler bug can't merge windows | none if writers are correct |
@@ -420,17 +455,17 @@ managed on-demand NoSQL writes ≈ \$0.625 per million (assumption).
 
 | Component | Arithmetic | ≈ \$/month |
 |---|---|---|
-| Redis | 128 GB with replicas / ~20 GB usable per node = 7 → 8 nodes x \$320 | 2,600 |
+| Redis | ~205 GB with replicas / ~20 GB usable per node = 11 → 12 nodes x \$320 | 3,800 |
 | `player_totals` (self-managed, 6 nodes) | 6 x \$510 | 3,100 |
 | Aggregators | 6 x \$255 | 1,500 |
 | Read API | 43k/s / ~5k per VM = 9, + headroom = 12 x \$255 | 3,100 |
 | Kafka | 3 brokers x \$0.70/h x 730 | 1,500 |
 | Event archive | 18 TB/year x \$0.023 (after a year) | 400 |
-| **Total** | | **≈ 12,200** |
+| **Total** | | **≈ 13,400** |
 
 The lever is **what you persist per event.** Persisting every window per event in a managed on-demand
-store: 500M events/day x 4 windows = 2B writes/day x \$0.625/M = \$1,250/day ≈ **\$37,500/month**, three
-times the whole table above. Persisting only the season and all-time totals (daily/weekly derived from
+store: 500M events/day x 4 windows = 2B writes/day x \$0.625/M = \$1,250/day ≈ **\$37,500/month**, almost
+three times the whole table above. Persisting only the season and all-time totals (daily/weekly derived from
 the log) halves that, and a self-managed store at 29k writes/s costs ~\$3,100. Redis memory is cheap at
 this scale; it becomes the lever only at 1B players, where the tiered design (10k exact + 800 KB
 histogram) turns a 100 GB board into a few MB.
@@ -454,8 +489,9 @@ Principal-only insights:
 - **The leaderboard is a view, not a database.** Truth is the event log and per-player totals;
   Redis can be lost and rebuilt in minutes, so you don't pay for synchronous persistence or treat its
   failover as data loss.
-- **Absolute writes, never increments, into a view.** This one rule makes retries, redeliveries and
-  rebuilds safe without distributed transactions.
+- **Absolute writes, never increments, into a view, fenced by a per-player version.** Absolute values
+  make retries, redeliveries and rebuilds safe without distributed transactions; the version makes a
+  zombie aggregator's late write a no-op instead of a score that goes backwards.
 - **Windows are keys.** A reset is "start writing a new key", never a delete; it also preserves the
   old board for disputes.
 - **Cheating outlives every technical decision.** Server-authoritative ingestion cannot be
@@ -481,8 +517,11 @@ Principal-only insights:
 1. How do you get the 5 players above and below me?
    <details><summary>Answer</summary>
 
-   `ZREVRANK board p_1` gives rank r (0-based) in $O(\log N)$; `ZREVRANGE board r-5 r+5 WITHSCORES`
-   returns the neighbours in $O(\log N + 11)$. Both on a replica, in one pipelined round trip.
+   `ZREVRANK board p_1` gives rank r (0-based) in $O(\log N)$; `ZRANGE board max(0, r-5) r+5 REV
+   WITHSCORES` returns the neighbours in $O(\log N + 11)$. Clamp the start yourself: a negative index
+   means "from the end" in Redis, so for the third-placed player (r = 2) an unclamped `r-5 = -3`
+   returns an empty or wrong range. Both on a replica; the second call depends on the first, so it is
+   two round trips, or one with a tiny Lua script (`ZREVRANGE` is the deprecated pre-6.2 spelling).
 
    </details>
 

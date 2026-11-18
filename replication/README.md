@@ -38,7 +38,7 @@ see every line, and a check proves every claim.
 | `membership.py` | Failure detection: **`PhiAccrual`** (sliding window, normal fit, `phi`, `timeout`, Akka's margins) vs `FixedTimeout` on `heartbeat_link` streams with jitter, loss and GC pauses, scored by `detector_run`; **`Swim`**: ping, ping-req via k helpers, suspicion with incarnation numbers (`overrides`), infection-style piggybacking, round-robin `ProbeOrder`; `detection_run`, `false_positive_run` and the closed forms they are checked against. |
 | `replication_check.py` | 48 checks in ~7 s against brute force, closed forms and invariants, with **12 negative controls**. |
 | `quorum_visual.py` | Message-by-message walkthrough: a W=2 write with a node down, hinted handoff, a missed write, an R=2 read that repairs it. |
-| `make_figures.py` → `images/` | The 11 figures below, from the module's own simulations (~35 s). |
+| `make_figures.py` → `images/` | The 11 figures below, from the module's own simulations (~90 s). |
 
 ### Suggested order
 
@@ -57,7 +57,7 @@ see every line, and a check proves every claim.
 7. Run `python replication/replication_check.py` (~7 s): every claim so far, checked.
 8. Read sections 15–18, then answer the interview questions out loud and do the exercises.
 
-Redraw the pictures with `python replication/make_figures.py` (~35 s). Every number below was
+Redraw the pictures with `python replication/make_figures.py` (~90 s). Every number below was
 printed by these scripts or by `make_figures.py` with fixed seeds; rerun them and you get the same
 numbers. Where a figure and a demo script run the same experiment with different seeds or sizes
 (e.g. the failover losses: 1,016 and 803 in the figure, 1,030 and 810 in `leader_follower.py`),
@@ -952,18 +952,20 @@ same incarnation, so here, as in memberlist, only the suspect's own refutation c
 
 | Property | Paper's analysis | Measured here |
 |---|---|---|
-| First detection of a crash | $1 / (1 - (1 - \frac{1}{n-1})^{n-1}) \to e/(e-1) \approx 1.58$ periods, independent of $n$ | 1.61 periods at $n = 16$ over 300 crashes (formula 1.55); 1.3–2.1 for $n$ = 8 to 256 in the figure |
+| First detection of a crash | $1 / (1 - (1 - \frac{1}{n-1})^{n-1}) \to e/(e-1) \approx 1.58$ periods, independent of $n$ | 1.61 periods at $n = 16$ over 300 crashes (formula 1.55); 1.53–1.61 for $n$ = 8 to 256 in the figure (300 crashes per size) |
 | P(probe of a live member fails), per-message delivery $q$ | $(1 - q^2)(1 - q^4)^k$ | 10% loss, $k = 3$: 0.68% (65 of 9,600) vs 0.77%; $k = 1$: 6.5%; $k = 0$: 19% |
-| Spread of an update to everyone | after $\lambda \ln n$ periods all but $n^{-(2\lambda - 2)}$ members have it | 2.05 periods at $n = 16$, 4.40 at 128 (`membership.py`), 5.25 at 256 (figure): ~+0.8 per doubling, parallel to $\ln n$ |
+| Spread of an update to everyone | after $\lambda \ln n$ periods all but $n^{-(2\lambda - 2)}$ members have it | 2.15 periods at $n = 16$, 4.37 at 128, 5.09 at 256 (figure, 300 crashes per size): +0.68 to +0.96 per doubling, vs $\ln 2 = 0.69$ for $\ln n$, so it grows like $\ln n$ |
 | Messages per member per period | constant (one ping, one ack, on average) | 2.00 at every $n$ from 8 to 256 (all-to-all: $n - 1$) |
 | Worst gap between probes of one target | round-robin over a shuffled list: $\le 2n - 1$ periods | 61 for 31 targets (bound 61); uniformly random targets: 209 |
 
 ![SWIM: detection, load, false suspicions, false removals](images/swim.png)
 
-**What to look at:** top left, the first detection stays near the dashed closed form (~1.6
-periods) at every size, while the suspicion's spread to *every* member gains a constant ~0.8
-periods per doubling, parallel to $\ln n$. Top right, 2.00 messages per member per period at
-every size vs 255 for all-to-all heartbeats at 256 members. Bottom left, simulation dots on the
+**What to look at:** top left, averaged over 300 crashes per size, the first detection stays at
+1.53–1.61 periods next to the dashed closed form at every size, while the suspicion's spread to
+*every* member grows like $\ln n$: 1.18 periods at 8 members, 5.09 at 256, gaining 0.68–0.96 per
+doubling (the dashed $\ln n$ gains 0.69) and staying 0.45–0.9 periods below it. Top right, 2.00
+messages per member per period at every size vs 255 for all-to-all heartbeats at 256 members.
+Bottom left, simulation dots on the
 closed form: each helper multiplies false suspicions by $1 - q^4 \approx 0.34$ at 10% loss.
 Bottom right, 32 healthy members, 10% loss, no crash ever: basic SWIM throws out **22** in 150
 periods; suspicion with $k = 3$ keeps all 32; with $k = 1$, 9 suspicions still time out before
@@ -978,11 +980,14 @@ Alive; by 7.4 s everyone has the refutation, inside the 9 s suspicion timeout
 **Production knobs.** The paper's prototype used $k = 1$, $T' = 2$ s, at most 6 updates per
 message and $3\lceil\log(N+1)\rceil$ both as the piggyback count and as the suspicion timeout in
 periods (`Swim` uses $\lambda \lceil \ln(n+1) \rceil$ the same way). HashiCorp's memberlist
-(Consul, Serf, Nomad) defaults to a 1 s probe interval, 500 ms probe timeout, 3 indirect checks
-and retransmit and suspicion multipliers of 4 × $\log(N+1)$, plus Lifeguard (section 15). Every
-knob is the same trade: a longer suspicion timeout means fewer false removals and slower removal
-of real crashes (at $n = 32$ a crash is removed everywhere after ~16 periods, 12 of them the
-timeout).
+(Consul, Serf, Nomad) defaults to a 1 s probe interval, 500 ms probe timeout and 3 indirect
+checks; its code (`util.go`) uses **base-10** logarithms: suspicion timeout
+$= 4 \cdot \max(1, \log_{10} n) \cdot$ probe interval, and retransmit limit
+$= 4 \cdot \lceil \log_{10}(n+1) \rceil$ (at $n = 1{,}000$: 12 s and 16 retransmits), plus
+Lifeguard (section 15), which lets the suspicion timeout start up to 6× longer and shrink as
+confirmations arrive. Every knob is the same trade: a longer suspicion timeout means fewer false
+removals and slower removal of real crashes (at $n = 32$ a crash is removed everywhere after ~16
+periods, 12 of them the timeout).
 
 **When not to use gossip membership:** as the source of truth for anything that must have one
 owner. Views are weakly consistent (two members can disagree for several periods) and a
@@ -1270,21 +1275,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-3. [Senior] 5,000 writes/s, the async replica lags 2 s, the leader dies. How many acked writes are lost?
-   <details><summary>Answer</summary>
-
-   Write rate × unreplicated window = 5,000 × 2 = **10,000**, unless the old disk is recovered.
-   The simulation matches the formula (1,016 lost for 1 s at 1,000 writes/s).
-
-   **Follow-up:** The old leader's disk survives. Can you get the 10,000 writes back? — You can
-   extract the unreplicated binlog/WAL tail, but the new leader has accepted writes since, so
-   some rows now conflict and auto-increment IDs may collide; reconciliation is manual and per
-   table (GitHub spent a day on it). Prevention (semi-sync or quorum commit) is much cheaper
-   than recovery.
-
-   </details>
-
-4. [Staff] Why does replication lag sometimes grow without bound?
+3. [Staff] Why does replication lag sometimes grow without bound?
    <details><summary>Answer</summary>
 
    A follower is a queue with utilization $\rho$ = write rate × apply cost. Single-threaded apply
@@ -1298,7 +1289,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-5. [Senior] Define read-your-writes and give two implementations.
+4. [Senior] Define read-your-writes and give two implementations.
    <details><summary>Answer</summary>
 
    Users always see their own completed writes. Read from the leader for a window after a write,
@@ -1313,7 +1304,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-6. [Senior] Monotonic reads vs consistent prefix, and their fixes?
+5. [Senior] Monotonic reads vs consistent prefix, and their fixes?
    <details><summary>Answer</summary>
 
    Monotonic reads: a user never sees time go backwards; fix with sticky replicas or a max-seen-LSN
@@ -1327,21 +1318,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-7. [Senior] Statement-based vs WAL-shipping vs logical row-based replication?
-   <details><summary>Answer</summary>
-
-   Statement: compact, but `NOW()`/`RAND()`/auto-increment diverge (50/50 runs in the check). WAL:
-   exact, but ties both sides to one storage version. Logical rows: deterministic,
-   version-independent, feeds CDC; bigger for bulk updates. Modern default: logical rows.
-
-   **Follow-up:** With row-based logs, a bulk UPDATE touches 50 million rows. What happens? —
-   The log ships 50 million row images, the replicas lag for minutes or hours, and the binlog
-   balloons. Chunk the update (batches with pauses keyed on lag), use minimal row images, or let
-   deterministic bulk statements replicate as statements (MySQL's mixed mode).
-
-   </details>
-
-8. [Staff] Walk through a failover and name four hazards.
+6. [Staff] Walk through a failover and name four hazards.
    <details><summary>Answer</summary>
 
    Detect (timeout), choose (most up-to-date follower), reconfigure and fence the old leader.
@@ -1356,7 +1333,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-9. [Senior] Why does R + W > N make a read see the latest acked write?
+7. [Senior] Why does R + W > N make a read see the latest acked write?
    <details><summary>Answer</summary>
 
    Any $R$ and $W$ nodes out of $N$ share at least $R + W - N \ge 1$ node (pigeonhole), which has
@@ -1369,50 +1346,35 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-10. [Staff] Why is R + W > N still not linearizable?
-    <details><summary>Answer</summary>
+8. [Staff] Why is R + W > N still not linearizable?
+   <details><summary>Answer</summary>
 
-    Sloppy quorums; a write concurrent with reads lets one reader see new and a later one old (fix:
-    ABD read write-back); failed writes are not rolled back; a replica with the new value is rebuilt
-    from a stale one; LWW clock skew drops acked writes. Use consensus for linearizability.
+   Sloppy quorums; a write concurrent with reads lets one reader see new and a later one old (fix:
+   ABD read write-back); failed writes are not rolled back; a replica with the new value is rebuilt
+   from a stale one; LWW clock skew drops acked writes. Use consensus for linearizability.
 
-    **Follow-up:** Can you get linearizable reads and writes without consensus? — For a single
-    read/write register, yes: ABD reads write the newest value back to a quorum before
-    returning, and writes first read a quorum to pick a higher timestamp (two round trips each).
-    Compare-and-set, uniqueness and transactions still need consensus.
+   **Follow-up:** Can you get linearizable reads and writes without consensus? — For a single
+   read/write register, yes: ABD reads write the newest value back to a quorum before
+   returning, and writes first read a quorum to pick a higher timestamp (two round trips each).
+   Compare-and-set, uniqueness and transactions still need consensus.
 
-    </details>
+   </details>
 
-11. [Senior] Sloppy quorums and hinted handoff: what and at what cost?
-    <details><summary>Answer</summary>
+9. [Senior] Sloppy quorums and hinted handoff: what and at what cost?
+   <details><summary>Answer</summary>
 
-    Down home replicas are replaced by the next healthy ring nodes, which hold the write with a hint
-    and hand it off later. Availability at 20% node failure: strict N3W2 0.890, sloppy 1.000. Cost:
-    no quorum-overlap guarantee until handoff; hints expire (Cassandra: 3 h by default).
+   Down home replicas are replaced by the next healthy ring nodes, which hold the write with a hint
+   and hand it off later. Availability at 20% node failure: strict N3W2 0.890, sloppy 1.000. Cost:
+   no quorum-overlap guarantee until handoff; hints expire (Cassandra: 3 h by default).
 
-    **Follow-up:** A node is down for 4 hours. What breaks with hints? — Cassandra stops storing
-    hints after `max_hint_window` (3 h), so the node returns missing writes and reads at ONE can
-    be stale until repair runs; the replay of hours of hints can also overload it on return. Run
-    repair after long outages and throttle hint delivery.
+   **Follow-up:** A node is down for 4 hours. What breaks with hints? — Cassandra stops storing
+   hints after `max_hint_window` (3 h), so the node returns missing writes and reads at ONE can
+   be stale until repair runs; the replay of hours of hints can also overload it on return. Run
+   repair after long outages and throttle hint delivery.
 
-    </details>
+   </details>
 
-12. [Senior] Read repair vs anti-entropy?
-    <details><summary>Answer</summary>
-
-    Read repair fixes replicas a read finds stale: free for hot keys, never for cold ones.
-    Anti-entropy compares replicas in the background with Merkle trees and fixes everything, at a
-    CPU/disk/network cost, and must finish within the tombstone grace period.
-
-    **Follow-up:** Repair of the whole cluster takes 12 days and `gc_grace_seconds` is 10 days.
-    What do you do? — Deleted data can come back. Speed repair up (subrange or incremental
-    repair, more parallelism) or raise the grace period (more tombstones kept, slower reads),
-    starting with the tables that actually delete; better, model expiry as TTLs so explicit
-    deletes are rare.
-
-    </details>
-
-13. [Staff] How does a Merkle tree cut anti-entropy cost, and what does depth trade off?
+10. [Staff] How does a Merkle tree cut anti-entropy cost, and what does depth trade off?
     <details><summary>Answer</summary>
 
     Compare roots, descend only into differing subtrees: about $1 + 2dD$ hashes in $D+1$ round
@@ -1427,7 +1389,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-14. [Senior] What is a tombstone and how do deleted values come back?
+11. [Senior] What is a tombstone and how do deleted values come back?
     <details><summary>Answer</summary>
 
     A delete marker. If it is purged (`gc_grace_seconds`, 10 days by default in Cassandra) before
@@ -1441,7 +1403,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-15. [Staff] A hot key is written every 1 ms via 5 nodes with up to 2 ms of clock skew. How many writes
+12. [Staff] A hot key is written every 1 ms via 5 nodes with up to 2 ms of clock skew. How many writes
     does LWW lose?
     <details><summary>Answer</summary>
 
@@ -1456,7 +1418,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-16. [Senior] Lamport vs vector clocks?
+13. [Senior] Lamport vs vector clocks?
     <details><summary>Answer</summary>
 
     Lamport: one integer, $a \to b \Rightarrow L(a) < L(b)$ only; it ordered 55,178 of 61,382
@@ -1471,7 +1433,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-17. [Staff] What is a hybrid logical clock and why do CockroachDB and MongoDB use one?
+14. [Staff] What is a hybrid logical clock and why do CockroachDB and MongoDB use one?
     <details><summary>Answer</summary>
 
     $(l, c)$ with $l$ the largest physical time seen and $c$ a tie-breaker: causal like Lamport,
@@ -1486,7 +1448,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-18. [Staff] Siblings and version vectors: how do they work, and what goes wrong with deletes?
+15. [Staff] Siblings and version vectors: how do they work, and what goes wrong with deletes?
     <details><summary>Answer</summary>
 
     A write with context V dominates V; two writes from the same context are concurrent, so both
@@ -1500,7 +1462,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-19. [Senior] What makes a state-based CRDT, and why does each law matter?
+16. [Senior] What makes a state-based CRDT, and why does each law matter?
     <details><summary>Answer</summary>
 
     Merge is commutative (any order), associative (any grouping, gossip relays) and idempotent
@@ -1514,7 +1476,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-20. [Staff] Can a CRDT enforce "balance never below zero"?
+17. [Staff] Can a CRDT enforce "balance never below zero"?
     <details><summary>Answer</summary>
 
     No: two replicas at 100 each accept −80; both valid locally, merged −60. The invariant is not
@@ -1528,20 +1490,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-21. [Senior] How does an OR-Set make add win over a concurrent remove?
-    <details><summary>Answer</summary>
-
-    Each add gets a unique tag; remove tombstones only the tags it observed. The concurrent add's
-    tag was not observed, so it survives the merge. Cost: tag and tombstone metadata.
-
-    **Follow-up:** How do you garbage-collect OR-Set tombstones? — Drop a tombstone once every
-    replica has seen the remove (causal stability, tracked with version vectors). Optimized
-    OR-Sets go further: each element carries a dot (replica, counter) and the set keeps a causal
-    context, so removes need no tombstones at all.
-
-    </details>
-
-22. [Staff] OT or CRDT for a Google Docs-like editor?
+18. [Staff] OT or CRDT for a Google Docs-like editor?
     <details><summary>Answer</summary>
 
     OT with a central server needs only TP1 (3,000/3,000 in the check) and small metadata: Google
@@ -1557,7 +1506,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-23. [Staff] N=3, R=1, W=1, no background propagation: P(read misses the write)? Why is reality better?
+19. [Staff] N=3, R=1, W=1, no background propagation: P(read misses the write)? Why is reality better?
     <details><summary>Answer</summary>
 
     $\binom{2}{1}/\binom{3}{1} = 2/3$. The write keeps propagating after the ack: with 1 ms hops
@@ -1572,7 +1521,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-24. [Staff] After adding a read replica in another region, users say "my changes disappear for a few
+20. [Staff] After adding a read replica in another region, users say "my changes disappear for a few
     seconds". Diagnose and fix.
     <details><summary>Answer</summary>
 
@@ -1587,7 +1536,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-25. [Principal] Design a multi-region active-active shopping cart.
+21. [Principal] Design a multi-region active-active shopping cart.
     <details><summary>Answer</summary>
 
     Partition by cart id, accept writes locally, replicate asynchronously. Model the cart as an
@@ -1603,17 +1552,16 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-26. [Staff] Phi accrual vs a fixed timeout: what does phi buy you, and where does it break?
+22. [Staff] Phi accrual vs a fixed timeout: what does phi buy you, and where does it break?
     <details><summary>Answer</summary>
 
     $\varphi = -\log_{10} P(\text{a heartbeat arrives even later})$ from a window of inter-arrival
     times, so a threshold is a per-link timeout $\mu + z\sigma$. On one stationary link it equals a
-    well-chosen fixed timeout (phi 8: 1,602 ms and 17.9 false suspicions/h; fixed 1,600 ms:
-    17.7/h). It wins across a fleet and over time: one setting learns 1,023 ms on a quiet link and
-    1,637 ms on a GC-heavy one, so at equal mistakes it detects in 1,143 ms on average vs 1,600 ms
-    for the best single timeout, while a fixed 1,100 ms tuned on the quiet link suspects the busy
-    JVM 361 times an hour. It breaks on heavy tails: the normal model promised $10^{-8}$ and was
-    wrong on 0.51% of gaps, hence Akka's acceptable pause and Cassandra's exponential model.
+    well-chosen fixed timeout (phi 8: 1,602 ms, 17.9 false suspicions/h; fixed 1,600 ms: 17.7/h).
+    It wins across a fleet: one setting learns 1,023 ms on a quiet link and 1,637 ms on a GC-heavy
+    one, so at equal mistakes it detects in 1,143 ms on average vs 1,600 ms for the best single
+    timeout. It breaks on heavy tails: the normal model promised $10^{-8}$ and was wrong on 0.51%
+    of gaps, hence Akka's acceptable pause and Cassandra's exponential model.
 
     **Follow-up:** The monitoring node itself freezes for 5 s in GC. What happens? — On resume
     every peer has been silent for 5 s, so every peer's $\varphi$ is huge and the node convicts the
@@ -1622,18 +1570,17 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-27. [Staff] Walk through SWIM. Why ping-req, why suspicion, and what does it cost?
+23. [Staff] Walk through SWIM. Why ping-req, why suspicion, and what does it cost?
     <details><summary>Answer</summary>
 
     Each period a member pings one target (round-robin over a shuffled list); no ack in time, it
-    asks $k$ others to ping it, which routes around a bad link or congested path between the two;
-    no ack by the end of the period, it marks the target Suspect and piggybacks that on its pings
-    and acks. Per-probe false suspicion is $(1-q^2)(1-q^4)^k$: 19% with direct pings only at 10%
-    loss, 0.77% with $k = 3$. Suspicion plus incarnation numbers let a slow member refute: under
-    10% loss basic SWIM removed 22 of 32 healthy members in 150 periods, with suspicion none.
-    First detection takes ~$e/(e-1) \approx 1.58$ periods at any size, spread grows like $\ln n$,
-    load is 2 messages per member per period. Costs: removal waits for the suspicion timeout (~16
-    periods at $n = 32$) and views are only weakly consistent.
+    asks $k$ others to ping it (routing around a bad link); no ack by the end of the period, it
+    marks the target Suspect and piggybacks that on its pings and acks. Per-probe false suspicion
+    is $(1-q^2)(1-q^4)^k$: 19% with $k = 0$ at 10% loss, 0.77% with $k = 3$. Incarnation numbers
+    let a slow member refute: under 10% loss basic SWIM removed 22 of 32 healthy members in 150
+    periods, with suspicion none. Detection ~1.58 periods at any size, spread grows like $\ln n$, 2
+    messages per member per period. Costs: removal waits for the suspicion timeout (~16 periods
+    at $n = 32$) and views are only weakly consistent.
 
     **Follow-up:** The prober itself is overloaded and drops acks. What goes wrong? — It
     suspects healthy members, because the failure is local. Lifeguard (memberlist) makes a member
@@ -1642,7 +1589,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-28. [Principal] Leadership wants "active-active in three regions for every service". Respond.
+24. [Principal] Leadership wants "active-active in three regions for every service". Respond.
     <details><summary>Answer</summary>
 
     Ask which operations need which consistency rung, the RPO/RTO per flow, and the budget. Most
@@ -1657,7 +1604,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-29. [Principal] Leaderless (Cassandra-style) vs Raft-based SQL for a new core system. How does it
+25. [Principal] Leaderless (Cassandra-style) vs Raft-based SQL for a new core system. How does it
     age over three years?
     <details><summary>Answer</summary>
 
@@ -1675,7 +1622,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-30. [Principal] A 2,000-node fleet uses gossip membership to build its hash ring. Every rolling
+26. [Principal] A 2,000-node fleet uses gossip membership to build its hash ring. Every rolling
     deploy, members are declared dead, the ring rebalances and caches miss. What do you change?
     <details><summary>Answer</summary>
 
@@ -1693,48 +1640,37 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-31. [Principal] A team proposes: "the alive member with the lowest id in our SWIM view is the
-    single writer for the shard". What do you say?
-    <details><summary>Answer</summary>
-
-    No. Gossip views are weakly consistent: for several periods members disagree, and during a
-    partition each side sees a different lowest id, so two writers run at once. Use a lease from a
-    consensus service (Raft, ZooKeeper, etcd) and have storage reject writes carrying an older
-    fencing token ([`../consensus/`](../consensus/)). The SWIM view is a fine *hint* for when to
-    start an election.
-
-    **Follow-up:** They add "wait 10 s before taking over". Safe now? — No: a GC or VM pause can
-    exceed any wait, and the old writer resumes believing it still owns the shard. Timing makes
-    overlap rarer, never impossible; only a fencing check where the write lands makes it safe.
-
-    </details>
-
 ## 19. Exercises
 
 1. **Break the counter.** Make `GCounter.merge` in `crdt.py` *add* the other replica's counts
    instead of taking the max. Predict which checks fail, then run the check.
    <details><summary>Observed</summary>
 
-   G-Counter and PN-Counter converge in **0/200** runs: merge is no longer idempotent, so every
-   re-delivered state is counted again.
+   Exactly two lines fail: "G-Counter: commutative, associative, idempotent; replicas converge"
+   and "PN-Counter: ..." (a PN-Counter is two G-Counters), each with **0/200** runs converged and
+   value == true count in 0/200: merge is no longer idempotent, so every re-delivered state is
+   counted again. Every other line, including the "merge = sum" negative control, still passes.
 
    </details>
 2. **Break RGA.** Delete the `while` loop in `RGA._integrate`. Predict what happens to concurrent
    inserts. Restore it and flip `>` to `<`, then explain the second failure.
    <details><summary>Observed</summary>
 
-   Without the loop concurrent inserts land in arrival order and only **16/300** runs converge.
-   With `<` the single-writer specification fails (4/200 scripts match): a new character's id is
-   larger than every existing one, so the flipped loop skips past all the characters that follow
-   its reference instead of landing right after it.
+   Without the loop, only "RGA: replicas converge under random order and duplicate delivery"
+   fails: concurrent inserts land in arrival order and only **16/300** runs converge (the
+   single-writer line still passes: with one writer there is nothing concurrent to skip). With
+   `<`, only "RGA with one writer == plain string editing (sequential spec)" fails (4/200
+   scripts match): a new character's id is larger than every existing one, so the flipped loop
+   skips past all the characters that follow its reference instead of landing right after it.
 
    </details>
 3. **Break failover.** Make `leader_follower.failover` always promote follower 0. Which check
    fails, and why does semi-sync alone not protect you?
    <details><summary>Observed</summary>
 
-   "semi-sync / sync + promote most up-to-date: no acknowledged write lost" fails: semi-sync only
-   guarantees that *some* follower has the write, and follower 0 may not be that one.
+   Only "semi-sync / sync + promote most up-to-date: no acknowledged write lost" fails (48
+   failovers): semi-sync only guarantees that *some* follower has the write, and follower 0 may
+   not be that one. The two failover negative controls still pass.
 
    </details>
 4. **Break the refutation.** In `Swim._apply` (`membership.py`), delete the line
@@ -1742,38 +1678,63 @@ Answer each one out loud in under two minutes, then open the answer.
    which check fails and what the paused-member demo prints.
    <details><summary>Observed</summary>
 
-   "basic SWIM ... removes live members; suspicion + incarnations removes none" fails: under 10%
-   loss only **9 of 32** healthy members survive 150 periods (worse than basic SWIM's 10), because
-   Alive at the same incarnation never overrides Suspect, so every suspicion runs to its timeout.
-   The demo shows member 5 refuting again and again "with incarnation 0" and being ignored.
+   Only "negative control: basic SWIM (no suspicion) removes live members under loss;
+   suspicion + incarnations removes none" fails: under 10% loss only **9 of 32** healthy members
+   survive 150 periods (worse than basic SWIM's 10), because Alive at the same incarnation never
+   overrides Suspect, so every suspicion runs to its timeout. The demo prints member 5 answering
+   "Alive, incarnation 0" five times between 4.5 and 7.5 s, and "all 0 took the refutation".
 
    </details>
 5. **Dynamo's same-coordinator lost update.** Add a check where two blind writes (no context) to
    one key go through the same coordinator and one silently disappears; fix it with dotted version
    vectors so both survive as siblings.
+   Success criteria: with plain per-node version vectors the read after the two writes returns
+   exactly 1 version (the lost update reproduced deterministically); with dotted version vectors
+   it returns 2 siblings, and every existing section 6 line still passes.
 6. **Delta CRDTs.** Add `GCounter.delta()` (entries changed since the last send) and gossip deltas;
    measure bytes per round vs full state for 1,000 replicas and add a convergence check.
+   Success criteria (reference, ~16 bytes per entry): full state ~16 KB per message at 1,000
+   replicas vs ~16 bytes per one-entry delta, so ≥ 100× fewer bytes per round; all replicas
+   reach the true total within one round of full-state gossip on the same seed and fanout.
 7. **OR-Map cart.** Build an OR-Map of item → PN-Counter and reproduce section 10's resurrected
    item: union-merged siblings bring it back, the OR-Map does not. Add both to the check.
+   Success criteria: the union merge shows the removed item in the merged cart (1 of 1 runs of
+   the scripted scenario), the OR-Map does not (0); the OR-Map passes the same law and
+   convergence tests as the other CRDTs (1,200 law triples, 200/200 runs).
 8. **Stronger reads.** (a) ABD: make `Cluster.get` write the newest version back to a write
    quorum before returning; construct section 6's "new then old" history, show it disappears and
    measure the latency added. (b) Causal consistency: make `consistent_prefix` carry the
    question's LSN with the answer and hide the answer until the question is visible; show 0
    violations and measure the delay.
+   Success criteria: (a) 0 "new then old" pairs, at an added mean latency close to one W = 2
+   of N = 3 round trip, $E[\text{2nd smallest of 3 RTTs}] \approx 1.8$ ms with the default
+   exponential 1 ms hops (Monte Carlo of two Exp(1) legs per RTT); (b) answer-before-question
+   drops from 9.6% to 0 with a mean added delay below the 5 ms mean follower lag.
 9. **Staleness budgets.** (a) Give `pbs_consistency` a two-datacenter latency model (0.5 ms
    local, 70 ms remote) and compare a local quorum with a global quorum on staleness and write
    latency. (b) Simulate a week where each replica misses 1% of writes and no hints exist; find
    the anti-entropy interval (1 h, 6 h, 24 h) that minimizes traffic while keeping divergence
-   below 0.1% of keys.
+   below 0.1% of keys. Use 1 M keys, N = 3, and 0.5 writes/s spread uniformly over the keys.
+   Success criteria (reference): (a) writes take ≈ 0.5 ms with a one-datacenter quorum vs
+   ≈ 70 ms with a global one; under the local quorum a remote R = 1 reader misses the write until
+   the ~35 ms one-way delay, under a global R + W > N quorum never. (b) Peak divergence before a
+   repair ≈ $(1 - 0.99^3) \lambda T \approx 0.0297 \lambda T$ keys: ~53 (0.005%) at 1 h, ~320
+   (0.03%) at 6 h, ~1,280 (0.13%) at 24 h, so 6 h; the simulation lands within 10%.
 10. **Lifeguard-style suspicion.** Give `Swim` a suspicion timeout that starts at
     `max_mult` × the base timeout and shrinks toward the base as independent members report the
     same suspicion (log-scaled by the number of confirmations, as memberlist does). Goal: with
     $k = 1$ and 10% loss, more than the current 23 of 32 healthy members survive 150 periods, while
-    a real crash at $n = 32$ is still removed everywhere within 25 periods. Add both as checks.
+    a real crash at $n = 32$ is still removed everywhere within 25 periods (today: ~16). Add both
+    as checks.
 11. **Phi with an exponential model.** Add `PhiAccrual(model="exponential")` (Cassandra's
     $\varphi = \Delta t / (\bar{x} \ln 10)$) and compare it with the normal model on `QUIET` and
     `BUSY`: mistakes per hour and detection time at threshold 8. Which model's promise ($10^{-\varphi}$)
     is closer to the measured mistake rate on each link, and why?
+    Success criteria (reference): exponential timeout at threshold 8 =
+    $8 \ln 10 \cdot \bar{x} \approx 18.4\,\bar{x}$ ≈ 18 s for ~1 s heartbeats vs 1,029 ms (quiet)
+    and 1,602 ms (busy) for the normal model: ~0 mistakes/h on both links, detection 11–18×
+    slower. The normal promise is too optimistic on `BUSY` (0.51% of gaps at $10^{-8}$), the
+    exponential one very conservative for regular heartbeats.
 12. **Design: multi-region user profiles.** 200 M users, 3 regions, 50k reads/s, 2k writes/s,
     unique usernames. Choose the consistency rung per field, replication, failover policy and a
     staleness SLO; estimate cross-region bandwidth cost. One page with [`../principal/`](../principal/)
@@ -1782,8 +1743,9 @@ Answer each one out loud in under two minutes, then open the answer.
     Success criteria:
     - Names a rung per field (e.g. username linearizable, bio eventual, avatar URL read-your-writes)
       and says what each costs per write.
-    - Cross-region bandwidth within 2× of writes/s × bytes per change × (regions − 1), with the
-      \$/month arithmetic at a stated \$/GB.
+    - Cross-region bandwidth with the arithmetic and \$/month at a stated \$/GB. Reference: 2,000
+      writes/s × ~1 KB per change × 2 other regions = 4 MB/s ≈ 10.4 TB/month ≈ \$207/month at
+      \$0.02/GB; the bill is small, so the decision rests on latency and consistency, not cost.
     - Failover policy states RPO and RTO per region loss and who (human or automation) promotes.
     - Staleness SLO is phrased as a probability at a time ("99% of profile edits visible in every
       region within 1 s") with how you will measure it.
@@ -1795,8 +1757,10 @@ Answer each one out loud in under two minutes, then open the answer.
     Success criteria:
     - Shows one concrete lost-edit scenario for each LWW option and says how often it happens for
       the stated usage.
-    - CRDT metadata estimate within 2× of (ids per character + tombstones) × bytes per id for
-      10,000 edits, with the arithmetic.
+    - CRDT metadata estimate with the arithmetic. Reference: 10,000 inserted characters × ~16
+      bytes per id (8-byte Lamport counter + 8-byte replica id) ≈ 160 KB of ids for ~10 KB of
+      text (16×); the ids of deleted characters (say 3,000, ≈ 48 KB) stay as tombstones until
+      compaction instead of being freed.
     - Compaction policy names the condition (every device has seen the delete) and what happens to
       a device that has been offline longer than the retention.
     - Names the trade-off chosen (simplicity vs no lost edits) and when you would revisit it.

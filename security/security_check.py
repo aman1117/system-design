@@ -21,9 +21,11 @@ broken variant (a negative control) that must FAIL the same test.
      stops credential stuffing (and which one does nothing)
   7. tenant isolation: scoped queries == brute force; string-built filters leak; RLS holds
   8. federation: legitimate SSO logins map to (tenant, issuer, subject); signature wrapping,
-     tampering, wrong audience/recipient, expiry, replay and another tenant's IdP rejected,
-     while a naive ACS falls for wrapping and email linking (negative control); SCIM ends
-     access within the push delay, JIT leaves orphans with live access (negative control)
+     tampering, wrong audience/recipient, expiry, replay and another tenant's IdP rejected;
+     a response posted from another browser session (login CSRF) is rejected and junk naming a
+     pending request ID can't consume it; a naive ACS falls for wrapping, email linking and
+     login CSRF (negative controls); SCIM ends access within the push delay, JIT leaves
+     orphans with live access (negative control)
   9. degraded security plane: stale-if-error survives a JWKS outage, fail-open accepts
      forgeries (negative control); revocation honoured at most TTL (+ stale while down); key
      rollover fails exactly when the publish lead or the removal delay is too short; DEK cache
@@ -567,30 +569,30 @@ def check_federation():
     for i in range(20):
         tenant, idp, dom = (("acme", idp_a, "acme.com"),
                             ("mallory-inc", idp_b, "mallory.io"))[i % 2]
-        rid = sp.start_login(tenant)
+        rid = sp.start_login(tenant, "b1")
         resp = idp.issue(f"u{i}", f"user{i}@{dom}", ["staff"], sp.entity_id, sp.acs_url, rid,
                          now + rng.uniform(0, 100))
-        ok, _, key = sp.acs(resp, now + 120)
+        ok, _, key = sp.acs(resp, now + 120, "b1")
         good += ok and key == (tenant, idp.issuer, f"u{i}") \
             and sp.accounts[key]["email"] is not None
     report("legitimate SSO logins land on (tenant, issuer, subject) accounts",
            good == 20, f"{good}/20 across two tenants, emails kept only for verified domains")
 
     def fresh(tenant, idp, subject, email, **over):
-        rid = sp.start_login(tenant)
+        rid = sp.start_login(tenant, "b1")
         resp = idp.issue(subject, email, ["staff"], sp.entity_id, sp.acs_url, rid, now)
         resp["assertions"][0].update(over)
         if over:
             resp["signature"]["value"] = idp.key.sign(fed.canonical(resp["assertions"][0]))
         return resp
 
-    rid = sp.start_login("acme")
+    rid = sp.start_login("acme", "b1")
     ceo = idp_a.issue("u-ceo", "ceo@acme.com", ["admins"], sp.entity_id, sp.acs_url, rid, now)
-    sp.acs(copy.deepcopy(ceo), now)
+    sp.acs(copy.deepcopy(ceo), now, "b1")
     mine = fresh("acme", idp_a, "u-mal", "mal@acme.com")
     tampered = fresh("acme", idp_a, "u-t", "t@acme.com")
     tampered["assertions"][0]["groups"] = ["admins"]
-    rid = sp.start_login("acme")
+    rid = sp.start_login("acme", "b1")
     other_idp = idp_b.issue("u-ceo", "ceo@acme.com", ["admins"], sp.entity_id, sp.acs_url, rid,
                             now)
     attacks = {
@@ -603,23 +605,47 @@ def check_federation():
         "unsolicited": fresh("acme", idp_a, "u1", "a@acme.com", in_response_to="req-forged"),
         "another tenant's IdP": other_idp,
     }
-    rejected = {name: not sp.acs(copy.deepcopy(r), now)[0] for name, r in attacks.items()}
+    naive_ok = [name for name, r in attacks.items()
+                if fed.naive_acs(sp, copy.deepcopy(r), now)[0]]
+    rejected = {name: not sp.acs(copy.deepcopy(r), now, "b1")[0] for name, r in attacks.items()}
     report("safe ACS rejects every forged, misdirected, stale or replayed assertion",
            all(rejected.values()), ", ".join(k for k, v in rejected.items() if v))
+
+    rid_m = sp.start_login("acme", "mallory-browser")
+    own = idp_a.issue("u-mal", "mal@acme.com", ["staff"], sp.entity_id, sp.acs_url, rid_m, now)
+    csrf_naive = fed.naive_acs(sp, copy.deepcopy(own), now)
+    injected = sp.acs(copy.deepcopy(own), now, "victim-browser")
+    rid_v = sp.start_login("acme", "victim-browser")
+    junk = copy.deepcopy(own)
+    junk["assertions"][0]["in_response_to"] = rid_v      # names the victim's request, unsigned
+    burned = sp.acs(junk, now, "victim-browser")
+    victim = idp_a.issue("u-v", "v@acme.com", ["staff"], sp.entity_id, sp.acs_url, rid_v, now)
+    victim_ok = sp.acs(victim, now, "victim-browser")[0]
+    mallory_ok = sp.acs(copy.deepcopy(own), now, "mallory-browser")[0]
+    report("login CSRF: a response to another browser's request is rejected, and unsigned junk "
+           "naming a pending request ID does not consume it",
+           injected[1] == "InResponseTo belongs to another browser session"
+           and burned[1] == "bad signature" and victim_ok and mallory_ok,
+           f"injected: '{injected[1]}'; junk: '{burned[1]}'; both rightful logins then succeed")
+    report("negative control: the naive ACS logs the victim's browser into the attacker's account",
+           csrf_naive[0] and csrf_naive[2] == ("acme", idp_a.issuer, "u-mal"),
+           "no InResponseTo check, so any valid response works in any browser")
     sp2, a2, b2 = fed.build_world(seed=5)
-    rid = sp2.start_login("acme")
+    rid = sp2.start_login("acme", "b1")
     sp2.acs(a2.issue("u-ceo", "ceo@acme.com", ["admins"], sp2.entity_id, sp2.acs_url, rid, now),
-            now)
-    rid = sp2.start_login("acme")
+            now, "b1")
+    rid = sp2.start_login("acme", "b2")
     mine2 = a2.issue("u-mal", "mal@acme.com", ["staff"], sp2.entity_id, sp2.acs_url, rid, now)
     xsw = fed.naive_acs(sp2, fed.wrap_attack(mine2, "u-ceo", "ceo@acme.com", ["admins"]), now)
-    rid = sp2.start_login("mallory-inc")
+    rid = sp2.start_login("mallory-inc", "b2")
     cross = fed.naive_acs(sp2, b2.issue("u-x", "ceo@acme.com", ["admins"], sp2.entity_id,
                                         sp2.acs_url, rid, now), now)
     target = ("acme", a2.issuer, "u-ceo")
+    xsw_names = ("signature wrapping", "another tenant's IdP")
     report("negative control: the naive ACS logs attackers in as acme's CEO",
            xsw[2] == target and cross[2] == target,
-           "signature wrapping AND an email claim from another tenant's IdP both succeed")
+           "signature wrapping AND an email claim from another tenant's IdP both succeed; "
+           f"it also accepts: {', '.join(n for n in naive_ok if n not in xsw_names)}")
     report("home-realm discovery routes only verified domains",
            sp.discover("x@acme.com") == "acme" and sp.discover("x@mallory.io") == "mallory-inc"
            and "acme.com" in sp.tenants["mallory-inc"].claimed

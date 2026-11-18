@@ -45,7 +45,7 @@ filtering; billing-grade daily totals per advertiser and campaign.
 | Click redirect latency | p99 < 50 ms added; never blocked by downstream |
 | Dashboard freshness | 99% of minutes visible within 30 s after the minute ends |
 | Correctness | Billing totals exact (no loss, no double count) after T+1 close; streaming within 0.1% of billing per advertiser-day |
-| Durability | No accepted click lost (it is revenue) |
+| Durability | No accepted click lost (it is revenue); "accepted" = acknowledged by Kafka (`acks=all`); spooled clicks are pending until then, on a zone-replicated volume (section 5) |
 | Availability | Click intake 99.99%; dashboards 99.9% |
 | Query latency | p99 < 500 ms for a 30-day per-ad series |
 
@@ -205,6 +205,18 @@ flowchart LR
   tracker gives the produce a ~20 ms deadline and spools on timeout. The timed-out produce may
   still land, so the same click can arrive twice (log + spool): harmless, because both carry the
   same `click_id` and the stream dedupes on it. The user is never blocked by the pipeline.
+- **The spool is a durability hole unless you design it.** A spooled click has been redirected
+  (the user is gone) but sits on one tracker's disk; if that host dies before the sidecar drains
+  it, the click is lost. Quantify it. Steady state: if ~0.1% of produces miss the 20 ms deadline,
+  ~12 clicks/s spool and drain within ~5 s, so ~60 clicks are exposed fleet-wide at any moment and
+  a host loss costs about one click. During a 30-minute Kafka outage: 11.6k/s × 1,800 s ≈ 21M
+  clicks (≈ \$10M of billings) are spooled; on an assumed 50-host fleet one host holds ~420k
+  clicks ≈ \$210k, and losing it breaks the "no accepted click lost" promise outright. Two fixes,
+  used together: (1) **define "accepted" as the Kafka ack**; a spooled click is *pending*, counted
+  by its own SLI, and the billing contract says so; (2) **make the spool survive the host**: write
+  it to a network-attached volume replicated within the zone (instance store dies with the VM),
+  or, for the outage case, produce to a standby Kafka cluster in another region before falling
+  back to disk.
 - **Stream job** (Flink-like): dedup by `click_id`, real-time invalid-traffic rules, enrichment from
   a CDC-fed broadcast of ads → campaign → advertiser, keyed 1-minute tumbling windows in event time,
   checkpointed every 10 s, writing results through a transactional sink.
@@ -386,7 +398,8 @@ partials, so no raw event crosses an ocean in the real-time path.
 
 | Failure | Detection | Mitigation | User impact |
 |---|---|---|---|
-| Kafka unavailable to tracker | Producer errors | Local durable spool, drain later; redirect anyway | None for users; counts late |
+| Kafka unavailable to tracker | Producer errors | Spool to a zone-replicated volume (or a standby cluster), drain later; redirect anyway | None for users; counts late |
+| Tracker host dies with a non-empty spool | Pending-clicks SLI, host health | Replicated spool volume re-attached to a new host and drained; with instance-store spools the clicks are lost (~1 in steady state, ~420k during a Kafka outage) | Revenue loss if the spool was not replicated |
 | Stream job crash | Checkpoint age, restart count | Restore last checkpoint, rewind offsets, replay | Dashboards stale for minutes; no double count |
 | Job down 30 min | Lag alert | Catch-up: backlog = 590k/s x 1,800 s = 1.06 B events; drain at 2.4 M − 0.59 M = 1.81 M/s → **~10 min** | Freshness SLO missed ~40 min |
 | Idle partition stalls watermark | Watermark lag vs wall clock | Idleness timeout | Windows fire late |
@@ -422,6 +435,7 @@ Provisioning 2x peak is what turns a 30-minute outage into a 10-minute catch-up.
 | Checkpoint success and duration | 100% success, < 5 s | 3 consecutive failures |
 | Stream vs batch difference per advertiser-day | < 0.1% | Any advertiser above |
 | Spool depth on trackers | 0 at steady state | > 0 for 5 min |
+| Pending (spooled, not yet Kafka-acked) clicks: count, oldest age, and clicks lost with a host | < 1,000 pending, oldest < 60 s; 0 lost | Any loss; pending > 100k (Kafka incident) |
 | Invalid-click rate | Baseline per publisher | Sudden change (attack or model bug) |
 | Late events to side output | < 0.01% | Above (upstream lag or clock problem) |
 
@@ -435,17 +449,20 @@ Approximate on-demand list prices; use for ratios.
 | Item | Arithmetic | Monthly |
 |---|---|---|
 | Kafka brokers | ~31 TB compressed on disk / 2.4 TB usable per broker = 13 → 15 x ~\$0.80/h x 730 | ~\$8.8k |
-| Cross-AZ replication | 120 MB/s x 2,592,000 s = 312 TB/month x 2 extra replicas = 624 TB x ~\$0.02/GB | **~\$12.5k** |
+| Cross-AZ traffic (compressed bytes) | ~40 MB/s compressed avg; produce 2/3 x 40 + replication 2 x 40 + two consumer groups (stream job, lake sink) 2 x 2/3 x 40 ≈ 160 MB/s x 2,592,000 s ≈ 415 TB x ~\$0.02/GB | **~\$8.3k** |
 | Stream job | 96 vCPU = 24 x 4-vCPU at ~\$0.20/h x 730 | ~\$3.5k |
 | Object storage | impressions 2.1 TB/day x 90 d + clicks 29 TB/yr x 3 yr ≈ 270 TB x ~\$0.023/GB | ~\$6.2k |
 | Daily batch | ~200 vCPU x 2 h x 30 x ~\$0.05/vCPU-h | ~\$0.6k |
 | OLAP | ~8 TB of rollups x 2 replicas on 12 nodes x ~\$1.5/h x 730 | ~\$13k |
-| **Total** | | **~\$45k/month** |
+| **Total** | | **~\$40k/month** |
 
-That is about 0.0003% of \$15 B/month of billings. The surprise line is **cross-AZ replication**,
-bigger than the brokers themselves. Levers: pre-aggregating impressions at the ad servers (10x
-fewer bytes), zstd compression, rack-aware consumers that fetch from in-zone followers, and tiering
-Parquet older than 30 days to infrequent-access storage.
+That is about 0.0003% of \$15 B/month of billings. The surprise line is **cross-AZ traffic**,
+about as big as the brokers themselves; note that it is billed on the compressed bytes the
+producers send (~3x smaller than the 120 MB/s raw event rate), and that replication is only half
+of it: producers write to leaders in other zones and every consumer group reads them again.
+Levers: rack-aware consumers that fetch from in-zone followers (removes the ~53 MB/s consumer
+share, ≈ \$2.8k), pre-aggregating impressions at the ad servers (10x fewer bytes), zstd, and
+tiering Parquet older than 30 days to infrequent-access storage.
 
 ## 12. What great looks like: senior vs staff vs principal
 
@@ -455,7 +472,7 @@ Parquet older than 30 days to infrequent-access storage.
 | Data & storage | A DB table of counts | Kafka + stream job + OLAP rollups + raw Parquet | Per-event-type dedup strategy from state math; sketches only where they never reach an invoice |
 | Scaling | Add partitions and workers | Two-phase aggregation for hot ads; partition math | Regional aggregation of mergeable partials; pre-aggregating impressions to cut bytes 10x |
 | Failure handling | Retries | Checkpoints, transactional sink, watermarks, allowed lateness | Recovery-time arithmetic sets provisioning (2x peak); stream/batch reconciliation with versioned restatements |
-| Cost / operability | Count servers | Monthly bill | Finds cross-AZ traffic as the top line; error cost (\$500k/day per 0.1%) vs infra cost (\$45k/month) |
+| Cost / operability | Count servers | Monthly bill | Finds cross-AZ traffic (~20% of the bill, every hop on compressed bytes); error cost (\$500k/day per 0.1%) vs infra cost (\$40k/month) |
 | Evolution | Add metrics | Add dimensions | Raw retention as the enabler of retroactive dimensions and fraud re-scoring; one codebase for stream and batch |
 
 **Principal-only insights.**

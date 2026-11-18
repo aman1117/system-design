@@ -74,6 +74,23 @@ def check_units():
         cases += 1
     report("servers_needed() == brute-force search (zone loss + utilization target)", ok,
            f"{cases} random cases")
+    ok, cases = True, 0
+    for _ in range(500):
+        peak, per = rng.uniform(1, 1e6), rng.uniform(10, 1e4)
+        util, zones = rng.choice((0.5, 0.6, 0.7)), rng.choice((2, 3, 4))
+        eu = rng.choice((0.8, 0.85, 0.9))
+        n = zones  # smallest even-across-zones fleet meeting both policy-B constraints
+        while not ((n - 2) * per * util >= peak and (n - n // zones) * per * eu >= peak):
+            n += zones
+        ok &= est.servers_needed(peak, per, util, zones, 2, emergency_util=eu) == n
+        cases += 1
+    a = est.servers_needed(50_000, 1_000, 0.6, 3)
+    b = est.servers_needed(50_000, 1_000, 0.6, 3, emergency_util=0.85)
+    report("servers_needed(emergency_util=u) == brute force; policy A vs B on one example",
+           ok and (a, b) == (128, 90),
+           f"{cases} random cases; 50k QPS, 1k/server, 60%, 3 zones, N+2: A (survivors stay at "
+           f"60%) {a}, B (survivors may reach 85%) {b}, {50_000 / ((b - b // 3) * 1_000):.0%} busy after a "
+           f"zone loss")
     ok, worst_amdahl = True, 0.0
     for _ in range(300):
         sigma, kappa = rng.uniform(0.001, 0.3), 10 ** rng.uniform(-5, -1)

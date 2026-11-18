@@ -2,7 +2,7 @@
 
 Every module in this repo teaches one mechanism and shows it in a few real systems: a lease in
 [`caching`](../caching/), a quorum in [`replication`](../replication/), a token bucket in
-[`reliability`](../reliability/). Real systems never use just one mechanism. This page takes 14
+[`reliability`](../reliability/). Real systems never use just one mechanism. This page takes 17
 famous, publicly documented architectures and walks each one end to end: what it is, how big it
 is, how the pieces fit, which alternatives the designers rejected and why, what broke, and how it
 evolved.
@@ -37,11 +37,14 @@ components the public sources describe; they are not complete production topolog
 | 12 | [Slack](#12-slack-a-stateful-real-time-tier-over-a-sharded-mysql-source-of-truth) | Stateful real-time tier over sharded MySQL |
 | 13 | [Stripe](#13-stripe-correctness-first-apis-over-an-elastic-document-database-and-an-immutable-ledger) | Correctness-first APIs, elastic shards, immutable ledger |
 | 14 | [Figma multiplayer](#14-figma-multiplayer-one-authoritative-process-per-document-postgres-scaled-in-place) | One authoritative process per document |
+| 15 | [Uber Michelangelo](#15-uber-michelangelo-one-platform-from-feature-pipelines-to-monitored-predictions) | One ML platform; one feature pipeline for training and serving |
+| 16 | [Netflix personalization](#16-netflix-personalization-offline-nearline-and-online-computation-with-fallbacks) | Offline, nearline and online computation, with fallbacks |
+| 17 | [Databricks Delta Lake](#17-databricks-delta-lake-acid-tables-as-a-transaction-log-inside-the-object-store) | ACID tables as a log inside the object store |
 | — | [Patterns across architectures](#patterns-across-architectures) | What recurs, and the module that teaches it |
 
 ## Summary matrix
 
-Read down a column to see the same problem solved 14 ways. "—" means the concept is not central
+Read down a column to see the same problem solved 17 ways. "—" means the concept is not central
 to the public description of that system (not that the system lacks it).
 
 | System | Partitioning | Replication | Consensus | Caching | Messaging | Storage engine | Consistency |
@@ -60,6 +63,9 @@ to the public description of that system (not that the system lacks it).
 | Slack | Channel hash ring; Vitess shards | MySQL replicas | Consul holds ring config | Stateful channel servers | WebSocket fan-out; job queue | MySQL | Persist, then fan out |
 | Stripe | DocDB chunks on 2,000+ shards | MongoDB replica sets | Replica-set election | — | Oplog CDC to Kafka/S3 | MongoDB | Idempotent retries; immutable ledger |
 | Figma | Process per document; Postgres shards | Postgres replicas; S3 checkpoints | Conditional-write lock | Doc in memory | WebSocket per doc | Journal + checkpoints; Postgres | Server-ordered LWW per property |
+| Michelangelo | Partitioned models (per city, with fallback) | Model artifacts copied to hosts across data centers | — | Precomputed features in Cassandra | Kafka to Samza streaming features | HDFS lake; Cassandra feature store and model repository | Same DSL and pipelines for training and serving |
+| Netflix personalization | Results keyed by member | — | — | EVCache for precomputed results | Manhattan events; Hermes pub/sub; Chukwa logs | Cassandra, EVCache, MySQL; Hadoop | Fresh online, falls back to precomputed |
+| Delta Lake | Directory partitions; Z-order clustering | Delegated to the object store | Put-if-absent per log version | SSD cache of immutable objects | Table tailing as a message bus | Parquet objects + JSON log + checkpoints | Serializable writes per table; snapshot reads |
 
 Patterns jump out: a **log** at the core, a **unit of isolation** smaller than the fleet, and caches
 whose **consistency is designed**. See [Patterns across architectures](#patterns-across-architectures).
@@ -465,8 +471,9 @@ scalable log storage at LinkedIn*, LinkedIn Engineering, 2025. KIP-500, Apache K
 ## 6. Amazon S3: durability as a process, strong consistency as an upgrade
 
 **Scale.** In 2023 S3 held over **280 trillion objects** and averaged over **100 million requests
-per second**, on millions of hard drives (Andy Warfield, *Building and operating a pretty big
-storage system called S3*). It is designed for eleven nines of annual object durability.
+per second**, on millions of hard drives (the "S3 by the numbers" table in Andy Warfield's *Building
+and operating a pretty big storage system called S3*, All Things Distributed, July 2023). It is
+designed for eleven nines of annual object durability.
 
 **Architecture.**
 
@@ -1100,13 +1107,310 @@ Figma blog, 2024.
 
 ---
 
+## 15. Uber Michelangelo: one platform from feature pipelines to monitored predictions
+
+**Scale.** In September 2017, Michelangelo had served production for about a year, was used by
+dozens of teams, held about 10,000 features in its feature store, and its highest-traffic models
+served more than 250,000 predictions per second, typically at P95 under 5 ms without feature-store
+lookups and under 10 ms with them. By 2024 Uber reported about 400 active ML projects, more than
+20,000 training jobs a month, more than 5,000 models in production and 10 million real-time
+predictions per second at peak; its feature store, Palette, held more than 20,000 features.
+
+**Architecture** (as described in 2017).
+
+```mermaid
+flowchart LR
+    DL["HDFS data lake<br/>transactional and log data"] --> SPK["Spark and Hive jobs<br/>batch features"]
+    K["Kafka<br/>events from services"] --> SAM["Samza streaming jobs<br/>near-real-time features"]
+    SPK --> FS["Feature store<br/>canonical, shared features"]
+    SPK -->|"bulk load"| CAS["Cassandra<br/>online feature values"]
+    SAM --> CAS
+    SAM -->|"logged back for training"| DL
+    FS --> TR["Distributed training<br/>on YARN or Mesos"]
+    TR --> MR["Model repository<br/>config, parameters, metrics"]
+    MR -->|"ZIP via standard deploys"| ON["Online prediction service<br/>hundreds of hosts behind a LB"]
+    MR --> OFF["Offline Spark prediction jobs"]
+    OFF --> HV["Predictions written to Hive"]
+    CL["Client services<br/>e.g. UberEATS ETD"] -->|"features plus model UUID or tag"| ON
+    ON -->|"DSL fetches features"| CAS
+    ON -.->|"logged predictions joined to outcomes"| MON["Accuracy monitoring<br/>time-series alerts"]
+    MGT["Management plane<br/>API, web UI, workflows"] -.-> TR
+    MGT -.-> ON
+```
+
+The platform covers six steps: manage data, train, evaluate, deploy, predict, monitor. The
+UberEATS delivery-time model is the running example: gradient-boosted trees with request
+features (time of day, location), historical features (average meal preparation time over the
+last seven days, batch-computed) and near-real-time features (the same average over the last hour,
+streaming-computed), served to the UberEATS microservices.
+
+**Key design decisions.**
+
+1. **A platform for the whole workflow instead of per-team pipelines.** *Rejected:* the state
+   before mid-2015, where data scientists trained with desktop tools and engineering teams built a
+   custom serving container per project. *Why:* there was no reproducible way to build training
+   data, no place to store or compare experiments, no standard path to production, and the team
+   saw the anti-patterns of Sculley et al.'s *Hidden Technical Debt* paper. Uber built it in order:
+   training and serving first, then shared feature pipelines, then developer velocity. Module:
+   [`architecture`](../architecture/) section 14 (platforms).
+2. **A feature store with an offline half (HDFS) and an online half (Cassandra) fed by the same
+   pipelines.** Batch-precomputed features are bulk-loaded into Cassandra every few hours or daily;
+   near-real-time features are computed by Samza from Kafka, written to Cassandra *and* logged back
+   to HDFS, so training sees exactly what serving saw; a backfill job builds training data for a new
+   streaming feature from historical logs. *Rejected:* computing online features by querying
+   production databases (the order service cannot answer "average prep time over the last hour" at
+   prediction time). Module: [`stream_processing`](../stream_processing/) section 15 (Lambda vs
+   Kappa) and [`messaging`](../messaging/).
+3. **A feature DSL inside the model configuration.** Selection, transformation and feature-store
+   lookups are written once in a pure functional subset of Scala and compiled into the model
+   artifact, so the same expressions run at training and prediction time. *Rejected:*
+   reimplementing transformations in serving code, the classic source of training/serving skew.
+4. **Models as versioned artifacts addressed by UUID or tag.** Every trained model is
+   stored with who trained it, its configuration, data references, feature importance, metrics and
+   parameters. A serving container can hold several models; redeploying to the same tag (when the
+   feature signature matches) switches clients immediately, while UUIDs plus Uber's experimentation
+   framework split traffic for A/B tests. Module: [`architecture`](../architecture/) section 13
+   (flags as the release switch), [`observability`](../observability/) section 16 (experiments).
+5. **Partitioned models with fallback**: train one model per partition (e.g. per city) and fall
+   back to a parent model (country) where a partition lacks data. A design for skewed data volumes
+   that you can name in any per-tenant or per-region modelling question.
+6. **Monitor predictions against outcomes, not only service health.** The platform logs (and can
+   hold back) a percentage of predictions, joins them later to observed labels, and publishes
+   accuracy metrics (R², RMSE and others for regressions) to the time-series monitoring system with
+   threshold alerts. Module: [`observability`](../observability/) sections 11–12.
+
+**What went wrong / how it evolved.** The 2017 roadmap already named the gaps: AutoML, model
+visualization, online learning and distributed deep learning. Uber's 2024 retrospective describes
+three phases: predictive ML on tabular data (2016–2019), a shift to deep learning and models as code
+in a monorepo (2019–2023, with more than 60% of tier-1 models adopting deep learning), and generative
+AI from 2023. "Michelangelo 2.0" added project tiering (four tiers, tier 1 being core trip and eater
+flows such as ETA, safety and fraud), model iteration as code, deep learning as a first-class
+citizen and a unified developer experience. The lesson: a platform built around one model family
+(trees on tabular features) had to be re-shaped when the dominant model type changed.
+
+**What to steal for interviews.**
+
+- [`29-recommendation-system`](../interviews/29-recommendation-system.md): the online/offline
+  feature store fed by one pipeline, with streaming features logged back for training, is the
+  standard answer to training/serving skew.
+- [`31-ml-training-platform`](../interviews/31-ml-training-platform.md) and
+  [`24-llm-serving-platform`](../interviews/24-llm-serving-platform.md): treat models as versioned
+  artifacts with tags for instant rollback and UUIDs for experiments; budget feature fetch inside
+  the serving latency (5 ms vs 10 ms P95 here).
+- [`30-experimentation-platform`](../interviews/30-experimentation-platform.md): model launches
+  go through the same A/B framework as product changes.
+- Principal signal: monitor *prediction quality* against delayed labels, and tier models so the
+  platform's strictest guarantees go where the business risk is.
+
+**Sources.** Mike Del Balso and Jeremy Hermann, *Meet Michelangelo: Uber's Machine Learning
+Platform*, Uber Engineering blog, September 2017
+(<https://www.uber.com/blog/michelangelo-machine-learning-platform/>). *From Predictive to
+Generative – How Michelangelo Accelerates Uber's AI Journey*, Uber Engineering blog, 2024.
+
+---
+
+## 16. Netflix personalization: offline, nearline and online computation with fallbacks
+
+**Scale.** In April 2012 Netflix had more than 23 million subscribers in 47 countries, who streamed
+2 billion hours in the last quarter of 2011 and generated 4 million ratings a day; 75% of what
+people watched came from some form of recommendation. By 2015 the recommender influenced choice
+for about 80% of hours streamed (the rest came from search), two of every three hours were
+discovered on the homepage, and Netflix estimated that personalization and recommendations together
+saved more than \$1B a year through lower churn.
+
+**Architecture** (the 2013 reference architecture; everything ran on AWS).
+
+```mermaid
+flowchart LR
+    UI["Netflix apps<br/>TVs, consoles, phones, browsers"] -->|"events: plays, clicks, browsing"| MAN["Manhattan<br/>nearline event processing"]
+    UI -->|"logs"| CH["Chukwa log collection"]
+    CH --> HD["Hadoop on AWS<br/>Hive and Pig queries"]
+    HD --> TRN["Offline model training"]
+    HD --> BAT["Offline batch results"]
+    TRN -->|"models"| HER["Hermes<br/>publish-subscribe for results"]
+    BAT --> HER
+    HER --> ST["Result stores<br/>Cassandra, EVCache, MySQL"]
+    MAN -->|"incremental updates"| ST
+    UI -->|"homepage request"| ON["Online computation<br/>models, data, live signals"]
+    ON -->|"reads precomputed results"| ST
+    SIG["Signals<br/>recent plays, device, time"] --> ON
+    ON -.->|"SLA at risk: serve precomputed"| FB["Fallback result"]
+```
+
+The post separates three inputs to every algorithm: **models** (small parameter files trained
+offline), **data** (precomputed information in a database, such as metadata or popularity) and
+**signals** (fresh information from live services, such as what the member just watched, the device
+or the time). And three places to compute: **offline** (batch, no latency limit, can go stale),
+**nearline** (triggered by events, results stored rather than served immediately) and **online**
+(at request time, inside an SLA).
+
+**Key design decisions.**
+
+1. **Combine offline, nearline and online, never choose one.** *Rejected:* pure online (the SLA
+   caps algorithm complexity and requires every data source online) and pure offline (stale between
+   runs). Precompute the heavy part offline, update nearline on events (mark a title watched as soon
+   as playback starts), and finish online with context. Module:
+   [`stream_processing`](../stream_processing/) section 15 (Lambda vs Kappa).
+2. **A fast fallback for every online computation.** If an online computation may miss its SLA,
+   serve a precomputed result instead. The page degrades in freshness, not in availability. Module:
+   [`reliability`](../reliability/) section 12 (graceful degradation and fallbacks).
+3. **Events and data are different flows.** Small, time-sensitive events go through Manhattan to
+   trigger nearline work; denser data goes through Chukwa logging into Hadoop for offline jobs;
+   some user actions go to both. Results are published through Hermes, which notifies subscribers
+   when data is ready and abstracts the repository (HDFS, S3, Cassandra). Module:
+   [`messaging`](../messaging/) sections 1–2.
+4. **Pick the result store by access pattern.** MySQL for structured data that needs general
+   queries (with scaling limits in a distributed setting), Cassandra as the scalable key-value store,
+   EVCache where writes are intensive and constant. Module: [`caching`](../caching/) and
+   [`databases`](../databases/).
+5. **Spend machines, not engineers, on experiments.** Offline, a slow experimental algorithm gets more
+   EC2 instances instead of performance work, because most experiments do not ship. The scarce
+   resource is iteration speed. Module: [`principal`](../principal/) section 10 (cost modelling).
+6. **Hybrid models.** Matrix factorization fits the regime split: some factors precomputed offline,
+   others updated online for freshness; clustering can compute centres offline and assign online.
+
+**What went wrong / how it evolved.** The Netflix Prize (2006–2009) optimized RMSE of star
+ratings. Netflix put the two best algorithms from the first Progress Prize (matrix factorization
+and restricted Boltzmann machines) into production after reworking them from 100 million ratings to
+more than 5 billion and to update as members rated; it did **not** ship the Grand Prize ensemble,
+because the measured accuracy gains did not justify the engineering effort. Streaming also changed
+the problem: from predicting ratings for DVDs chosen days ahead to "what to watch right now" from
+implicit signals (plays, partial views) on hundreds of devices, for households rather than
+individuals. By 2015 the system was a family of algorithms (a personalized video ranker, a Top-N
+ranker, trending, continue watching, video-to-video similarity, page generation, evidence selection,
+search) judged ultimately by A/B tests on retention and engagement.
+
+**What to steal for interviews.**
+
+- [`29-recommendation-system`](../interviews/29-recommendation-system.md): draw the
+  offline/nearline/online split explicitly, say which results are precomputed per member, and give
+  the online ranker a fallback to the precomputed list.
+- [`30-experimentation-platform`](../interviews/30-experimentation-platform.md): the Netflix Prize
+  lesson: offline metric gains must survive an online test *and* their engineering cost.
+- [`05-news-feed`](../interviews/05-news-feed.md): "precompute the bulk, rerank online with fresh
+  signals" is the same shape as feed fan-out plus ranking.
+
+**Sources.** Xavier Amatriain and Justin Basilico, *Netflix Recommendations: Beyond the 5 stars
+(Part 1)*, Netflix Tech Blog, April 2012; *System Architectures for Personalization and
+Recommendation*, Netflix Tech Blog, March 2013
+(<https://netflixtechblog.com/system-architectures-for-personalization-and-recommendation-e081aa94b5d8>).
+Carlos A. Gomez-Uribe and Neil Hunt, *The Netflix Recommender System: Algorithms, Business Value,
+and Innovation*, ACM Transactions on Management Information Systems, 2015.
+
+---
+
+## 17. Databricks Delta Lake: ACID tables as a transaction log inside the object store
+
+**Scale.** Per the VLDB 2020 paper: deployed at thousands of Databricks customers, processing
+exabytes of data per day (around half of Databricks' overall workload), with the largest instances
+managing exabyte-scale datasets and billions of objects. Designed from 2016, offered to customers in
+2017, open-sourced in 2019.
+
+**Architecture.**
+
+```mermaid
+flowchart LR
+    W["Writer: Spark job<br/>batch, streaming, MERGE"] -->|"1. read latest version r"| LOG["Transaction log<br/>_delta_log/000001.json ..."]
+    W -->|"2. write new Parquet objects"| DATA["Data objects<br/>Parquet, optionally partitioned"]
+    W -->|"3. create r+1.json only if absent"| LOG
+    W -.->|"S3 in 2020: one writer per log ID"| CO["Lightweight coordination<br/>service, log writes only"]
+    LOG -->|"every 10 commits"| CP["Parquet checkpoint<br/>plus _last_checkpoint pointer"]
+    R["Readers: Spark, Presto,<br/>Hive, Redshift connectors"] -->|"checkpoint, then log tail"| CP
+    R -->|"skip files by min/max stats"| DATA
+    OPT["OPTIMIZE and Z-order<br/>target about 1 GB objects"] --> DATA
+    OPT -->|"commit add and remove"| LOG
+    VAC["VACUUM<br/>after retention period"] -.-> DATA
+    SSD["SSD cache on clusters<br/>objects are immutable"] -.-> R
+```
+
+A table is a directory (key prefix) of immutable Parquet objects plus `_delta_log/`, a sequence
+of numbered JSON records. Each record holds actions: `add` and `remove` of data objects (with
+per-file statistics such as min/max per column), metadata and schema changes, protocol versions
+and `txn` markers for applications. The table at version $r$ is the replay of records 1 through
+$r$; a Parquet checkpoint summarizes the log so readers do not replay it from the start.
+
+**Key design decisions.**
+
+1. **Put the metadata in the object store as a log.** *Rejected:* (a) "a directory of Parquet files"
+   plus a Hive metastore, where multi-object updates are not atomic, a crashed job leaves a
+   corrupted table, and LIST-ing millions of objects or reading their footers is slow on object
+   storage; (b) closed cloud warehouses with their own storage engine, which lock data into one
+   engine. *Why:* any engine that reads Parquet can read a Delta table through a small connector,
+   and the metadata scales with the object store. Module:
+   [`stream_processing`](../stream_processing/) section 6 and
+   [`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py) (`DeltaTable`,
+   `Transaction`).
+2. **Optimistic concurrency on one atomic primitive: create log record $r+1$ only if absent.** A
+   writer reads version $r$, writes its data objects under fresh GUID names, then tries to create
+   `r+1.json`; if another writer got there first, the transaction retries: depending on the
+   operation it re-reads and redoes its work, or (for a blind append) simply re-commits the same
+   data objects in a later record. The primitive differs per store: put-if-absent on Google Cloud
+   Storage and Azure Blob Storage, atomic rename on HDFS, and on S3 (which then had neither) a
+   lightweight coordination service in Databricks deployments. Writes are serializable; reads get
+   snapshot isolation (a serializable read is a read-write transaction with a dummy write).
+   *Why it fits:* analytics has few, large write transactions.
+   *Cost:* transactions span one table only. Modules: [`blob_storage`](../blob_storage/) section 11
+   (conditional writes), [`consensus`](../consensus/) (compare-and-set is consensus in a box).
+3. **Checkpoints and statistics in the log, not in object footers.** Clients write a Parquet
+   checkpoint every 10 commits by default and update `_last_checkpoint`, so a reader finds the
+   current state without LIST-ing the log; per-file min/max statistics in the log enable data
+   skipping without opening each object. Module: [`storage_engines`](../storage_engines/) section 11
+   (column stores) and `skipping_table` in `lakehouse.py`.
+4. **Immutable objects buy time travel, caching and audit.** Readers can query `VERSION AS OF` or
+   `TIMESTAMP AS OF`; nodes can cache objects on local SSDs without invalidation; the log is the
+   audit trail (`DESCRIBE HISTORY`). Removed objects stay as tombstones in the log until `VACUUM`
+   deletes them after a retention period, so readers of older snapshots keep working. Modules:
+   [`storage_engines`](../storage_engines/) section 7 (tombstones), `vacuum` and
+   `vacuum_during_write` in `lakehouse.py`.
+5. **Layout optimization decoupled from writers.** Streaming jobs commit many small objects at low
+   latency; `OPTIMIZE` later compacts them (aiming at 1 GB objects by default) and can Z-order
+   records along several columns. In the paper's experiment, Z-ordering on four fields let queries
+   on any one field skip at least 43% of objects (54% on average, versus 25% for a single sort
+   order), and on a 500 TB network-traffic dataset multi-attribute queries skipped 93% of the data.
+   Module: `optimize`, `zorder_key` and `small_files` in `lakehouse.py`.
+6. **Exactly-once streaming through the log.** A streaming writer stores a `txn` action (`appId`,
+   `version`) in the same commit as its data, so after a crash it knows which batches landed and
+   replays from the right offset. Modules: [`stream_processing`](../stream_processing/) section 12,
+   [`messaging`](../messaging/) section 11.
+
+**What went wrong / how it evolved.** The paper lists its own limits: serializable transactions only
+within a single table (each table has its own log), and commit throughput bounded by contention on
+the log, for which it suggests a coordinator that mediates log writes without sitting on the data
+path. On S3, the open-source connector originally guaranteed mutual exclusion only within a single
+Spark driver; Delta Lake 1.2 (2022) added multi-cluster S3 writes through a DynamoDB table whose
+conditional `PutItem` decides which writer wins each version, and S3 itself added conditional writes
+in 2024. Apache Hudi and Apache Iceberg were developed concurrently with the same core idea (table
+metadata as files in the object store), and the follow-up *Lakehouse* paper (CIDR 2021) argued that
+this design can replace a separate warehouse.
+
+**What to steal for interviews.**
+
+- [`34-lakehouse`](../interviews/34-lakehouse.md): the commit protocol is the whole design: one
+  conditional create per version, conflict check, retry. Say which store provides the primitive and
+  what you do where it does not.
+- [`35-logging-platform`](../interviews/35-logging-platform.md) and
+  [`18-ad-click-aggregator`](../interviews/18-ad-click-aggregator.md): stream small files in,
+  compact later, and keep min/max statistics so most queries never touch most bytes.
+- [`31-ml-training-platform`](../interviews/31-ml-training-platform.md): time travel gives
+  reproducible training sets (train on `VERSION AS OF` a recorded version).
+- Principal signal: optimistic concurrency is right *because* the workload has few large commits;
+  name the workload property that makes a concurrency scheme cheap.
+
+**Sources.** Michael Armbrust et al., *Delta Lake: High-Performance ACID Table Storage over Cloud
+Object Stores*, PVLDB 13(12), 2020 (<https://www.vldb.org/pvldb/vol13/p3411-armbrust.pdf>).
+Michael Armbrust, Ali Ghodsi, Reynold Xin and Matei Zaharia, *Lakehouse: A New Generation of Open
+Platforms that Unify Data Warehousing and Advanced Analytics*, CIDR 2021. *Multi-cluster writes to
+Delta Lake Storage in S3*, delta.io blog, May 2022.
+
+---
+
 ## Patterns across architectures
 
 Strip away the company names and the same six ideas carry most of the weight.
 
 | Pattern | Where you saw it | Module that teaches it |
 |---|---|---|
-| **The log is the source of truth**; everything else is a materialized view | Kafka; DynamoDB WAL and log replicas; Spanner's Paxos logs; Bigtable commit log; McSqueal and Flux tailing binlogs; Stripe Ledger; Figma journal | [`messaging`](../messaging/), [`storage_engines`](../storage_engines/), [`architecture/event_sourcing.py`](../architecture/event_sourcing.py) |
+| **The log is the source of truth**; everything else is a materialized view | Kafka; DynamoDB WAL and log replicas; Spanner's Paxos logs; Bigtable commit log; McSqueal and Flux tailing binlogs; Stripe Ledger; Figma journal; Delta Lake's `_delta_log` | [`messaging`](../messaging/), [`storage_engines`](../storage_engines/), [`architecture/event_sourcing.py`](../architecture/event_sourcing.py), [`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py) |
 | **Isolate by partition or cell**, so failures and load stay local | Paxos group per DynamoDB partition and Spanner tablet; Slack AZ cells; WhatsApp partitions; Figma process per document; Shopify pods | [`architecture/cells.py`](../architecture/cells.py), [`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py), [`partitioning`](../partitioning/) |
 | **Caches with an explicit consistency protocol** | Memcache leases and gutter; TAO leader tier and changesets; S3 witness; Uber CacheFront versioned fills; DynamoDB constant-work refresh; Discord coalescing | [`caching/races.py`](../caching/races.py), [`caching/stampede.py`](../caching/stampede.py) |
 | **Control plane separate from data plane** | Netflix AWS vs Open Connect; GFS master and Colossus curators; Bigtable master off the data path; DynamoDB auto-admin; Slack CHARM | [`networking`](../networking/), [`blob_storage`](../blob_storage/), [`consensus`](../consensus/) |

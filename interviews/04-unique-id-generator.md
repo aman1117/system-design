@@ -187,7 +187,7 @@ sequenceDiagram
     P->>E: txn pick the worker id with the oldest reservation, 1234, create owner/1234 with lease, read hwm/1234
     E-->>P: ok, previous reserved_until 1795003201500
     P->>C: now
-    C-->>P: 1795003201200, 300 ms behind that reservation, this clock is slow
+    C-->>P: 1795003201200, the old owner's reservation still has 300 ms to run
     P->>P: start logical time at max of now and 1795003201501, lead 301 ms, allowed
     P->>E: txn if lease held, set hwm/1234 to start plus 60000
     E-->>P: ok, reserved_until 1795003261501
@@ -396,7 +396,7 @@ compares smaller than old ones and can collide with them.
 | Failure | Detection | Mitigation | Impact |
 |---|---|---|---|
 | Clock steps back < 2 s | Lead metric (ts − wall) | Logical clock continues; no waiting | Timestamps briefly ahead of real time |
-| Clock steps back > 2 s | Generator refusals | Refuse, alert, take the process out of rotation; fix time sync | Writes on that process fail over to others |
+| Clock steps back > 2 s | Generator refusals | Refuse at once, alert, take the process out of rotation; it recovers by itself after (step − 2 s); fix time sync | Writes on that process fail over to others |
 | etcd unavailable | Renewal errors | Issue until `reserved_until` (≥ 50 s of runway), then refuse; startup blocked | None for outages under ~50 s; beyond that, generation in the region stops: size the reservation from etcd's worst observed outage |
 | Process paused past its lease (GC, VM freeze) | Lease expiry | Time reservations keep the zombie's IDs disjoint from the new owner's | None |
 | Duplicate worker id via misconfiguration (two regions sharing a region code) | Unique-constraint violations | Region code in config validated against a registry at startup | Duplicates possible: this is why the DB constraint stays |
@@ -505,10 +505,13 @@ to keep indexes cached, is why large systems keep 64-bit keys.
 2. The clock jumps back 3 seconds on one host. What happens?
    <details><summary>Answer</summary>
 
-   With the logical clock, the generator keeps issuing at `last_ms` with increasing sequence
-   numbers and borrows future milliseconds; the lead grows past the 2 s bound, so it refuses.
-   The process is removed from rotation, callers retry elsewhere, the offset alert fires. No
-   duplicates at any point. With chrony slewing, such steps should only happen on misconfigured
+   With the logical clock, the first call after the step computes `ts = last_ms` while `now` is
+   3,000 ms behind, so the lead is already 3 s, past the 2 s bound: it **refuses immediately**
+   (a step under 2 s would have been absorbed silently). The process is removed from rotation,
+   callers retry elsewhere, the offset alert fires. About **1 s later** the wall clock is back
+   within 2 s of `last_ms`, the lead drops under the bound and the generator issues again (still
+   at `last_ms` plus sequence, so timestamps lead real time for 2 more seconds). No duplicates at
+   any point. With chrony slewing, such steps should only happen on misconfigured
    hosts.
 
    </details>
@@ -596,16 +599,25 @@ to keep indexes cached, is why large systems keep 64-bit keys.
 
    <details><summary>What changes</summary>
 
-   No embedded generator can give this: section 6.5 shows k-sorted IDs invert within clock skew. The
-   scheme flips to a central sequencer, a timestamp oracle (Percolator's design, TiDB's PD): one
-   leader hands out values from memory and persists only a high-water mark ahead of them, the
-   reservation trick of section 6.3, so a new leader starts above anything the old one could have
-   issued. Every write in the company now takes a network round trip (~0.5 ms in-zone) and depends
-   on that leader; batching concurrent requests into one RPC reaches 694,000/s, but nothing may
-   prefetch IDs for later use, because a prefetched ID is smaller than IDs other processes obtained
-   in the meantime. Across regions, strict order costs a cross-region round trip to the single
-   leader, or a Spanner-style clock with bounded uncertainty and commit wait
-   ([`consensus`](../consensus/) section 14).
+   No embedded generator can give this: section 6.5 shows k-sorted IDs invert within clock skew, and
+   that already breaks the classic consumer, `SELECT ... WHERE id > :since_id`: a process whose
+   clock is 10 ms behind writes ID 100 after the consumer has seen 101 and advanced its cursor, so
+   100 is never read. But even a perfect sequencer is not enough, because **issue order is not
+   commit order**: transaction A takes ID 100, transaction B takes 101 and commits first, the
+   consumer reads 101, then A commits 100 behind the cursor. Two things are needed. (1) Order by
+   **commit**: a timestamp oracle (Percolator's design, TiDB's PD) hands every transaction a
+   `commit_ts` when it commits, from one leader that serves values from memory and persists only a
+   high-water mark ahead of them (the reservation trick of section 6.3), so a new leader starts
+   above anything the old one could have issued. (2) A **closed timestamp** (watermark): the store
+   publishes a `ts` below which no further commit can appear (CockroachDB's closed timestamps,
+   TiCDC's resolved ts), and consumers read only up to it, trading a safety lag (hundreds of ms to
+   a few seconds) for never missing a row. Every write now takes a round trip to the oracle
+   (~0.5 ms in-zone) and depends on it; batching concurrent requests into one RPC reaches 694,000/s,
+   but nothing may prefetch values for later use. Across regions, strict order costs a
+   cross-region round trip to the single leader, or a Spanner-style clock with bounded uncertainty
+   and commit wait ([`consensus`](../consensus/) section 14). If you only need polling not to
+   miss rows, keep the Snowflake IDs and re-read a window: `id > since_id − (lag bound)` and
+   dedupe, with the lag bound covering clock skew plus the longest transaction.
 
    </details>
 
@@ -647,12 +659,13 @@ to keep indexes cached, is why large systems keep 64-bit keys.
    <details><summary>What changes</summary>
 
    Section 6.2's lifetime $2^{T} u$ must reach 300 years, about $9.5 \times 10^{12}$ ms: 44
-   timestamp bits at 1 ms (557 years) or 41 bits at 10 ms (697 years, Sonyflake's trade). At 1 ms
-   the 3 extra bits come out of the sequence, leaving 4 bits (16 per ms), far below the 100-per-ms
-   bursts of section 2, so hot processes borrow future milliseconds constantly and hit the 2 s lead
-   bound. At 10 ms, 7 sequence bits give 12,800/s per worker, again below the burst, so you either
-   move bits from the 12 worker bits (9 worker bits is 512 per region, fewer than the 1,500 live
-   processes) or generate per host (section 7). The principal answer names the bit budget as the
+   timestamp bits at 1 ms (557 years) or **40 bits at 10 ms** (348 years; Sonyflake's 10 ms unit
+   with 39 bits gives 174). At 1 ms the 3 extra bits come out of the sequence, leaving 4 bits (16
+   per ms), far below the 100-per-ms bursts of section 2, so hot processes borrow future
+   milliseconds constantly and hit the 2 s lead bound. At 10 ms the layout saves 1 bit: 8 sequence
+   bits give 256 per 10 ms = 25,600/s per worker, still a quarter of the 100,000/s burst; reaching
+   it needs 10 sequence bits (102,400/s), which leaves 10 worker bits (1,024 per region, fewer than
+   the 1,500 live processes), so you either drop the region bits or generate per host (section 7). The principal answer names the bit budget as the
    decision: lifetime, generator count and per-generator rate cannot all grow inside 63 bits, and if
    all three must, the ID is 128 bits ([`partitioning`](../partitioning/) section 12).
 

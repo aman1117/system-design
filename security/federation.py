@@ -14,9 +14,11 @@ structure is the same, and so are the ways to get it wrong:
                              wrapping, Somorovsky et al., USENIX Security 2012), and links accounts
                              by the email claim from any configured IdP
   ServiceProvider.acs()      exactly one assertion and it is the signed one; the issuer is the
-                             IdP of the tenant this login started for; audience, recipient,
-                             expiry, InResponseTo and a one-time replay cache; accounts keyed by
-                             (tenant, issuer, subject), and email domains only if verified
+                             IdP of the tenant this login started for; signature; THEN the
+                             InResponseTo: a random 128-bit request ID bound to this browser's
+                             session, consumed once; audience, recipient, expiry and a one-time
+                             replay cache; accounts keyed by (tenant, issuer, subject), and email
+                             domains only if verified
   ServiceProvider.discover() home-realm discovery: email domain -> tenant -> IdP, using only
                              domains the tenant proved it owns (a DNS TXT record)
   lifecycle_simulation()     a year of joiners and leavers: JIT (create on first login, never
@@ -31,6 +33,7 @@ import copy
 import json
 import math
 import random
+import secrets
 from typing import Dict, List, Optional, Set, Tuple
 
 from tokens import ToyRSA
@@ -75,10 +78,9 @@ class ServiceProvider:
                  acs_url: str = "https://app.example.com/sso/acs") -> None:
         self.entity_id, self.acs_url = entity_id, acs_url
         self.tenants: Dict[str, Tenant] = {}
-        self.outstanding: Dict[str, str] = {}          # AuthnRequest id -> tenant
+        self.outstanding: Dict[str, Tuple[str, str]] = {}  # request id -> (tenant, session)
         self.seen: Dict[str, float] = {}               # assertion id -> expiry (replay cache)
         self.accounts: Dict[Tuple[str, str, str], Dict[str, object]] = {}
-        self.requests = 0
 
     # -------------------------------------------------------------- tenants and discovery
 
@@ -99,15 +101,25 @@ class ServiceProvider:
         owners = [n for n, t in self.tenants.items() if domain in t.verified]
         return owners[0] if len(owners) == 1 else None
 
-    def start_login(self, tenant: str) -> str:
-        self.requests += 1
-        rid = f"req-{self.requests}"
-        self.outstanding[rid] = tenant
+    def start_login(self, tenant: str, session: str) -> str:
+        """Begin SP-initiated SSO from the browser session `session` (its session cookie, or a
+        value the SP also put in RelayState). The AuthnRequest ID is 128 random bits, so it can't
+        be guessed, and it is bound to that session: a response is accepted only in the browser
+        that asked for it. SAML IDs must not start with a digit, hence the underscore."""
+        rid = "_" + secrets.token_hex(16)
+        self.outstanding[rid] = (tenant, session)
         return rid
 
     # -------------------------------------------------------------- the safe ACS
 
-    def acs(self, response: Response, now: float) -> Tuple[bool, str, Optional[Tuple]]:
+    def acs(self, response: Response, now: float, session: str
+            ) -> Tuple[bool, str, Optional[Tuple]]:
+        """Validate a SAML-style response POSTed by the browser whose session is `session`;
+        returns (ok, reason, account key or None). Order: exactly one assertion, the signed one;
+        issuer = the IdP of the tenant the request ID was issued for; signature; only then
+        consume InResponseTo, which must be THIS session's request (else login CSRF); audience,
+        recipient, expiry, replay cache. README section 5, enterprise federation. Graded by
+        security_check.py section 8: "legitimate SSO ...", "safe ACS rejects ...", "login CSRF"."""
         assertions = response.get("assertions", [])
         sig = response.get("signature", {})
         if len(assertions) != 1:
@@ -115,14 +127,20 @@ class ServiceProvider:
         a = assertions[0]
         if a.get("id") != sig.get("ref"):
             return False, "assertion is not the signed element", None
-        tenant_name = self.outstanding.pop(str(a.get("in_response_to")), None)
-        if tenant_name is None:
+        rid = str(a.get("in_response_to"))
+        pending = self.outstanding.get(rid)
+        if pending is None:
             return False, "unsolicited or replayed InResponseTo", None
+        tenant_name, started_in = pending
         tenant = self.tenants[tenant_name]
         if a.get("issuer") != tenant.idp_issuer:
             return False, "issuer is not this tenant's IdP", None
         if not tenant.idp_key.verify(canonical(a), sig.get("value", b"")):
             return False, "bad signature", None
+        # Consume only now: forged or unsigned junk naming a victim's request ID can't burn it.
+        if started_in != session:
+            return False, "InResponseTo belongs to another browser session", None
+        del self.outstanding[rid]
         if a.get("audience") != self.entity_id or a.get("recipient") != self.acs_url:
             return False, "wrong audience or recipient", None
         if now > float(a["not_on_or_after"]) + self.SKEW:
@@ -179,8 +197,11 @@ def lifecycle_simulation(mode: str, seed: int = 0, employees: int = 1000, days: 
                          token_share: float = 0.2, token_days: float = 365.0,
                          scim_delay_min: float = 40.0) -> Dict[str, float]:
     """A tenant with `employees` people, `attrition` of them leaving per year (replaced by
-    joiners). App users (70%) sign in via SSO on ~60% of days; each sign-in starts a rolling
-    `session_days` session; `token_share` of app users mint a personal API token valid
+    joiners). App users (70%) sign in via SSO on ~60% of days; an app session ends after
+    `session_days` without use (an idle timeout), and a leaver stops using the app, so their last
+    session dies `session_days` after their last sign-in. (A leaver who keeps using a SLIDING
+    session would extend it forever: sliding sessions also need an absolute maximum lifetime.)
+    `token_share` of app users mint a personal API token valid
     `token_days`. On termination HR disables the person in the IdP immediately.
       jit:  the app creates an account at first sign-in and never hears about leavers
       scim: the IdP pushes active=false within `scim_delay_min` minutes; the app disables the
@@ -256,21 +277,28 @@ def _demo() -> None:
     for email in ("ceo@acme.com", "eve@mallory.io", "x@unknown.org"):
         print(f"   {email:16s} -> {sp.discover(email)}")
 
-    print("\n2. A legitimate SP-initiated login, then three attacks")
-    rid = sp.start_login("acme")
+    print("\n2. A legitimate SP-initiated login, then four attacks")
+    rid = sp.start_login("acme", session="ceo-browser")
     resp = idp_a.issue("u-ceo", "ceo@acme.com", ["admins"], sp.entity_id, sp.acs_url, rid, now)
-    print("   ceo login:          ", sp.acs(copy.deepcopy(resp), now))
-    rid = sp.start_login("acme")
+    print("   ceo login:          ", sp.acs(copy.deepcopy(resp), now, "ceo-browser"))
+    rid = sp.start_login("acme", session="mallory-browser")
     mine = idp_a.issue("u-mallory", "mallory@acme.com", ["staff"], sp.entity_id, sp.acs_url,
                        rid, now)
     evil = wrap_attack(mine, "u-ceo", "ceo@acme.com", ["admins"])
     print("   signature wrapping: naive", naive_acs(sp, evil, now)[1:],
-          "| safe", sp.acs(evil, now)[:2])
-    rid = sp.start_login("mallory-inc")
+          "| safe", sp.acs(evil, now, "mallory-browser")[:2])
+    rid = sp.start_login("mallory-inc", session="mallory-browser")
     cross = idp_b.issue("u-x", "ceo@acme.com", ["admins"], sp.entity_id, sp.acs_url, rid, now)
     print("   other tenant's IdP: naive", naive_acs(sp, cross, now)[1:],
-          "| safe", sp.acs(copy.deepcopy(cross), now))
-    print("   replay of the ceo response: safe", sp.acs(copy.deepcopy(resp), now + 5)[:2])
+          "| safe", sp.acs(copy.deepcopy(cross), now, "mallory-browser"))
+    print("   replay of the ceo response: safe",
+          sp.acs(copy.deepcopy(resp), now + 5, "ceo-browser")[:2])
+    rid = sp.start_login("acme", session="mallory-browser")
+    own = idp_a.issue("u-mallory", "mallory@acme.com", ["staff"], sp.entity_id, sp.acs_url,
+                      rid, now)
+    print("   login CSRF (mallory's own response auto-posted from the CEO's browser): naive",
+          naive_acs(sp, own, now)[1:],
+          "| safe", sp.acs(copy.deepcopy(own), now, "ceo-browser")[:2])
 
     print("\n3. One year, 1,000 employees, 15% attrition: JIT vs SCIM (mean of 10 seeds)")
     for mode in ("jit", "scim"):

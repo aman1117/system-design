@@ -109,6 +109,11 @@ def features(text: str):
 
 
 def simhash(feats, bits: int = 64) -> int:
+    """Charikar's SimHash of a {feature: weight} dict: returns a `bits`-bit int fingerprint.
+    Each feature adds +weight to position i if bit i of hash64(feature) is 1, else -weight;
+    bit i of the output is 1 iff that total is > 0. Pure function, so P(bit differs) = angle/pi.
+    README section 10. Graded by probabilistic_check.py section 8: "SimHash: fraction of
+    differing bits ~ angle / pi"."""
     v = [0] * bits
     for feat, weight in feats.items():
         h = hash64(feat)

@@ -111,6 +111,11 @@ def heading_slugs(path):
 
 
 def check_generic(path, text):
+    for i, line in enumerate(text.splitlines(), 1):
+        bad = re.search(r"[\x00-\x1f]", line)
+        if bad:
+            problem(path, f"line {i}: control character {hex(ord(bad.group(0)))} "
+                          f"(a non-raw Python string?): {line.strip()[:50]!r}")
     prose, balanced, mermaid = strip_code(text)
     if not balanced:
         problem(path, "unbalanced ``` fence")

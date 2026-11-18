@@ -189,6 +189,12 @@ class Zanzibar:
         return ok, tainted
 
     def _eval(self, rw, obj, rel, user, at, path, depth) -> Tuple[bool, bool]:
+        """Evaluate one userset rewrite `rw` for (obj#rel, user) at snapshot `at`; returns
+        (allowed, tainted). This: direct tuple, or recurse into subject usersets "o#r";
+        Computed: same object, other relation; TupleToUserset: follow tupleset, check computed;
+        Intersection/Union/Exclusion: combine children (short-circuit). OR every child's tainted
+        flag (a cycle cut by `path`), so tainted results are never cached. README section 8.
+        Graded by security_check.py section 3: "Check == brute-force least fixpoint ..."."""
         if isinstance(rw, This):
             subjects = self.store.read(obj, rel, at)
             if user in subjects:

@@ -56,7 +56,7 @@ burn-rate alerting in [`observability/slo.py`](../observability/slo.py), the LSM
 | Property | Target |
 |---|---|
 | Ingest freshness | Sample queryable within 30 s of collection (p99) |
-| Alert evaluation | Every rule evaluated every 30–60 s; alerting path 99.99% available, independent of the monitored infrastructure |
+| Alert evaluation | Every rule evaluated every 30–60 s; alerting path 99.99% available, independent of the monitored infrastructure; since the shared write path is only 99.9%, alert inputs need a reserved ingest class plus agent-side evaluation (6.5) |
 | Query latency | p99 < 1 s for 1-hour dashboards; < 10 s for 30-day ranges |
 | Durability | Losing a few seconds of samples on a crash is acceptable; losing blocks is not |
 | Retention | Raw 10 s for 15 days; 5-minute rollups 13 months; 1-hour rollups 5 years |
@@ -89,6 +89,8 @@ wire (labels are resent per series per batch): $20\text{M} \times 20\ \text{B} =
 - Raw 15 days: $3.46 \times 15 = 52$ TB.
 - 5-minute rollups store (min, max, sum, count) per window: 4 values per 30 raw samples, about $30/4 \approx 7.5$x fewer bytes: $3.46 / 7.5 = 0.46$ TB/day, $\times 395$ days = 182 TB.
 - Without rollups, 13 months raw would be $3.46 \times 395 = 1{,}367$ TB: rollups cut long-term storage 7.5x and, more importantly, the samples a 30-day query must decode.
+- 1-hour rollups for 5 years: 4 values per 360 raw samples, 90x fewer bytes: $3.46 / 90 = 0.038$ TB/day, $\times 1{,}826$ days ≈ **70 TB**.
+- Total in object storage: $52 + 182 + 70 \approx$ **~300 TB**.
 
 **RAM for the in-memory head:** the module's working assumption is ~4 KiB per active series (2 h of
 chunks + labels + index). $200\text{M} \times 4\ \text{KiB} = 800$ GB per replica; with replication
@@ -110,7 +112,8 @@ is cached.
    control is the first-class design concern.
 2. **Reads cost more than writes**: 540M decoded samples/s vs 20M ingested. You need result caching,
    query splitting, recording rules and rollups.
-3. Storage is cheap once it is in object storage: ~234 TB total.
+3. Storage is cheap once it is in object storage: ~300 TB total, of which 5 years of 1-hour
+   rollups are only 70 TB.
 
 ---
 
@@ -214,6 +217,7 @@ flowchart LR
     Q --> SG
     Ruler["Ruler<br/>recording + alert rules"] --> Q
     Ruler -->|"firing alerts"| AM["Alertmanager cluster<br/>dedupe, group, route"]
+    Agent -.->|"critical rules evaluated locally"| AM
     AM --> Pager["Pager, chat, tickets"]
     Meta["Meta-monitoring<br/>separate small stack"] -.->|"watches"| Dist
     Meta -.-> Ruler
@@ -224,7 +228,8 @@ flowchart LR
   accept pushes from short-lived jobs, relabel and drop labels, enforce per-target sample limits,
   then remote-write with a local disk buffer for network blips.
 - **Distributors** (stateless) authenticate the tenant, apply rate and series limits, hash each
-  series and send it to its 3 ingesters, succeeding at 2 acks.
+  series and send it to its 3 ingesters, succeeding at 2 acks. Series that alert rules read go to
+  a reserved distributor and ingester pool (6.5), so a bulk-ingest overload cannot blind alerting.
 - **Ingesters** append to a WAL, add samples to Gorilla chunks in RAM, index labels, and cut a
   2-hour block to object storage. On restart they replay the WAL.
 - **Compactor** merges blocks, removes the 3x replica duplication, and writes rollups.
@@ -382,8 +387,23 @@ one host is degraded ([`observability/sketches.py`](../observability/sketches.py
   meta-monitoring in another region with a dead man's switch.
 - **Missing data is a signal:** `absent()` alerts on critical series; agents report `up`.
 
+**The alert path cannot be more available than the write path it reads.** Evaluated centrally, a
+page depends in series on ingest (99.9% SLO), rule evaluation (~99.99%) and Alertmanager plus the
+pager (~99.99%): $0.999 \times 0.9999 \times 0.9999 \approx 99.88\%$, about 10.5 hours of blind
+time a year against the 53 minutes that 99.99% allows. Two fixes, used together:
+
+| Option | How it works | Availability composition | Cost |
+|---|---|---|---|
+| **Reserved ingest class** | Series referenced by alert and SLO recording rules (assume ~2%: 4M series, 400k samples/s) go through their own distributors and a dedicated, shuffle-sharded ingester pool with its own limits; bulk tenants never share it | Reserved ingest 99.995% × HA rulers 99.999% × Alertmanager with two pager providers 99.998%: $0.99995 \times 0.99999 \times 0.99998 \approx 99.992\%$ | ~6 extra ingesters (~\$4,400/month): RAM is $4\text{M} \times 4\ \text{KiB} \times 3 \approx 49$ GB |
+| **Agent-side evaluation** | Each cluster's agent evaluates a few critical rules (host/cluster down, SLO burn) on its local samples and sends alerts straight to Alertmanager; the central ruler evaluates the same rules, and Alertmanager dedupes the identical fingerprints | Two evaluators in parallel: $1 - 0.001 \times 0.001 \approx 99.9999\%$ if independent, so what remains in series is Alertmanager + pager (99.998% with two providers): ~99.998% overall | Agent CPU; rules must be self-contained per cluster (no cross-cluster joins) |
+
+Parallel paths only help for failures they don't share: a network partition between the cluster
+and Alertmanager takes both down, which is why the dead man's switch lives out of band.
+
 **Choice:** native/exponential histograms for latency, recording rules for every SLO, sharded rulers
-with reserved query capacity, Alertmanager replicated, meta-monitoring out of band.
+with reserved query capacity **and a reserved ingest class for alert inputs**, agent-side
+evaluation for the handful of "is it down" rules, Alertmanager replicated, meta-monitoring out of
+band.
 
 ---
 
@@ -394,7 +414,7 @@ with reserved query capacity, Alertmanager replicated, meta-monitoring out of ba
 | 10x series (2B) | 24 TB RAM; queries over all ingesters slow | Pre-aggregate at agents; more shuffle sharding; ingesters by tenant group; per-query series caps |
 | 10x queries | Querier CPU, store-gateway I/O | Results cache, query sharding by series hash, more recording rules |
 | Many regions | Cross-region ingest is slow and costly | **Ingest and store per region**; global queries fan out to regions (Monarch-style hierarchy) and merge; alerts evaluated in-region |
-| Retention 5 years | Large rollup sets | 1-hour rollups after 13 months; lifecycle to colder object storage |
+| Retention beyond 5 years (compliance) | Rollup sets keep growing (~14 TB per extra year of 1-hour rollups) | Lifecycle old rollups to archive storage; keep SLO counters, not every series |
 | High-cardinality demand | Teams want per-customer metrics | Wide events in a columnar store ([`observability/events.py`](../observability/events.py)) |
 
 ---
@@ -434,6 +454,8 @@ The monitoring system needs its own SLOs, measured by the meta-monitoring stack:
 | SLI | SLO |
 |---|---|
 | Write success (2xx) for in-limit tenants | 99.9% |
+| Write success for the reserved alert-input class | 99.995% |
+| Alert path end to end (synthetic alert fired → page received) | 99.99% |
 | Ingest-to-queryable delay | p99 < 30 s |
 | Rule evaluation lag | p99 < 60 s, 99.99% of evaluations on time |
 | Query latency, 1-hour dashboards | p99 < 1 s |
@@ -453,16 +475,17 @@ Assumed list prices: memory-optimised 16 vCPU / 128 GB instance about \$1.00/hou
 | Item | Arithmetic | Monthly |
 |---|---|---|
 | Ingesters | 60 × \$1.00 × 730 | \$43,800 |
+| Reserved alert-input ingesters (6.5) | 6 × \$1.00 × 730 | \$4,400 |
 | Distributors | 20 × \$0.70 × 730 | \$10,200 |
 | Queriers, store gateways, frontends, rulers | 50 × \$1.00 × 730 | \$36,500 |
-| Object storage | (52 + 182) TB = 234,000 GB × \$0.023 | \$5,400 |
+| Object storage | (52 + 182 + 70) TB ≈ 304,000 GB × \$0.023 | \$7,000 |
 | Cross-AZ ingest replication | 2 remote replicas × 400 MB/s (note below) | \$42,000 |
-| **Total** | | **≈ \$138,000** |
+| **Total** | | **≈ \$144,000** |
 
 Cross-AZ note: each 400 MB/s of ingest goes to 3 zone-aware ingesters, 2 in other zones: 800
 MB/s; $800\ \text{MB/s} \times 2{,}628{,}000\ \text{s} = 2{,}102{,}400$ GB × \$0.02 = \$42,000.
 
-**Per series:** \$138,000 / 200M = **\$0.0007 per active series-month**. At the observability
+**Per series:** \$144,000 / 200M = **\$0.0007 per active series-month**. At the observability
 module's assumed hosted price of \$0.05 per series-month, the same 200M series would list at
 \$10M/month, so even large negotiated discounts leave a gap; but add the team: 8 engineers at an
 assumed \$300k/year fully loaded is \$200,000/month, more than the infrastructure.
@@ -632,15 +655,22 @@ integers.
 
    <details><summary>What changes</summary>
 
-   That is 1 billion series but only $10^9 / 60 \approx 16.7$M samples/s, less than today's 20M/s:
-   the load is all identity, no volume. At ~4 KiB of head per series the ingesters need 4 TB of RAM
-   per replica (12 TB at RF 3), while a 2-hour block holds 120 samples × 2 B = 240 B of data per
-   series, so per-series overhead is ~17x the data. The decision that flips is "device" as a label
+   That is 1 billion series in total, but the duty cycle decides the load: at an assumed ~4 hours
+   online per day only $10^9 \times 4/24 \approx 167$M series are live at once, pushing
+   $167\text{M}/60 \approx 2.8$M samples/s, a seventh of today's 20M/s. The load is all identity,
+   no volume, and its driver is **churn**: every device's series appear and go quiet every day, so
+   ~1B series are created per day versus today's 40M (25x), and each stays in the head for its
+   online hours plus ~2–3 h until the next block cut drops it. The head therefore holds roughly
+   $10^9 \times 6.5/24 \approx 270$M series, ~1.1 TB per replica at ~4 KiB (3.3 TB at RF 3), more
+   than today's 800 GB for a seventh of the samples, and every 2-hour block indexes ~250M series
+   ($10^9 \times 6/24$) that each hold at most 120 samples × 2 B = 240 B of data, so per-series overhead is
+   ~17x the data. The decision that flips is "device" as a label
    in series identity: pre-aggregate fleet series by (model, firmware, region) in a stream job for
    dashboards and alerts ([`stream_processing`](../stream_processing/)), and write per-device
    samples to a columnar store sorted by (metric, device_id, time), where a device lookup is a range
    scan and an offline device costs nothing ([`storage_engines`](../storage_engines/)). The
-   cardinality limits of 6.4 then protect the aggregate path instead of rejecting the fleet.
+   cardinality limits of 6.4 (which must count series *created* per hour, not just active) then
+   protect the aggregate path instead of rejecting the fleet.
 
    </details>
 

@@ -30,13 +30,13 @@ client, no broker, no library: you see every line.
 
 | File | What it teaches |
 |------|-----------------|
-| `work_queue.py` | **SQS-like queue**: `send` (with delay), `receive` (lend for a visibility timeout), `delete` with the latest receipt only, `change_visibility`, receive counts, **DLQ** after `max_receives`, `backoff()`; `simulate_workers()` (crashes, poison messages, short timeouts), `simulate_backlog()` (FIFO vs LIFO drain). Not named `queue.py`, which would shadow the standard library. |
+| `work_queue.py` | **SQS-like queue**: `send` (with delay), `receive` (lend for a visibility timeout), `delete` with the latest receipt only, `change_visibility`, receive counts, **DLQ** after `max_receives`, `backoff()`; `simulate_workers()` (crashes, poison messages, short timeouts), `simulate_backlog()` (FIFO vs LIFO drain); **queue semantics on a log**: `OffsetTracker.ack()` (commit the lowest incomplete offset) and `simulate_parallel_partition()` (a worker pool on one partition, crashes). Not named `queue.py`, which would shadow the standard library. |
 | `log_broker.py` | **The log**: `murmur2()`/`partition_for()` (bit-exact with Kafka's partitioner), `PartitionLog` (segments + offset index, retention, compaction, tombstones, leader-epoch cache), `divergence_offset()` (KIP-101 truncation), `simulate_retries()` (**idempotent producer**), `ReplicatedPartition` (fetch, **ISR**, **high watermark**, `acks`, `min.insync.replicas`, clean/unclean election, disk loss), `simulate_failures()`. |
 | `consumer_group.py` | Range, round-robin and sticky assignors + `min_moves_bruteforce`; `GroupCoordinator` (heartbeats, generations, fenced commits); `simulate_consumption()` (at-least/at-most-once with crashes, per-key order); `simulate_lag()`. |
 | `transactions.py` | **Kafka transactions**: COMMIT/ABORT markers, last stable offset, `read_committed`, coordinator with producer epochs, offsets inside the transaction; `run_pipeline()` under crashes, `zombie_scenario()`. |
 | `outbox.py` | **Dual write vs transactional outbox**: a transactional `Database` with a WAL, both dual-write orders, `PollingRelay`, `CdcRelay` (WAL tailing, like Debezium), `InboxConsumer` (dedupe), `simulate()` with crash injection. |
 | `sizing.py` | Models: `partitions_needed()`, `size_cluster()`, `batching_throughput()`, `simulate_linger()`, `e2e_latency_samples()`. |
-| `messaging_check.py` | **45 checks** in ~8 s against brute force, formulas and invariants, with negative controls (acks=1, unclean election, at-most-once, keyless keys, dual write, no inbox, no transactions, no idempotence, short visibility timeout). |
+| `messaging_check.py` | **51 checks** in ~7 s against brute force, formulas and invariants, with negative controls (acks=1, unclean election, at-most-once, keyless keys, dual write, no inbox, no transactions, no idempotence, short visibility timeout, committing the highest acked offset). |
 | `kafka_visual.py` | Terminal walkthrough: keyed appends, commits, a consumer dying, rebalance and redelivery, then LEO/HW/ISR and an acks=1 write lost. |
 | `make_figures.py` -> `images/` | The 9 figures below, from the simulations (~45 s). |
 
@@ -48,7 +48,7 @@ client, no broker, no library: you see every line.
 4. Read sections 9–10; finish the visual (steps 5–6); run `python messaging/log_broker.py` (~14 s).
 5. Read section 11 with `python messaging/transactions.py`, section 12 with
    `python messaging/outbox.py` (<1 s each).
-6. Run `python messaging/messaging_check.py` (~8 s), then the "break it" exercises (section 22).
+6. Run `python messaging/messaging_check.py` (~7 s), then the "break it" exercises (section 22).
 7. Read sections 13–17 with `python messaging/sizing.py` (~1 s) open.
 8. Read the case studies (18) and the principal lens (19); answer the questions (21) out loud.
 
@@ -177,7 +177,12 @@ known failure, set the visibility to a backoff delay (`backoff()`: exponential w
 [`../reliability/`](../reliability/)) and the queue becomes a retry scheduler.
 
 **Delay and priority.** `send(..., delay=10)` hides a new message (SQS `DelaySeconds`, up to 15
-minutes). Priority is usually separate queues polled high-first, capped against starvation.
+minutes). Priority is usually separate queues polled high-first, capped against starvation. Many
+tenants sharing one queue need the same care: a single FIFO serves whoever enqueues most, so one
+tenant's bulk import delays everyone; give each tenant (or hash bucket of tenants) its own queue
+and poll them with deficit round robin ([`../reliability/`](../reliability/) section 6: quiet
+tenants keep 100% of their throughput next to a 40x flooder, versus about 23% behind a shared
+FIFO).
 
 **SQS facts.** Standard queues: at-least-once, best-effort order. FIFO queues: ordered per
 *message group ID*, sends deduplicated by ID within a 5-minute interval. Visibility timeout 30 s
@@ -203,9 +208,14 @@ retention and compaction leave gaps, never a different record at an old offset (
 random logs).
 
 **Retention** deletes *whole closed segments* older than `retention.ms` (7 days by default) or
-beyond `retention.bytes`, never the active segment. The segment size (`segment.bytes`, 1 GiB by
-default) is therefore the deletion granularity: a quiet partition keeps data longer than
-`retention.ms` because its active segment never rolls.
+beyond `retention.bytes`, never the active segment. A segment's age is that of its *newest*
+record, and the active segment closes only when it reaches `segment.bytes` (1 GiB by default) or
+`segment.ms` (also 7 days by default). So a quiet partition that never fills 1 GiB keeps a record
+for up to about `segment.ms` + `retention.ms` = **14 days**, not 7 (plus up to
+`log.retention.check.interval.ms`, 5 minutes). That matters for erasure promises (GDPR): if you
+tell users "your events are gone 7 days after they are written", lower `segment.ms` on that topic
+(say 1 day, so the bound becomes ~8 days, at the price of more, smaller files) and shorten
+`retention.ms` to fit, or use tombstones on a compacted topic.
 
 **Compaction** (`cleanup.policy=compact`) keeps only the latest record per key:
 
@@ -699,7 +709,7 @@ your schema to every consumer.
 **When not to use it:** when the database is not the source of truth (use Kafka transactions), or
 when the event can be derived later in batch.
 
-## 13. Retries, poison messages and DLQs on a log
+## 13. Retries, poison messages, DLQs and parallelism on a log
 
 **The problem.** A queue redelivers one failed message while others flow. A log cannot: the
 committed offset is a single integer, so a consumer stuck retrying offset 1,000 blocks every later
@@ -714,6 +724,39 @@ consumers order-insensitive (versioned upserts) or park all later records of tha
 **Rules that keep DLQs useful:** alert on DLQ depth (an unwatched DLQ is data loss with extra
 steps); keep error, attempt count and original offset in headers; build the redrive tool first;
 send *permanent* errors (schema violations) straight to the DLQ, retry *transient* ones.
+
+**Parallelism beyond partitions: the offset tracker.** A slow consumer (50 ms per record, a
+database call) on a hot partition is capped at 20 records/s, and adding partitions remaps keys
+(section 5). The alternative keeps one consumer per partition but hands records to a worker
+pool, at most one in flight per key so per-key order survives. Records then *finish* out of
+order, yet the partition still has a single commit point. Commit the highest finished offset and a
+crash skips everything below it that was still running. `OffsetTracker` in `work_queue.py` keeps
+the acked offsets *above* the commit point and commits the **lowest incomplete offset**:
+
+```python
+# work_queue.py, OffsetTracker.ack
+        if offset < self.committed:
+            return self.committed         # a replayed record finished again: nothing to do
+        self.acked.add(offset)
+        while self.committed in self.acked:
+            self.acked.discard(self.committed)
+            self.committed += 1
+        return self.committed
+```
+
+`OffsetTracker(100)`: ack 102 -> 100, ack 101 -> 100, ack 100 -> 103. The check compares it
+with a brute-force "smallest offset not yet acked" over 300 random ack orders (12,445 acks with
+duplicates and stale acks): equal every time, and the acked set never holds an offset below the
+commit point. `simulate_parallel_partition()` runs 400 records over 16 keys with a fetch window of
+32 records past the commit point: 8 workers finish in 60 time units instead of 379 (6.4x); 16
+workers only reach 6.6x, because the window holds few distinct idle keys. With a 2% crash after
+every record (20 runs, 225 crashes) it loses nothing and keeps per-key order, at the price of
+2,967 duplicates: a crash replays the finished records above the commit point, at most the window
+(largest replay 30). The negative control commits the highest acked offset instead and never
+processes 1,106 records. So the window is the knob: parallelism grows with it, and so do memory
+and the worst-case replay, which the sink must absorb idempotently (section 8). This is what
+Confluent's parallel consumer does, and Kafka's share groups (KIP-932) move the same per-record
+acknowledgement bookkeeping into the broker.
 
 ## 14. Fan-out, fan-in and event schema evolution
 
@@ -1049,9 +1092,11 @@ Answer each one out loud in under two minutes, then open the answer.
    Per partition only; keys hash to `murmur2(key) % n`. Broken by null keys, changing the partition count (12 -> 13 moves 92% of keys), non-idempotent retries with several requests in flight, retry topics, and multi-threaded processing of one partition without per-key sequencing.
 
    **Follow-up:** You must process one partition with 8 threads and still keep per-key order.
-   How? — Hash keys within the partition onto 8 in-order worker queues, and commit the partition
-   offset only up to the lowest offset that every earlier record has completed (a
-   completed-offset watermark). Confluent's parallel consumer implements this pattern.
+   How? — At most one record in flight per key (or hash keys onto 8 in-order worker queues), and
+   commit only the lowest incomplete offset, keeping the acked offsets above it in memory
+   (`OffsetTracker` in `work_queue.py`, section 13). Committing the highest finished offset
+   instead lost 1,106 records in the check's 20 crash runs; the safe rule replays at most the
+   fetch window, so the sink must be idempotent. Confluent's parallel consumer implements this.
 
    </details>
 
@@ -1338,9 +1383,14 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   Three checks fail: acks=all with min.insync=2 now loses acknowledged writes, the committed
-   prefix changes under clean elections, and the unclean-election negative control fails too,
-   because its baseline ("clean elections never un-commit") no longer holds.
+   Three checks fail, all in section 4:
+   - "acks=all, min.insync=2, clean election: no acknowledged write lost": a write is acked as
+     soon as the leader has it, so a leader crash before any follower fetched it loses it.
+   - "committed prefix (below HW) never changes": consumers read records only the leader holds,
+     and a clean election to a follower makes them vanish.
+   - "negative control: unclean leader election loses acked writes and un-commits": the control
+     still loses writes (521), but its baseline ("clean elections never un-commit") no longer
+     holds, so the comparison fails.
 
    </details>
 
@@ -1350,9 +1400,10 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   The idempotent-producer check fails in all 20 runs: a successor that overtook a lost batch is
-   appended, so when the retry arrives its sequence number is below the last one and it is
-   dropped as a duplicate. Records are lost and reordered, with no error anywhere.
+   Exactly one check fails: "idempotent: log == sent sequence exactly (no dups, no reordering)",
+   in 0/20 runs. A successor that overtook a lost batch is appended, so when the retry arrives its
+   sequence number is below the last one and it is dropped as a duplicate. Records are lost and
+   reordered, with no error anywhere.
 
    </details>
 
@@ -1369,21 +1420,40 @@ Answer each one out loud in under two minutes, then open the answer.
    </details>
 
 4. **Static membership.** Add `group_instance_id` to `GroupCoordinator.join` so a member rejoining
-   within the session timeout keeps its partitions. Check: rolling-restarting 6 consumers moves 0
-   partitions.
-5. **Cooperative rebalancing.** In `simulate_consumption`, count partition-seconds of paused
-   consumption under eager vs cooperative revocation; plot both against group size.
+   within the session timeout keeps its partitions. Success: rolling-restarting 6 consumers over
+   24 partitions moves **0** partitions and triggers 0 rebalances. Reference today (sticky,
+   leave then rejoin): 12 rebalances and **48** partition moves (4 out and 4 back per member).
+5. **Cooperative rebalancing.** In `simulate_consumption`, count partition-rebalances of paused
+   consumption under eager vs cooperative revocation; plot both against group size. Success,
+   for the figure's scenario (24 partitions, group 1 -> 12 -> 1, 22 membership changes): eager
+   pauses 24 partitions per change, **528** in total; cooperative sticky pauses only the moved
+   ones, **98** (the figure's sticky total), a 5.4x reduction. Multiply by your pause per
+   rebalance to get partition-seconds.
 6. **Retry topics.** Add a poison-message rate to `simulate_consumption`: failures go to a delayed
    retry log, then a DLQ. Measure main-partition lag vs in-place retry, and the per-key order
-   violations the retry path introduces.
+   violations the retry path introduces. Success: (a) in-place retry with 1 + 10 + 60 s backoffs
+   blocks its partition for 71 s per poison record, i.e. ~71,000 records of lag at 1,000
+   records/s, while retry topics keep main lag at ~0 (one processing time); (b) the share of
+   retried records overtaken by a later record of the same key matches $1 - e^{-r d}$ within 5
+   percentage points (per-key rate $r$, retry delay $d$): about 45% at $r = 0.01$/s, $d = 60$ s.
 7. **Fetch from follower.** Add `fetch_from_replica()` that reads from a follower below *its* HW;
-   measure how much staler follower reads are under `simulate_failures`.
+   measure how much staler follower reads are under `simulate_failures`. Reference: over 40
+   seeds of `simulate_failures("all")`, an in-sync follower's HW trails the leader's by **0.57
+   records on average, median 0, p99 4** (1 record = 1 ms here). Success: your reads never return
+   a record above the leader's HW (add that check), and your staleness matches these numbers.
 8. **SQS FIFO.** Add message groups (one in-flight message per group) and a 5-minute dedup window
-   to `WorkQueue`; check per-group order with 4 concurrent workers.
+   to `WorkQueue`; check per-group order with 4 concurrent workers. Success: 0 per-group order
+   violations over 10 seeds of `simulate_workers` with 15% crashes; a duplicate send within 300 s
+   is dropped and one at 301 s is accepted; and the throughput ceiling shows up: 200 ~5 s jobs in
+   **one** group take ~1,000 s however many workers you add, versus ~250 s with 4 workers and 20
+   groups (no crashes).
 9. **Ordered CDC.** Make `CdcRelay` publish to 4 partitions keyed by order id and prove with a
-   check that per-order event order equals commit order despite crashes.
+   check that per-order event order equals commit order despite crashes. Success: 0 per-order
+   inversions (first deliveries) over 10 seeds at the default 10% crash rate, and a negative
+   control that picks a random partition per event shows inversions (> 0) on the same seeds.
 10. **Design:** a payments ledger that publishes `PaymentCaptured` exactly once to 5 teams,
-    survives an AZ loss, and lets a new team backfill 90 days. One page with the
+    survives an AZ loss, and lets a new team backfill 90 days. Assume 500 captures/s on average
+    (2,000/s peak) and 1 KB per event. One page with the
     [`../principal/`](../principal/) template: outbox or CDC, key, retention and tiering,
     acks/min.insync, consumer dedupe, schema policy, cost.
 
@@ -1393,11 +1463,14 @@ Answer each one out loud in under two minutes, then open the answer.
     - Durability settings each tied to the failure they cover (RF 3 across AZs via
       `broker.rack`, min.insync 2, acks=all, unclean election off), plus the residual risk
       (correlated power loss before fsync) and whether you accept it.
-    - 90-day retention sized with arithmetic (event rate x size x 90 days x copies) and priced in
-      \$/month with tiered vs local storage, within 2x of a worked estimate using section 16's
-      prices.
-    - A backfill plan with catch-up time (backlog / spare capacity) and how the backfill is kept
-      from starving the 5 live consumers (quotas, a separate consumer group, off-peak).
+    - 90-day retention sized and priced with section 16's prices, matching this reference within
+      10%: 0.5 MB/s × 7,776,000 s = **3.89 TB** per copy; all local at RF 3 = 11.7 TB × \$0.08 per
+      GB-month ≈ **\$930/month**; tiered (7 days local at RF 3 = 0.91 TB ≈ \$73, plus one
+      object-store copy of 90 days, 3.89 TB × \$0.023 ≈ \$89) ≈ **\$160/month**.
+    - A backfill plan with catch-up time and protection for the 5 live consumers: reading 3.89 TB
+      at a 50 MB/s consumer quota takes about **21.6 hours** (3,888,000 MB / 50 MB/s); a
+      separate consumer group, a quota, and reads served from tiered storage so the brokers' page
+      cache keeps serving the live tail.
     - A schema policy (compatibility mode, owner, deprecation window) and a rollback plan for a
       bad producer deploy.
 11. **Design:** a job system for 50 million thumbnails a day with priorities and a 5-minute SLA

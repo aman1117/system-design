@@ -77,10 +77,11 @@ plus batch-job bursts); RF = 3 across 3 AZs; 3 consumer groups; 7-day retention;
 **Network (peak)**
 
 - In: produce 3 GB/s + replication 6 GB/s (two followers) = 9 GB/s.
-- Out: replication 6 GB/s + consumers $3 \times 3 = 9$ GB/s = 15 GB/s.
-- Per broker at 50% of 25 Gb/s: $25/8 \times 0.5 = 1.56$ GB/s. Out: $15/1.56 = 9.6$ brokers; in: $9/1.56 = 5.8$.
+- Out: replication 6 GB/s + consumers $3 \times 3 = 9$ GB/s + tiered-storage uploads 3 GB/s (each
+  closed segment is uploaded once, by its leader) = 18 GB/s.
+- Per broker at 50% of 25 Gb/s: $25/8 \times 0.5 = 1.56$ GB/s. Out: $18/1.56 = 11.5$ brokers; in: $9/1.56 = 5.8$.
 
-**So what #1:** disk needs **216** brokers, network **10**. Keep 24 hours locally and move closed
+**So what #1:** disk needs **216** brokers, network **12**. Keep 24 hours locally and move closed
 segments to object storage (**tiered storage**, KIP-405; [`messaging`](../messaging/) section 16):
 
 - Local: $86.4 \times 3 = 259$ TB → $259 / 8.4 = 31$ brokers.
@@ -92,8 +93,11 @@ writes to a database), peak needs $3\ \text{GB/s} / 5\ \text{MB/s} = 600$ partit
 topics with growth headroom, ~24,000 partitions, 72,000 replicas: **2,000 replicas and ~667
 leaderships per broker**.
 
-**Page cache:** caught-up consumers read the last seconds: $3\ \text{GB/s} \times 30\ \text{s} = 90$
-GB cluster-wide, 2.5 GB per broker. **So what #2:** a consumer replaying yesterday must not evict
+**Page cache:** caught-up consumers read the last seconds, and every replica (leader and both
+followers) writes those seconds through its own page cache:
+$3\ \text{GB/s} \times 3 \times 30\ \text{s} = 270$ GB cluster-wide, **~7.5 GB per broker** of hot
+tail (it must stay resident, so
+size broker RAM for it plus headroom). **So what #2:** a consumer replaying yesterday must not evict
 that tail; serve it from object storage.
 
 **Cross-AZ (average):** replication $2 \times 1 = 2$ GB/s; producers hit a leader in another AZ 2/3
@@ -335,8 +339,12 @@ key: later records of it follow the same path.
 
 **Queue semantics on a log:** a layer consumes partitions, leases individual records with a
 visibility timeout, and tracks acked ranges above the committed offset, which advances to the
-lowest unacked record: the model of [`messaging/work_queue.py`](../messaging/work_queue.py).
-Kafka's own version is share groups (KIP-932).
+lowest unacked record: `OffsetTracker.ack()` in
+[`messaging/work_queue.py`](../messaging/work_queue.py) (the leases and DLQ are its `WorkQueue`;
+[`messaging`](../messaging/) section 13). `simulate_parallel_partition()` there shows the cost of
+getting it wrong: committing the highest finished offset instead loses records after a crash, and
+the replay after a crash is bounded by the fetch window. Kafka's own version is share groups
+(KIP-932).
 
 **Choice:** cooperative or KIP-848 assignment, static membership for stateful consumers, retry
 topics and DLQ by default, the queue layer only for topics declared as work queues.
@@ -633,9 +641,11 @@ logs (no inter-AZ replication); then commitments on brokers.
    2,500 consumers, and a per-key order guarantee forbids simply leasing records out of order as the
    queue layer of 6.4 does. The parallelism unit flips from the partition to the key. By Little's
    law you need $50{,}000 \times 0.05 = 2{,}500$ records in flight: each consumer dispatches records
-   to a worker pool with at most one in flight per key and commits the lowest incomplete offset, the
-   same acked-range bookkeeping as [`messaging/work_queue.py`](../messaging/work_queue.py)
-   ([`messaging`](../messaging/) sections 6–7). A crash replays the uncommitted window, so the sink
+   to a worker pool with at most one in flight per key and commits the lowest incomplete offset,
+   exactly `OffsetTracker.ack()` and `simulate_parallel_partition()` in
+   [`messaging/work_queue.py`](../messaging/work_queue.py) ([`messaging`](../messaging/) section 13,
+   whose check also shows that committing the highest acked offset loses records). A crash replays
+   the uncommitted window, so the sink
    must be idempotent, and one hot customer is still capped at 20 records/s, which you surface as a
    per-key lag metric rather than hide.
 

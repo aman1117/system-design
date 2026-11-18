@@ -87,11 +87,14 @@ uploaded every minute" (2019), so these are the right order of magnitude):
 - Uploads: 500 h/min × 1,440 = **720,000 h/day**; at 10 min each, 4.3M videos/day (50/s).
 - Originals: 720,000 × 3,600 s × 10 Mbit/s ÷ 8 = 2.6 × 10⁹ s × 1.25 MB/s = **3.2 PB/day**;
   ingest 3.2 × 10¹⁵ × 8 ÷ 86,400 ≈ **300 Gbit/s**, i.e. delivery is **~280x** ingest.
-- Ladder, H.264: 0.1 + 0.3 + 0.7 + 1.2 + 2.5 + 5 Mbit/s (144p…1080p) ≈ 10 Mbit/s; a second
-  codec (VP9/AV1) at ~0.6x ≈ 6 Mbit/s (published AV1-vs-H.264 savings range ~30–50% at equal
-  quality; section 11 uses a conservative 30%); total ≈ 16 Mbit/s = 1.6x the source.
-- Eager renditions: 1.6 × 3.2 = **5.2 PB/day**; total 8.4 PB/day ≈ **3.1 EB/year** logical,
-  4.3 EB raw with RS(10,4) (1.4x), 9.2 EB with 3x replication.
+- Ladder, H.264: 0.1 + 0.3 + 0.7 + 1.2 + 2.5 + 5 Mbit/s (144p…1080p) ≈ 10 Mbit/s = 1.0x the
+  source, encoded for every upload. A second codec (VP9/AV1) at ~0.6x ≈ 6 Mbit/s (published
+  AV1-vs-H.264 savings range ~30–50% at equal quality; section 11 uses a conservative 30%) is
+  **popularity-gated** like its compute (section 11's break-even): assume ~2% of uploaded hours
+  ever qualify, .6 \times 3.2 \times 0.02 \approx 0.04$ PB/day.
+- Renditions: 3.2 + 0.04 ≈ **3.2 PB/day**; with originals 6.4 PB/day ≈ **2.35 EB/year** logical,
+  3.3 EB raw with RS(10,4) (1.4x), 7.0 EB with 3x replication. (An eager second codec would make
+  it 8.4 PB/day, 3.1 EB/year: the gate saves a quarter of all storage.)
 - Metadata: 4.3M × 365 = 1.6B videos/year × 2 KB ≈ **3.2 TB/year**: tiny.
 - Transcoding (assumption: ~10 core-seconds per second of source for a full H.264 ladder; AV1
   costs several times more): 2.6 × 10⁹ s × 10 = 2.6 × 10¹⁰ core-s/day ÷ 86,400 ≈ **300,000
@@ -128,6 +131,11 @@ Idempotency-Key: 6f1c0d2e-...
 - `GET /v1/uploads/up_8Zk2/parts?from=1&count=64` returns presigned `PUT` URLs; the client sends
   16 MiB parts, 4 in parallel, each with `Content-MD5`. After a crash, `GET /v1/uploads/up_8Zk2`
   lists stored parts and the client resumes.
+- **Part size scales with the file.** S3-style multipart allows at most 10,000 parts (5 MiB to
+  5 GiB each), so the server picks
+  `part_size = max(16 MiB, next power of two ≥ size / 10,000)`: a 256 GB upload at 16 MiB would be
+  ~15,300 parts (16,384 for 256 GiB), over the cap, so it gets 32 MiB parts (~7,600 parts, 8,192
+  for 256 GiB).
 - `POST /v1/uploads/up_8Zk2:complete {"parts":[{"n":1,"etag":"..."}, ...]}` → `202`
   `{"video_id":"v_2fPq9a","state":"processing"}`. Completing twice is a no-op.
 
@@ -392,9 +400,10 @@ load is $(1 - h)$ of traffic: at 170 Tbit/s, 95% leaves 8.5 Tbit/s for the shiel
 collapsing (single-flight, [`caching`](../caching/) section 9) at edges and shields turns that
 into one bucket read per segment per shield; pre-warm shields when a big channel publishes.
 
-**The long tail in storage.** One hour of video: source 10 Mbit/s = 4.5 GB; full two-codec ladder
-16 Mbit/s = 7.2 GB; pruned ladder (360p + 720p H.264 = 3.2 Mbit/s) = 1.4 GB. Pruning the 80% of
-videos below a view threshold after 90 days cuts renditions by 0.8 × (1 − 1.4 ÷ 7.2) = **64%**. A
+**The long tail in storage.** One hour of video: source 10 Mbit/s = 4.5 GB; full H.264 ladder
+10 Mbit/s = 4.5 GB (the AV1 copy, +2.7 GB, exists only for the popular head); pruned ladder (360p +
+720p H.264 = 3.2 Mbit/s) = 1.44 GB. Pruning the 80% of videos below a view threshold after 90 days
+cuts H.264 renditions by 0.8 × (1 − 1.44 ÷ 4.5) = **54%**. A
 request for a pruned rung plays 720p while a job re-creates the rung if demand persists.
 Originals move to a cold erasure-coded tier after processing (lifecycle rules,
 [`blob_storage`](../blob_storage/) section 13).
@@ -494,12 +503,18 @@ Prices are labelled assumptions; real contracts vary widely.
 |---|---|---|
 | Egress, commercial CDN at assumed \$0.005/GB (huge commit) | 900 PB/day × 30 = 2.7 × 10¹⁰ GB × \$0.005 | ≈ \$135M |
 | Egress, own CDN at assumed all-in \$0.001/GB | 2.7 × 10¹⁰ GB × \$0.001 | ≈ \$27M |
-| Storage after year 1, eager ladder | 3.1 EB × 1.4 = 4.3M TB raw × assumed \$5/TB-month | ≈ \$22M |
-| Same with tail pruning | renditions 5.2 → 1.9 PB/day; 5.1 PB/day → 1.9 EB/yr × 1.4 = 2.6M TB × \$5 | ≈ \$13M |
-| Transcoding | 300k cores × assumed \$0.02/core-hour × 730 h | ≈ \$4.4M |
+| Storage after year 1, full H.264 ladder, AV1 for the head | 2.35 EB × 1.4 = 3.3M TB raw × assumed \$5/TB-month | ≈ \$16M, **+\$16M every year** |
+| Same with tail pruning | renditions 3.2 → 1.5 PB/day (H.264 × 0.46 + head AV1); 4.7 PB/day → 1.7 EB/yr × 1.4 = 2.4M TB × \$5 | ≈ \$12M, +\$12M every year |
+| Transcoding | 300k cores × assumed \$0.02/core-hour × 730 h (the price used throughout) | ≈ \$4.4M |
 | Metadata, APIs, analytics | Hundreds of servers | ≈ \$1–3M |
 
-**The lever is bits per watched hour**: egress dwarfs everything and storage compounds yearly. A
+**Which line is largest depends on who owns the CDN.** On a rented CDN egress (\$135M) dwarfs
+everything for years. On an owned CDN (\$27M) storage is the line that *compounds*: every year adds
+another ~\$16M/month (eager H.264 ladder) or ~\$12M (pruned), so storage overtakes egress within
+~2 years (\$33M after year 2) or ~3 years with pruning (\$36M). Hence the two levers below:
+bits per watched hour for egress, popularity-gated renditions and pruning for storage.
+
+**The lever is bits per watched hour**: egress dwarfs everything on a rented CDN. A
 newer codec saves on the order of 30% of bits but costs several times the encode compute.
 Break-even per video (assumed numbers): extra AV1 encode 3,600 s × ~50 core-s/s = 50 core-hours ×
 \$0.02 = **\$1 per hour of video**; saving per watched hour 0.9 GB × 30% × \$0.001/GB =
@@ -514,10 +529,10 @@ per-title encoding for the head and encoding hardware fleet-wide.
 | Dimension | Senior | Staff | Principal |
 |---|---|---|---|
 | Scope / requirements | Upload, transcode, play | Defines VST and rebuffer ratio as SLIs; control vs data plane | Frames it as bits per watched hour and cores per uploaded hour; asks UGC vs catalog because it flips push vs pull |
-| Data & storage | Videos in S3, metadata in a DB | Versioned immutable segments, erasure-coded originals, tiers | Lifecycle by popularity: prune rungs, re-create on demand, quantifies the 64% saving |
+| Data & storage | Videos in S3, metadata in a DB | Versioned immutable segments, erasure-coded originals, tiers | Lifecycle by popularity: prune rungs, re-create on demand, quantifies the 54% saving |
 | Scaling | "Use a CDN" | Shield, request collapsing, hit-ratio math, chunk-parallel encoding | ISP-embedded caches and peering; codec choice by popularity with a break-even |
 | Failure handling | Retries | Leases, idempotent chunk outputs, DLQ for poison files, multi-CDN failover | Static stability (playing depends only on the CDN); encoder canaries with decode-and-compare |
-| Cost / operability | "Egress is expensive" | Computes egress \$/month | Owns the model: egress ≫ storage ≫ transcode and which knob moves which line |
+| Cost / operability | "Egress is expensive" | Computes egress \$/month | Owns the model: egress ≫ storage ≫ transcode on a rented CDN, storage overtaking an owned CDN's egress within ~2 years, and which knob moves which line |
 | Evolution | "Add live later" | Explains live and short-form changes | Sequencing: rent CDN → own ISP caches when volume justifies → encoding hardware past a fleet threshold |
 
 **Principal-only insights**
@@ -678,8 +693,11 @@ per-title encoding for the head and encoding hardware fleet-wide.
    leaving only the last chunk for after completion. That requires parts to arrive in order, at
    least as a contiguous prefix, instead of 4 arbitrary parts in parallel, and chunk boundaries cut
    at keyframes found in the bytes so far. Keep the tail chunk short: at ~3 core-seconds per second
-   of source for the fast rungs (30% of the 10 core-s ladder), a 10 s tail chunk is ~30 core-s,
-   under 4 s on 8 threads; publish with the fast rungs and add the rest later. The cost is encoding
+   of source for the fast rungs (30% of the 10 core-s ladder), a 10 s tail chunk is ~30 core-s.
+   Encoders scale poorly past a few threads (6.1), so parallelize across tasks, not threads: cut
+   the tail at its 4 s segment boundaries into 3 pieces × 2 fast rungs = 6 tasks; the largest
+   (720p, ~80% of the fast-rung pixels) is ~10 core-s, ~3.6 s on 4 threads at 70% efficiency.
+   Publish with the fast rungs and add the rest later. The cost is encoding
    work on uploads abandoned halfway, which is why this is a per-channel option on the same leased
    task queues ([`messaging`](../messaging/) section 3), not the default.
 
@@ -710,8 +728,8 @@ per-title encoding for the head and encoding hardware fleet-wide.
    becomes the cheap side of every trade ([`networking`](../networking/) section 12). Re-encode the
    popular head in AV1 (~30% fewer bits, the conservative figure of section 11): at an assumed
    \$0.005/GB, 30% of a 10-minute view at 2 Mbit/s (150 MB) saves ~\$0.0002, while an AV1 encode at
-   an assumed 5x H.264's 10 core-s per second of source costs 30,000 core-s, ~\$0.08 at \$0.01 per
-   core-hour, so it pays back after ~400 views. Per-title ladders and capping phones at the
+   an assumed 5x H.264's 10 core-s per second of source costs 30,000 core-s (8.3 core-hours),
+   ~\$0.17 at section 11's \$0.02 per core-hour, so it pays back after ~750 views. Per-title ladders and capping phones at the
    resolution their screens can show stack on top, and a second CDN steered by price as well as
    performance adds negotiating leverage. If all of that falls short of 3x, the remaining lever is
    the one this variant removed: own PoPs and ISP caches, a build-vs-buy decision made with the

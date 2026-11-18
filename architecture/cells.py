@@ -46,6 +46,11 @@ class CellRouter:
         self.weight: Dict[str, int] = {}
 
     def place(self, tenant: str, weight: int = 1) -> str:
+        """Return `tenant`'s cell, assigning a new tenant to the least-loaded cell with room
+        (ties by cell name); RuntimeError if no cell fits. Sticky: a placed tenant never moves
+        here (moves are explicit). Keeps self.load[c] == sum of its tenants' weights <= capacity.
+        README section 10; graded by architecture_check.py section 4 ("router: every tenant in
+        exactly one cell, capacity respected after a move")."""
         if tenant in self.table:
             return self.table[tenant]
         fits = [c for c in self.cells if self.load[c] + weight <= self.capacity]

@@ -18,6 +18,11 @@ random trials, and each idea has a negative control that must FAIL the same test
      GC without a grace period races with dedup (negative control); presigned URLs
   5. Durability: Markov MTTDL == closed form for 2 replicas; the MDS approximation; the
      Monte-Carlo simulation agrees with the Markov chain; correlated-failure formula == sim
+  6. Availability zones: AZ-aware placement keeps <= ceil(n/z) shards per zone, so RS(6,3) over
+     3 AZs reads every chunk through each AZ outage, while zone-blind placement loses chunks
+     (negative control); the AZ-loss margin formula == brute force over loss patterns; with an
+     AZ down one more failure loses data (margin 0); repair reads k - (n/z - 1) shards across
+     zones; degraded range reads cost 1 + (k - 1)/z shards on average
 
 Run:
     python blob_storage/blob_check.py
@@ -31,8 +36,10 @@ import time
 import gf256
 from chunking import (fastcdc_chunks, fixed_chunks, gear_chunks, make_corpus, rabin_chunks,
                       size_stats, dedup_stats, chunk_digests, edit)
-from durability import (Scheme, mds, mttdl, mttdl_approx, mttdl_two_replicas, replication,
-                        simulate_mttdl, simulate_simultaneous_loss, simultaneous_loss_prob)
+from durability import (Scheme, az_extra_failures, brute_az_extra_failures,
+                        cross_az_repair_reads, degraded_read_amplification, mds, mttdl,
+                        mttdl_approx, mttdl_two_replicas, replication, simulate_mttdl,
+                        simulate_simultaneous_loss, simultaneous_loss_prob)
 from object_store import ChunkStore, Clock, NotFound, ObjectStore
 from reed_solomon import LRC, DecodeError, ReedSolomon, join, recoverable_fraction, split
 
@@ -400,6 +407,106 @@ def check_durability() -> None:
            "; ".join(f"{n} {p:.3f} vs {s:.3f}" for n, p, s, _ in errs))
 
 
+# ====================================================================== 6. zones
+
+def zone_store(zones: int, seed: int = 21):
+    """RS(6,3) over 12 nodes (node i in AZ i % 3), 60 random 6,000-byte chunks."""
+    store = ChunkStore(num_nodes=12, k=6, m=3, zones=zones)
+    rng = random.Random(seed)
+    data = {}
+    for _ in range(60):
+        chunk = bytes(rng.randrange(256) for _ in range(6000))
+        digest, _ = store.put(chunk)
+        data[digest] = chunk
+    return store, data
+
+
+def readable(store, data) -> int:
+    ok = 0
+    for digest, chunk in data.items():
+        try:
+            ok += store.get(digest) == chunk
+        except DecodeError:
+            pass
+    return ok
+
+
+def check_zones() -> None:
+    print("\n6. Availability zones (RS(6,3) over 3 AZs x 4 nodes)")
+    store, data = zone_store(3)
+    per_zone = max(sum(1 for nid in info.placement if nid % 3 == z)
+                   for info in store.chunks.values() for z in range(3))
+    reads = []
+    for z in range(3):
+        store.zone_outage(z)
+        reads.append(readable(store, data))
+        store.zone_restore(z)
+    report("AZ-aware placement: <= ceil(9/3) = 3 = m shards per AZ; every chunk reads back "
+           "through each AZ outage", per_zone == 3 and reads == [60, 60, 60],
+           f"max {per_zone} shards in one AZ; readable during each outage {reads}")
+
+    blind, bdata = zone_store(1)
+    worst, lost = 0, []
+    for z in range(3):
+        worst = max([worst] + [sum(1 for nid in info.placement if nid % 3 == z)
+                               for info in blind.chunks.values()])
+        for n in blind.nodes:
+            if n.id % 3 == z:
+                n.outage()
+        lost.append(60 - readable(blind, bdata))
+        for n in blind.nodes:
+            n.restore()
+    report("negative control: zone-blind rendezvous placement loses chunks in an AZ outage",
+           worst > 3 and sum(lost) > 0,
+           f"up to {worst} shards in one AZ; unreadable per AZ outage {lost}")
+
+    cases = [(k, m, z) for k, m, z in ((1, 2, 3), (4, 2, 3), (6, 3, 3), (10, 4, 3), (6, 6, 3),
+                                       (9, 3, 4), (8, 4, 4), (10, 5, 3))]
+    got = [(brute_az_extra_failures(ReedSolomon(k, m), z), az_extra_failures(k, m, z))
+           for k, m, z in cases]
+    report("survives AZ loss + d more iff m >= ceil(n/z) + d: formula == brute force (rank "
+           "test over every loss pattern)", all(a == max(b, -1) for a, b in got),
+           ", ".join(f"{'3x' if k == 1 else f'RS({k},{m})'}/{z} AZ: {a:+d}"
+                     for (k, m, z), (a, _) in zip(cases, got)))
+
+    store.zone_outage(0)
+    victim = next(n for n in store.nodes if n.id % 3 == 1)
+    victim.fail()
+    left = readable(store, data)
+    report("with an AZ down the margin is 0: one more disk failure makes chunks unreadable",
+           az_extra_failures(6, 3, 3) == 0 and left < 60,
+           f"{60 - left} of 60 chunks unreadable after AZ 0 + node {victim.id}")
+    store, data = zone_store(3)
+
+    store.nodes[4].fail()
+    rebuilt = store.repair()
+    per_zone = max(sum(1 for nid in info.placement if nid % 3 == z)
+                   for info in store.chunks.values() for z in range(3))
+    shard = 1000
+    want = cross_az_repair_reads(6, 3, 3) * shard * rebuilt
+    report("repair keeps the zone cap and reads k - (n/z - 1) = 4 of its 6 helper shards "
+           "across AZs", store.cross_zone_repair_bytes == want and per_zone == 3
+           and readable(store, data) == 60,
+           f"{rebuilt} shards rebuilt, {store.cross_zone_repair_bytes:,} of "
+           f"{store.repair_read_bytes:,} helper bytes cross-AZ (formula {want:,})")
+
+    total = count = 0
+    for z in range(3):
+        store.zone_outage(z)
+        for digest, chunk in data.items():
+            for j in range(6):
+                piece, cost = store.read_data_shard(digest, j)
+                assert piece == chunk[j * shard:(j + 1) * shard]
+                total += cost
+                count += 1
+        store.zone_restore(z)
+    amp = total / count
+    report("degraded range reads during an AZ outage cost 1 + (k - 1)/z shards on average",
+           abs(amp - degraded_read_amplification(6, 3)) < 1e-9,
+           f"{amp:.3f} shard reads per range read vs {degraded_read_amplification(6, 3):.3f}; "
+           f"healthy: 1")
+
+
 def main():
     t0 = time.time()
     check_field()
@@ -407,6 +514,7 @@ def main():
     check_chunking()
     check_object_store()
     check_durability()
+    check_zones()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Blob storage check", "PASSED" if ok else "FAILED")

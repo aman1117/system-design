@@ -42,7 +42,7 @@ publish every fetch result to downstream indexers.
 |---|---|
 | Throughput | ~3,900 pages/s sustained, capacity 6,000 |
 | Politeness | 0 violations of robots.txt; ≤ 1 concurrent connection and an adaptive delay per host |
-| Freshness | the top 100M pages refetched within 24 h; median page within 30 days |
+| Freshness | the top 100M pages refetched within 24 h (needs negotiated rates for hosts owning > ~43k of them, section 2); median page within 30 days |
 | Durability | a fetched page is never lost once acknowledged (it is the input to everything downstream) |
 | Discovery latency | a new URL from a frequently crawled page fetched within minutes if important |
 
@@ -94,10 +94,27 @@ separate, modest parser pool.
   $n^2/2^{65} = 2.5 \times 10^{21} / 3.7 \times 10^{19} \approx 68$. Harmless (68 lost URLs in
   50B); use 96 bits if you want zero.
 
-**Politeness math** — the constraint that actually binds. At one request per host every 2 s,
-sustaining 3,860 pages/s needs ≥ 7,700 hosts in active rotation at every instant. And a
-single site with 100M pages, even allowed 10 requests/s, takes $10^{8} / 10 = 10^{7}$ s =
-**116 days** to crawl fully.
+**Politeness math** — the constraint that actually binds. The frontier (section 6.1) waits
+$\max(2 \text{ s},\ 10 \times t_{\text{fetch}})$ *after* a fetch completes, so one host's cycle is
+that gap plus the fetch itself. At the 1 s mean fetch time:
+
+```math
+T_{\text{host}} = \max(2,\ 10 \times 1) + 1 = 11 \text{ s} \quad\Rightarrow\quad 3{,}860 \times 11 \approx 42{,}000 \text{ hosts in active rotation}
+```
+
+(about 1,300 per frontier shard over 32 shards; a 2 s gap alone would suggest only 7,700, which
+is why ignoring the adaptive term under-sizes the frontier ~5x). And a single site with 100M
+pages, even allowed 10 requests/s, takes $10^{8} / 10 = 10^{7}$ s = **116 days** to crawl fully.
+
+**Freshness versus the per-host rate.** The default policy caps any host at
+$86{,}400 / 2 = 43{,}200$ fetches/day even when it answers instantly, and at
+$86{,}400 / 11 \approx 7{,}900$/day at the 1 s mean. The NFR "top 100M pages within 24 h" is
+therefore infeasible for any host that owns more than ~43k of those pages: a site with 1M of
+them needs $10^{6} / 86{,}400 \approx 12$ fetches/s, about 130x its default rate. Big hosts get
+**negotiated per-host rates** (an allow-list entry with an agreed requests/s and concurrency,
+e.g. 12/s with $L = \lambda W = 12$ connections at 1 s, backed off automatically on 429/5xx or
+latency growth), and the rest of their freshness comes from sitemaps with `lastmod`, feeds and
+change notifications plus conditional GETs (section 6.4), so most of the budget is cheap 304s.
 
 **So what?**
 
@@ -270,9 +287,10 @@ down automatically gets fewer requests (adaptive politeness). *Introduction to I
 Retrieval* (Manning et al.) suggests about three times as many back queues as fetcher threads
 so threads rarely wait.
 
-**Sizing:** 32 shards, each with ≥ ~240 hosts in active rotation (7,700 / 32). Billions of
-scheduled URLs at ~100 B are hundreds of GB, so queues live on local NVMe with only heads in
-RAM, and offsets are checkpointed so a restart resumes rather than rescans.
+**Sizing:** 32 shards, each with ≥ ~1,300 hosts in active rotation (42,000 / 32, from the
+11 s per-host cycle of section 2), and negotiated-rate hosts as separate entries with their own
+gap. Billions of scheduled URLs at ~100 B are hundreds of GB, so queues live on local NVMe
+with only heads in RAM, and offsets are checkpointed so a restart resumes rather than rescans.
 
 ### 6.2 URL dedup: normalization, the Bloom filter's real semantics, traps
 
@@ -592,7 +610,8 @@ estimates, push notifications.
 
    The recrawl allocation of section 6.4 disappears and the rate becomes
    $5 \times 10^{10} / 2.59 \times 10^{6} \approx 19{,}300$ pages/s, 5x section 2, which by the
-   politeness math needs ≥ 38,600 hosts in rotation at one request per 2 s. Near-duplicate removal
+   politeness math needs $19{,}300 \times 11 \text{ s} \approx 212{,}000$ hosts in rotation (the
+   11 s per-host cycle of section 2), ~6,600 per shard at 32 shards. Near-duplicate removal
    moves from fetch time to an offline corpus-wide MinHash/LSH pass
    ([`probabilistic`](../probabilistic/) section 10), because training cares about duplicates across
    the whole corpus and the pigeonhole tables of 6.3 would need 5x the memory. Retroactive opt-out
@@ -640,13 +659,13 @@ estimates, push notifications.
    <details><summary>What changes</summary>
 
    The frontier is partitioned by registered domain (section 4) and politeness is per host (6.1), so
-   this provider's 20,000 hosts per IP would each get a request every 2 s: 10,000 requests/s per IP.
+   this provider's 20,000 hosts per IP would each get a request as often as every 2 s (the floor for a fast server): up to 10,000 requests/s per IP.
    The Mercator heap must be keyed by resolved IP (or /24 or ASN) with hosts as sub-queues, and
    because one IP's hosts are spread over many domain shards, either shard by resolved IP (re-homing
    hosts when DNS changes) or add a shared per-IP token bucket that every shard consults
    ([`reliability`](../reliability/) section 9). DNS resolution moves to enqueue time, since the
    scheduler needs the IP to decide politeness, and DNS TTLs make that mapping a moving target. The
-   7,700 hosts in rotation of section 2 become a count of distinct IPs, and shared hosting packs
+   42,000 hosts in rotation of section 2 become a count of distinct IPs, and shared hosting packs
    many hosts onto few IPs, so the achievable rate for that slice of the web drops sharply.
 
    </details>

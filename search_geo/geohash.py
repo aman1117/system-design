@@ -81,6 +81,11 @@ def encode_trace(lat: float, lng: float, precision: int = 9) -> Tuple[str, List[
 
 
 def encode(lat: float, lng: float, precision: int = 9) -> str:
+    """(lat, lng) in degrees -> a geohash of `precision` base-32 chars; ValueError if out of range.
+    Interleave 5 * precision bisection bits, longitude first (bit 1 = upper half, ties go up),
+    then map each 5 bits to BASE32: a prefix of the hash is the enclosing coarser cell.
+    Standard geohash (test vectors u4pruydqqvj, ezs42). README section 11; graded by
+    search_check.py section 4: "geohash test vectors", "decode within the cell error bound"."""
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
         raise ValueError("lat must be in [-90, 90] and lng in [-180, 180]")
     lat_lo, lat_hi, lng_lo, lng_hi = -90.0, 90.0, -180.0, 180.0

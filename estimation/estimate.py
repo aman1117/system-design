@@ -142,13 +142,21 @@ def parse_quantity(text: str, count: bool = False) -> float:
 
 
 def servers_needed(peak: float, per_server: float, target_util: float = 0.7,
-                   zones: int = 1, spares: int = 2) -> int:
-    """Machines to serve `peak` load: run each at most `target_util` busy, survive the loss of a
-    whole zone (if zones > 1), plus `spares` for a machine failure during a deploy (N+2)."""
+                   zones: int = 1, spares: int = 2, emergency_util: float = None) -> int:
+    """Machines to serve `peak` load at most `target_util` busy, plus `spares` (N+2), surviving
+    the loss of a whole zone when zones > 1. Two zone-loss policies (section 12):
+      A (emergency_util=None): the survivors still run at target_util -> x z/(z-1), then + spares.
+      B (emergency_util=u): the survivors may run at u (e.g. 0.85) during the zone loss; the fleet
+        is the larger of (headroom + spares) and the zone-loss need, spread evenly across zones.
+    50k QPS, 1k QPS/server, 60%, 3 zones, N+2: policy A -> 128, policy B at 85% -> 90."""
     base = math.ceil(peak / (per_server * target_util))
-    if zones > 1:
-        base = zones * math.ceil(base / (zones - 1))
-    return base + spares
+    if zones <= 1:
+        return base + spares
+    if emergency_util is None:
+        return zones * math.ceil(base / (zones - 1)) + spares
+    per_zone = max(math.ceil((base + spares) / zones),
+                   math.ceil(peak / ((zones - 1) * per_server * emergency_util)))
+    return zones * per_zone
 
 
 def usl(n: float, sigma: float, kappa: float) -> float:
@@ -172,6 +180,19 @@ def print_usl() -> None:
         print(f"  {n:>4} nodes: throughput {usl(n, sigma, kappa):5.1f}x one node"
               f"   (Amdahl alone: {usl(n, sigma, 0):5.1f}x, linear: {n}x)")
     print(f"  peak at n* = sqrt((1 - sigma) / kappa) = {usl_peak(sigma, kappa):.1f} nodes")
+
+
+def print_capacity_policies() -> None:
+    peak, per, util = 50_000, 1_000, 0.6
+    print(f"\nCapacity after a zone loss: {peak:,} QPS peak, {per:,} QPS/server, {util:.0%} target,"
+          f" N+2")
+    for zones in (3, 2):
+        a = servers_needed(peak, per, util, zones)
+        b = servers_needed(peak, per, util, zones, emergency_util=0.85)
+        print(f"  {zones} zones: policy A (survivors stay at {util:.0%})  {a:>4} servers, "
+              f"{peak / ((a - a // zones) * per):.0%} busy after a zone loss")
+        print(f"           policy B (survivors may reach 85%) {b:>4} servers, "
+              f"{peak / ((b - b // zones) * per):.0%} busy after a zone loss")
 
 
 class Calc:
@@ -310,6 +331,7 @@ def main() -> None:
     print_latency_tables()
     print_rules_of_thumb()
     print_usl()
+    print_capacity_policies()
     for example in (twitter_like, chat_app, video_site):
         print()
         print(example().table())

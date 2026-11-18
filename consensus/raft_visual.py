@@ -52,7 +52,11 @@ def fmt(msg) -> str:
     if isinstance(msg, ClientRequest):
         return f"client: {msg.op[0]} {msg.op[1]}={msg.op[2]}"
     if isinstance(msg, ClientReply):
-        return "reply OK" if msg.ok else f"reply: not leader (try {msg.leader_hint})"
+        if msg.ok:
+            return "reply OK"
+        if msg.leader_hint is None:
+            return "reply: not leader (leader unknown)"
+        return f"reply: not leader (try {msg.leader_hint})"
     return type(msg).__name__
 
 

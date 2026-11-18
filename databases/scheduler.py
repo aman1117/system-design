@@ -46,7 +46,12 @@ READ_OPS = ("read", "scan", "increment", "read_for_update")
 
 
 def find_cycle(waits):
-    """Return one cycle (list of nodes) in the directed graph {node: set(successors)}, or None."""
+    """Return one cycle (list of nodes, in edge order) in the directed graph {node: set(succ)},
+    or None. Recursive DFS with white/grey/black colouring, visiting nodes and successors
+    in sorted(key=str) order so the result is deterministic; nodes off the cycle are excluded.
+    README section 7 (deadlock detection); graded by transactions_check "3-transaction wait-for
+    cycle detected", "deadlock broken by aborting the youngest" and "find_cycle ignores a
+    waiter that is not on the cycle"."""
     color = {}
     stack = []
 

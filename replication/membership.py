@@ -99,6 +99,11 @@ class PhiAccrual:
         return mean + self.acceptable_pause_ms, max(math.sqrt(var), self.min_std_ms)
 
     def phi(self, t_now: float) -> float:
+        """Suspicion level at time t_now: -log10 of the normal tail P(gap > t_now - last), with
+        mean and std from mean_std() (the window plus Akka's acceptable pause and min std).
+        Pure (no state change); grows monotonically with silence; clamps the tail at 1e-320.
+        Hayashibara et al. 2004. README section 14; graded by check section 8 ("phi ==
+        -log10 of the integrated normal tail", the 10^-k mistake-rate and fleet lines)."""
         mean, std = self.mean_std()
         p_later = normal_sf((t_now - self.last - mean) / max(std, 1e-9))
         return -math.log10(max(p_later, 1e-320))

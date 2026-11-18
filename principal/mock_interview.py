@@ -3,8 +3,10 @@ A mock system-design interview: a random problem, time-boxed phases, the intervi
 probes, and a self-grading rubric that maps your scores to a level (senior / staff / principal).
 
 What it builds:
-  - PROBLEMS        the 36 interview design docs in ../interviews/ (file name, title, the 2-3
+  - PROBLEMS        the 43 interview design docs in ../interviews/ (file name, title, the 2-3
                     genuinely hard parts an interviewer will push you into)
+  - SCHEDULE        the week of the root README's study plan in which each problem is studied;
+                    --upto-week W draws only from weeks <= W, --studied 01,03 from your own list
   - PHASES_45/60    the time-boxed framework (minutes, goal, what to say, the trap)
   - PROBES          what interviewers ask in each phase; three are drawn per mock
   - FOLLOW_UPS      the 100 most common follow-up questions in 10 themes (--followups)
@@ -24,6 +26,8 @@ Run:
     python principal/mock_interview.py                     interactive (Enter between phases)
     python principal/mock_interview.py --seed 7 --no-pause
     python principal/mock_interview.py --minutes 60 --problem 17
+    python principal/mock_interview.py --upto-week 12          only problems studied so far
+    python principal/mock_interview.py --studied 01,03,05,25   only problems you list
     python principal/mock_interview.py --grade 3,3,4,3,3,2,3   score yourself afterwards
     python principal/mock_interview.py --followups             print the 100 follow-ups
     python principal/mock_interview.py --deep-dive --seed 3     past-project deep dive drill
@@ -115,7 +119,31 @@ PROBLEMS = [
      ["indexing cost: full-text vs labels", "tiered retention", "multi-tenant noisy neighbours"]),
     ("36-feature-flags.md", "Feature flags and config",
      ["consistent bucketing", "propagation and last-known-good", "config-push blast radius"]),
+    ("37-ad-serving.md", "Ad serving",
+     ["targeting index and auction", "budget pacing", "pCTR in the request path"]),
+    ("38-fraud-detection.md", "Real-time fraud and risk scoring",
+     ["point-in-time online features", "100 ms decision budget",
+      "label delay and adversarial drift"]),
+    ("39-llm-gateway.md", "LLM gateway and agent platform",
+     ["multi-provider routing and fallback", "token quotas and semantic caching",
+      "tool sandboxing"]),
+    ("40-content-moderation.md", "Content moderation",
+     ["ML plus human review queues", "prioritization and SLAs",
+      "appeals and policy versioning"]),
+    ("41-maps-navigation.md", "Maps and navigation",
+     ["road graph and contraction hierarchies", "live-traffic ETA", "tile serving"]),
+    ("42-object-storage.md", "Object storage (S3)",
+     ["metadata at scale", "erasure coding and durability", "strong consistency"]),
+    ("43-cluster-scheduler.md", "Cluster scheduler (Borg/Kubernetes)",
+     ["bin packing and preemption", "quotas and fairness", "scheduler throughput"]),
 ]
+
+# Week of the root README's study plan -> problem numbers studied that week (each exactly once).
+SCHEDULE = {
+    7: [1], 8: [25], 9: [3, 4], 10: [5, 6], 11: [15], 12: [2, 7], 13: [16, 19], 14: [24, 21],
+    15: [18, 30], 16: [8, 13], 17: [10, 11], 18: [14, 17], 19: [20, 26], 20: [12, 22, 29, 9],
+    21: [27, 28, 36, 23], 22: [31, 33, 34, 35], 23: [37, 38, 39, 40], 24: [41, 42, 43, 32],
+}
 
 # (name, minutes in a 45-min interview, minutes in a 60-min one, goal, say, trap)
 PHASES = [
@@ -339,10 +367,26 @@ def interview_problems_present() -> list:
     return sorted(f for f in os.listdir(INTERVIEWS) if re.match(r"^\d\d-.*\.md$", f))
 
 
-def pick_problem(seed: int, number: int = 0) -> tuple:
+def eligible_problems(upto_week: int = 0, studied=None) -> list:
+    """PROBLEMS you can be asked: all of them by default; with upto_week, those scheduled in
+    weeks <= upto_week; with studied (problem numbers), those; with both, the union."""
+    if not upto_week and not studied:
+        return list(PROBLEMS)
+    nums = set(studied or [])
+    for week, problems in SCHEDULE.items():
+        if upto_week and week <= upto_week:
+            nums.update(problems)
+    return [p for p in PROBLEMS if int(p[0][:2]) in nums]
+
+
+def pick_problem(seed: int, number: int = 0, upto_week: int = 0, studied=None) -> tuple:
     if number:
         return PROBLEMS[number - 1]
-    return random.Random(seed).choice(PROBLEMS)
+    pool = eligible_problems(upto_week, studied)
+    if not pool:
+        raise ValueError(f"no problem is scheduled in weeks <= {upto_week} (the plan starts "
+                         f"designs in week {min(SCHEDULE)})")
+    return random.Random(seed).choice(pool)
 
 
 def schedule(minutes: int) -> list:
@@ -446,8 +490,8 @@ def bar(start: int, stop: int, total: int, width: int = 45) -> str:
     return "." * a + "#" * (b - a) + "." * (width - b)
 
 
-def run(seed: int, minutes: int, number: int, pause: bool):
-    fname, title, hard = pick_problem(seed, number)
+def run(seed: int, minutes: int, number: int, pause: bool, upto_week: int = 0, studied=None):
+    fname, title, hard = pick_problem(seed, number, upto_week, studied)
     print(f"Mock interview (seed {seed}, {minutes} min): Design {title}")
     print(f"  reference answer after you finish: interviews/{fname}\n")
     probes = draw_probes(seed)
@@ -482,7 +526,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--minutes", type=int, choices=(45, 60), default=45)
-    ap.add_argument("--problem", type=int, default=0, help="1..36 to pick a specific problem")
+    ap.add_argument("--problem", type=int, default=0,
+                    help=f"1..{len(PROBLEMS)} to pick a specific problem")
+    ap.add_argument("--upto-week", type=int, default=0,
+                    help="draw only problems scheduled in weeks <= W of the root README's plan")
+    ap.add_argument("--studied", type=str, default="",
+                    help="comma-separated problem numbers to draw from, e.g. 01,03,25")
     ap.add_argument("--no-pause", action="store_true")
     ap.add_argument("--grade", type=str, default="", help="7 comma-separated scores 1-4")
     ap.add_argument("--followups", action="store_true", help="print the 100 follow-ups")
@@ -511,7 +560,13 @@ def main(argv=None):
     if args.deep_dive:
         run_deep_dive(seed, pause)
         return
-    run(seed, args.minutes, args.problem, pause=pause)
+    studied = [int(x) for x in args.studied.split(",") if x.strip()]
+    if any(not 1 <= n <= len(PROBLEMS) for n in studied):
+        sys.exit(f"--studied takes problem numbers 1..{len(PROBLEMS)}")
+    try:
+        run(seed, args.minutes, args.problem, pause, args.upto_week, studied)
+    except ValueError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

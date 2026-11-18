@@ -16,6 +16,11 @@ What it builds:
   - mttr_hours(): repair time from disk size, repair bandwidth and declustering
   - simultaneous_loss_prob(): P(data loss) when f nodes die AT ONCE (a rack or power event),
     for random placement vs copysets: the correlated-failure blind spot of the Markov model
+  - zone placement: az_cap() (shards per availability zone when a stripe is spread evenly),
+    az_extra_failures() (losses a stripe still survives after a whole AZ is gone, negative = an
+    AZ loss loses data), brute_az_extra_failures() (the same by enumerating loss patterns with
+    the real code's rank test), cross_az_repair_reads(), degraded_read_amplification() and
+    cross_az_read_fraction(): what spreading an erasure-coded stripe over AZs costs
 
 Key idea: durability is a race between failure and repair. With f tolerated losses the loss rate
 scales like lam^(f+1) / mu^f, so every extra parity shard multiplies MTTDL by roughly mu/lam
@@ -220,6 +225,64 @@ def simulate_simultaneous_loss(nodes: int, r: int, failed: int, stripes: int,
     return hits / trials
 
 
+# ------------------------------------------------------------------ availability zones
+
+def az_cap(n: int, zones: int) -> int:
+    """Most shards any one zone holds when n shards are spread as evenly as possible."""
+    return -(-n // zones)
+
+
+def az_extra_failures(k: int, m: int, zones: int) -> int:
+    """For an MDS (k, m) stripe spread evenly over `zones`: how many more shard losses it
+    survives after losing its fullest zone. Negative: losing that zone alone loses data.
+    Surviving an AZ needs m >= ceil(n / zones), i.e. overhead n/k >= zones / (zones - 1)."""
+    return m - az_cap(k + m, zones)
+
+
+def round_robin_zones(n: int, zones: int) -> List[int]:
+    return [i % zones for i in range(n)]
+
+
+def brute_az_extra_failures(code, zones: int) -> int:
+    """The same number by brute force for any linear code (MDS or not): shard i lives in zone
+    i % zones; find the largest d such that every (whole zone + any d other shards) loss pattern
+    still has rank k. -1 if some zone loss alone is unrecoverable."""
+    import itertools
+    zone = round_robin_zones(code.n, zones)
+    best = -1
+    for d in range(code.n):
+        for z in range(zones):
+            lost_zone = {i for i in range(code.n) if zone[i] == z}
+            rest = [i for i in range(code.n) if zone[i] != z]
+            for extra in itertools.combinations(rest, d):
+                if not code.recoverable(lost_zone | set(extra)):
+                    return best
+        best = d
+    return best
+
+
+def cross_az_repair_reads(k: int, m: int, zones: int) -> int:
+    """Shard-sizes read ACROSS zones to rebuild one lost shard when every zone is full
+    ((k + m) % zones == 0): the replacement must stay in the lost shard's zone (all others are
+    at the cap), that zone has n/zones - 1 surviving helpers, the other k - (n/zones - 1)
+    reads cross zones. Replication (k = 1) copies one replica, from another zone."""
+    return k - min(k, (k + m) // zones - 1)
+
+
+def degraded_read_amplification(k: int, zones: int) -> float:
+    """Mean shards read per single-shard range read while one zone is down: a data shard in
+    the dead zone costs k reads (decode), any other costs 1; averaged over which zone is down,
+    1/zones of the data shards are dead: 1 + (k - 1) / zones."""
+    return 1 + (k - 1) / zones
+
+
+def cross_az_read_fraction(k: int, zones: int) -> float:
+    """Fraction of a healthy full-chunk GET read from other zones: the k data shards are
+    spread over the zones, the reader's zone holds 1/zones of them. Replication (k = 1)
+    reads the local replica: 0."""
+    return 0.0 if k == 1 else 1 - 1 / zones
+
+
 def main() -> None:
     afr, disk_tb = 0.02, 20.0
     print(f"Disk AFR {afr:.0%}, {disk_tb:.0f} TB disks, rebuild from 100 helpers at 50 MB/s each,"
@@ -245,6 +308,19 @@ def main() -> None:
     for placement in ("random", "copyset"):
         p = simultaneous_loss_prob(1000, 3, 10, 10_000_000, placement)
         print(f"  {placement:<8} P(lose some stripe) = {p:.4f}")
+    print("\nSpreading a stripe over 3 availability zones (evenly; cross-AZ at $0.02/GB):")
+    print(f"  {'scheme':<16}{'overhead':>9}{'per AZ':>7}{'after AZ loss':>15}{'repair x-AZ':>12}"
+          f"{'degraded':>9}{'GET x-AZ':>9}")
+    for name, k, m in (("3x replication", 1, 2), ("RS(4,2)", 4, 2), ("RS(6,3)", 6, 3),
+                       ("RS(10,4)", 10, 4), ("RS(10,5)", 10, 5), ("RS(6,6)", 6, 6)):
+        extra = az_extra_failures(k, m, 3)
+        after = "LOSES DATA" if extra < 0 else f"+{extra} losses"
+        rep = f"{cross_az_repair_reads(k, m, 3)}" if (k + m) % 3 == 0 else "-"
+        print(f"  {name:<16}{(k + m) / k:>8.2f}x{az_cap(k + m, 3):>7}{after:>15}{rep:>12}"
+              f"{degraded_read_amplification(k, 3):>8.2f}x{cross_az_read_fraction(k, 3):>9.0%}")
+    tb = disk_tb * cross_az_repair_reads(6, 3, 3)
+    print(f"  one dead {disk_tb:.0f} TB disk under RS(6,3) over 3 AZs: {tb:.0f} TB read across AZs"
+          f" = ${tb * 1000 * 0.02:,.0f}")
 
 
 if __name__ == "__main__":

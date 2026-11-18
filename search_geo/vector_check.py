@@ -3,7 +3,9 @@ Correctness checks for vector_search.py: every approximate index is measured aga
 brute-force k-NN, and the HNSW graph against the invariants of Malkov & Yashunin's design.
 
   1. HNSW structure: levels follow P(level >= l) = M^-l; every link respects the layer and
-     degree caps (M_max = M, M_max0 = 2M); searching for each inserted vector finds it
+     degree caps (M_max = M, M_max0 = 2M); searching for each inserted vector finds it;
+     with extend_candidates + keep_pruned there are no self-loops (negative control: a
+     selection that does not exclude the node being shrunk links it to itself)
   2. HNSW search: recall@10 >= 0.95 at ef = 80; recall rises and cost rises with ef; the
      neighbour heuristic beats "M closest" on clustered data; one-directional links make the
      graph unsearchable (negative control)
@@ -20,7 +22,7 @@ from __future__ import annotations
 import math
 import time
 
-from vector_search import (IVF, brute_force_knn, build_hnsw, dataset, evaluate,
+from vector_search import (HNSW, IVF, brute_force_knn, build_hnsw, dataset, evaluate,
                            filtered_comparison, pre_filter)
 
 RESULTS = []
@@ -75,6 +77,41 @@ def check_structure():
            found10 >= 0.99 * N and found100 == N,
            f"{found10:,} and {found100:,} of {N:,}: a few nodes are hard to reach with a "
            f"narrow beam")
+    check_extended()
+
+
+class NoSelfExclusion(HNSW):
+    """The bug this guards against: shrinking node i's links with extend_candidates pulls in
+    the neighbours of i's neighbours, which include i itself."""
+
+    def select_neighbors(self, base, candidates, m, layer, exclude=None):
+        return HNSW.select_neighbors(self, base, candidates, m, layer)
+
+
+def graph_stats(index):
+    """(self-loops, every degree within its cap and duplicate-free)."""
+    loops, ok = 0, True
+    for node, layers in enumerate(index.links):
+        for layer, nbrs in enumerate(layers):
+            loops += node in nbrs
+            cap = index.M_max0 if layer == 0 else index.M_max
+            ok &= len(nbrs) <= cap and len(set(nbrs)) == len(nbrs)
+    return loops, ok
+
+
+def check_extended():
+    data, _, queries, truths = dataset(500, n_queries=50, k=K)
+    stats = []
+    for cls in (HNSW, NoSelfExclusion):
+        index = cls(M=8, ef_construction=32, seed=2, extend_candidates=True, keep_pruned=True)
+        for v in data:
+            index.insert(v)
+        stats.append(graph_stats(index) + (evaluate(index, queries, truths, K, ef=40)[0],))
+    (loops, caps, rec), (bad_loops, bad_caps, _) = stats
+    report("extend_candidates + keep_pruned: no self-loops, degree caps hold", loops == 0
+           and caps and rec >= 0.95, f"500 vectors: {loops} self-loops, recall@10 {rec:.3f}")
+    report("negative control: shrinking without excluding the node itself creates self-loops",
+           bad_loops > 0 and bad_caps, f"{bad_loops} self-loops, each wasting a link slot")
 
 
 def check_search():

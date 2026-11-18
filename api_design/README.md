@@ -32,9 +32,9 @@ see every line, and a check proves each claim next to a deliberately broken vari
 | `idempotency.py` | `IdempotencyStore.begin` (atomic: started / replay / 409 in flight / 422 mismatch / recovered; TTL), `CheckThenActStore` (the race), `PaymentServer` + `PaymentProcessor` with crash injection, a lossy `Network`, retrying clients, and `simulate_payments` vs the closed form $1/(1-p)$. |
 | `webhooks.py` | `sign_header`/`verify` (HMAC-SHA256 over `timestamp.payload`, 300 s tolerance, rotation), `leaky_equals` vs `constant_time_equals` and a working `timing_attack`, `retry_delays` (capped exponential, none/full/equal jitter), `simulate_storm`, `NaiveReceiver` vs `SafeReceiver` (dedupe + version check), `poll_cost`. |
 | `etag.py` | `DocumentStore` with strong ETags, `If-Match` → 412, required preconditions → 428, `If-None-Match` → 304; `simulate` counts lost updates and retries per write under random interleavings. |
-| `schema_evolution.py` | Varints, zigzag, a protobuf-style tag-length-value codec that skips and preserves unknown fields, four versions of a `User` message (add, remove with `reserved`, and the bug: reuse a number), a positional codec for contrast, and `compatibility()` for the writer × reader matrix. |
-| `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included). |
-| `api_check.py` | 39 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
+| `schema_evolution.py` | Varints, zigzag, a protobuf-style tag-length-value codec that skips and preserves unknown fields, four versions of a `User` message (add, remove with `reserved`, and the bug: reuse a number), a positional codec for contrast, `compatibility()` for the writer × reader matrix, and a schema registry: `registry_accepts`/`register_all` with Confluent's modes (BACKWARD, FORWARD, FULL, each optionally transitive). |
+| `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included); `count_nodes` vs the level-by-level `count_direct`. |
+| `api_check.py` | 42 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
 | `idempotency_visual.py` | Terminal walkthrough with the real `PaymentServer`: lost response → replay, double-click → 409 → replay, key reuse → 422, crash after the charge → recovery without a second charge, and the same lost response without a key. |
 | `make_figures.py` → `images/` | The nine figures in this README, from the simulations above (~30 s). |
 
@@ -47,10 +47,12 @@ see every line, and a check proves each claim next to a deliberately broken vari
    `Mutator` and watch the offset anomalies move; set `moves=2` and watch keyset break too.
 4. Read sections 5–7 and run `python api_design/webhooks.py` (~2 s): the timing attack forges a
    valid signature in 1,024 queries.
-5. Read sections 8–9; run `python api_design/etag.py` (~3 s) and
-   `python api_design/schema_evolution.py` (<1 s) and read the hex dump.
+5. Read sections 8–9 (9.1: event contracts and schema-registry modes); run
+   `python api_design/etag.py` (~3 s) and `python api_design/schema_evolution.py` (<1 s): read the
+   hex dump and watch BACKWARD admit a schema that BACKWARD_TRANSITIVE rejects.
 6. Run `python api_design/api_check.py` (~4 s): every claim so far, checked.
-7. Read sections 10–14 with `python api_design/graphql_n1.py` (<1 s).
+7. Read sections 10–14 (12.1: gRPC deadlines, status codes, retries and flow control) with
+   `python api_design/graphql_n1.py` (<1 s).
 8. Read the case studies and the principal lens, answer the interview questions out loud, and do
    the exercises.
 
@@ -698,6 +700,54 @@ field and write both, move readers to the new one, stop writing the old, and rem
 telemetry shows zero use. Each step deploys and rolls back independently, like an online schema
 migration ([`../architecture/`](../architecture/)).
 
+### 9.1 Event contracts: CloudEvents, AsyncAPI and schema-registry compatibility
+
+**The problem.** An event (a webhook you send, a message on a Kafka topic) is an API with no
+request to reject: producers and consumers deploy independently, and a consumer may read an event
+written months ago (a replay from the start of a topic, a backfill). So an event contract must
+pin down three things a request/response API gets for free: the **envelope** (how to route,
+deduplicate and identify the payload), the **channel catalogue** (who publishes what where), and
+**compatibility across every version still retained**, not just the previous one.
+
+- **Envelope: CloudEvents** (CNCF; 1.0 in 2019). Four required attributes: `specversion`, `id`,
+  `source` and `type` (e.g. `com.example.invoice.paid`); optional `time`, `subject`,
+  `datacontenttype`, `dataschema`. `source` + `id` is unique per event, which makes it the
+  consumer's **dedupe key** under at-least-once delivery (section 3's idea, applied to events;
+  section 7's receivers do the same with a delivery ID). Protocol bindings map it onto HTTP
+  headers (`ce-id`, `ce-type`, ...) or a JSON body, and onto Kafka record headers, so routers can
+  filter on `type` without parsing the payload.
+- **Catalogue: AsyncAPI** (3.0 in 2023) is OpenAPI for event-driven APIs: channels (topics,
+  queues), messages and their schemas, `send`/`receive` operations, and protocol bindings (Kafka,
+  AMQP, MQTT, WebSockets). It generates docs and contract tests the way OpenAPI does; treat it as
+  the place a team publishes "this topic is a public API, here is its owner and its schema".
+- **Compatibility: a schema registry** checks every new schema version before a producer may use
+  it. The modes (Confluent Schema Registry's names; its default is BACKWARD):
+
+| Mode | The new schema must... | Deploy order | Use when |
+|---|---|---|---|
+| BACKWARD | read data written with the latest version | consumers first | the default; consumers read only recent data |
+| FORWARD | be readable by the latest version's readers | producers first | many consumers you can't upgrade quickly |
+| FULL | both, against the latest version | either | producers and consumers deploy independently |
+| BACKWARD/FORWARD/FULL\_TRANSITIVE | the same, against **every** registered version | as above | topics with long retention, replays, event sourcing |
+| NONE | nothing | coordinated | development only |
+
+`schema_evolution.registry_accepts` implements these rules on top of the section's
+`compatibility()` (it tests with random messages; a real registry compares the schemas' rules,
+e.g. "a field number may not change type"). The trap it demonstrates: drop `email` without
+`reserved 3;` (v1b: compatible with v1), then add `phone` as field 3 (v1c: compatible with v1b,
+which has no field 3). BACKWARD compares only with the latest version and registers all three;
+a consumer on v1c that replays the topic from the start then reads every old email as a phone
+number (`corrupt`, no error).
+BACKWARD\_TRANSITIVE compares with v1 too and rejects v1c. The check asserts both, and that any
+history a FULL\_TRANSITIVE registry accepts (8 random registration orders of six schemas) is
+pairwise compatible in both directions when re-tested with fresh messages.
+
+**Ordering and delivery are part of the contract too.** Say which key orders events (per
+`subject` or per partition key, never globally), that delivery is at-least-once (consumers dedupe
+on `source` + `id`), and how long a topic retains events (that is the window your compatibility
+must cover). How partitions, consumer groups and replay work is built in
+[`../messaging/`](../messaging/).
+
 ## 10. Rate limits and quotas as part of the contract
 
 The algorithms (token bucket, GCRA, sliding windows) and distributed enforcement live in
@@ -753,11 +803,13 @@ control.
 comments(first: 3) { author { name } } } }`:
 
 ```
-naive resolvers       237 SQL queries,   431 rows read, 141 objects returned
-DataLoader batching     4 SQL queries,   408 rows read, 141 objects returned
+naive resolvers       237 SQL queries,   431 rows read, 377 objects returned
+DataLoader batching     4 SQL queries,   408 rows read, 377 objects returned
 ```
 
-Naive resolvers issue exactly $1 + \text{users} + \text{posts} + \text{comments}$ queries (checked
+The 377 objects are 20 users + 75 posts + 141 comments + 141 authors (the check compares
+`count_nodes` with that level-by-level count). Naive resolvers issue exactly
+$1 + \text{users} + \text{posts} + \text{comments}$ = 1 + 20 + 75 + 141 = 237 queries (checked
 on 12 random queries). A **DataLoader** (open-sourced by Facebook in 2015) collects the keys
 requested at one level and issues one `WHERE fk IN (…)` per field per level, with a per-request
 cache: 4 queries whatever the page sizes, identical JSON. The same walk from a REST client is 237
@@ -784,6 +836,65 @@ limit may want `max_objects`. Also use **persisted queries** (clients send the h
 time, enabling GET caching and refusing arbitrary text), depth limits and resolver-level
 authorization. **When not to use GraphQL:** fixed-shape server-to-server calls (gRPC), streaming
 and uploads, and public APIs where HTTP caching matters most.
+
+### 12.1 gRPC contract semantics: deadlines, status codes, retries and flow control
+
+A `.proto` file fixes the messages; four behaviours that callers depend on just as much live
+outside it, and an interviewer who hears "we use gRPC" will ask about them.
+
+**Deadlines, propagated and enforced.** A gRPC call has no deadline unless the client sets one,
+and a call without one can hang for as long as the connection lives. Set it at the edge from the
+user-facing budget (say 300 ms), and propagate the *remaining* time: the client library sends it
+as the `grpc-timeout` header, the server sees it on its call context, and passing that context to
+downstream calls (Go's `ctx`, Java's `Context`) gives each hop `deadline − elapsed` (keep a
+margin yourself if the hop has work to do after the downstream call returns). When it expires the
+caller gets `DEADLINE_EXCEEDED` and the call is **cancelled**: the server's context is cancelled
+and, if it propagated the context, so are its downstream calls, so no one keeps working for a
+client that has gone. Without propagation, a timed-out request still runs its whole call tree:
+retries by the caller then multiply load exactly when the system is slow
+([`../reliability/`](../reliability/)).
+
+**Status codes are the retry contract.** gRPC has 17 codes; three questions decide which to
+return. Can the client retry just this call? `UNAVAILABLE` (the code retry policies usually
+list). Should it retry at a higher level, e.g. re-read and redo a read-modify-write? `ABORTED`.
+Must it not retry until something is fixed? `FAILED_PRECONDITION` (that three-way rule is from
+gRPC's own status-code guide). `RESOURCE_EXHAUSTED` is a quota or overload (back off, like HTTP
+429); `INVALID_ARGUMENT`, `NOT_FOUND`, `ALREADY_EXISTS`, `PERMISSION_DENIED` and
+`UNAUTHENTICATED` mean "don't retry" (HTTP 400/404/409/403/401 when transcoded); `INTERNAL` and
+`UNKNOWN` may mean the server acted, so retry them only for idempotent methods.
+
+**Retries and hedging are declared in the service config** (gRPC proposal A6), so the service
+owner, not every caller, decides. Fragments for two methods and one server name:
+
+```
+writes (idempotency key in the request):
+  "retryPolicy": {"maxAttempts": 3, "initialBackoff": "0.1s", "maxBackoff": "1s",
+                  "backoffMultiplier": 2, "retryableStatusCodes": ["UNAVAILABLE"]}
+idempotent reads:
+  "hedgingPolicy": {"maxAttempts": 2, "hedgingDelay": "0.02s", "nonFatalStatusCodes": ["UNAVAILABLE"]}
+per server name:
+  "retryThrottling": {"maxTokens": 10, "tokenRatio": 0.1}
+```
+
+A method gets a retry policy *or* a hedging policy, not both; `maxAttempts` counts the original
+and is capped at 5 by the client; backoff has ±20% jitter; the call's deadline covers all
+attempts; and once response headers arrive (or a client stream outgrows the retry buffer) the
+call is committed and is not retried.
+`retryThrottling` is a **retry budget**: each failure costs a token, each success earns 0.1,
+and at or below half of `maxTokens` retries and hedges stop until successes refill it, so in a
+sustained failure retry traffic stays on the order of `tokenRatio` (10%) of successful calls
+(the hedge storm of [`../estimation/`](../estimation/) section 9.4 is what it prevents). Hedging
+duplicates work on the server, so declare it only for idempotent reads, and check your language:
+A6 lists hedging as not implemented in Go and C-core (which Python, Ruby and C++ wrap).
+
+**Streaming has flow control, which is backpressure.** Each HTTP/2 stream and each connection
+has a receive window (65,535 bytes initially, widened by `WINDOW_UPDATE`; several gRPC
+implementations size it dynamically from the measured bandwidth-delay product). A consumer that
+stops reading stops granting window, and the sender's `Send` blocks: memory stays bounded *if*
+the application does not buffer around it. Design long-lived streams for that: bounded send
+queues, a maximum message size (4 MB by default on receive in most implementations), keepalives
+so dead peers are noticed, a resume token so a reconnect continues where it stopped, and a max
+connection age so L4-balanced streams rebalance ([`../networking/`](../networking/) section 6).
 
 ## 13. Gateways, BFFs and read-after-write consistency
 
@@ -1123,10 +1234,13 @@ Answer each one out loud in under two minutes, then open the answer.
     `created_at` isn't unique: rows sharing the boundary value are skipped even with no writes
     (196 of 1,830 rows in the demo). Add `id` to the ORDER BY, index and cursor.
 
-    **Follow-up:** Many rows share each `created_at` and you can't change the index this week.
-    Workaround? — Split the boundary into two queries that each use the existing index: `created_at
-    = :t AND id < :id` (only the few tied rows, sorted in memory) and then `created_at < :t`. Ship
-    the `(created_at, id)` index next.
+    **Follow-up:** Many rows share each `created_at` (a bulk import stamped 50,000 rows with the
+    same second) and you can't change the index this week. Workaround? — Split the boundary into
+    two queries that each use the existing index: first `created_at = :t AND id < :id ORDER BY id
+    DESC LIMIT 20` (the index finds the tie group; sorting it by `id` in memory is bounded by the
+    group size, so a 50,000-row group costs a 50,000-row read per page: tolerable for a week, not
+    forever), then, only if that returned fewer than 20, `created_at < :t ... LIMIT` the rest.
+    Ship the `(created_at, id)` index next, which turns the tie group into an index range.
 
     </details>
 
@@ -1273,7 +1387,52 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-21. [Principal] Your company exposes REST publicly and gRPC internally, and three product teams now want
+21. [Staff] A consumer replays a 90-day Kafka topic after a deploy and starts writing phone numbers
+    that look like email addresses. Your registry runs in BACKWARD mode. What happened, and what
+    do you change?
+    <details><summary>Answer</summary>
+
+    BACKWARD compares a new schema only with the *latest* version. Someone dropped `email` (#3)
+    without reserving it, and later added `phone` as #3: each step was compatible with its
+    predecessor, so both registered, but data written by the first version decodes `email` as
+    `phone` (section 9.1: `register_all("BACKWARD", ...)` registers 3/3,
+    `BACKWARD_TRANSITIVE` 2/3). Switch topics whose retention or replays span several versions to
+    BACKWARD\_TRANSITIVE (or FULL\_TRANSITIVE if producers and consumers deploy independently),
+    add `reserved` to the schema lint, and rewrite the corrupted output by replaying with each
+    record decoded by the schema it was written with (registry wire formats prefix every record
+    with its schema ID).
+
+    **Follow-up:** Transitive checks now block a legitimate cleanup: you want to drop a field
+    nobody reads, but 3-year-old events still carry it. How do you move on? — Compatibility only
+    has to cover data that can still be read: shorten retention or compact/rewrite old segments into
+    the current schema (a backfill job), then start a new subject (or topic) whose history begins
+    at the rewritten version, and cut consumers over. Transitivity is a promise about retained
+    history, so shrinking the history is the lever, not weakening the mode.
+
+    </details>
+
+22. [Staff] A request crosses 3 gRPC hops with a 300 ms budget at the edge. Set deadlines,
+    retries and status codes.
+    <details><summary>Answer</summary>
+
+    Set a 300 ms deadline at the edge and pass the incoming context to every downstream call, so
+    each hop sees `deadline − elapsed` (`grpc-timeout`) and everything is cancelled when the
+    client gives up. Retry only `UNAVAILABLE`, only at **one** layer (retries at 3 layers with 3
+    attempts each are 27 calls at the bottom), with `maxAttempts` 2–3, jittered backoff and a
+    `retryThrottling` budget; hedge only idempotent reads, after ~p95. Return `ABORTED` for
+    conflicts the caller should redo, `FAILED_PRECONDITION` for state that must be fixed first,
+    `RESOURCE_EXHAUSTED` for quotas, and never let a retry outlive the propagated deadline.
+
+    **Follow-up:** p99 is fine but under a partial outage the bottom service's load triples. Why,
+    given you retry at one layer? — Application retry loops wrapped around a library retry or
+    hedging policy still multiply, clients outside the mesh may retry on their own, and
+    without propagation each hop restarts its own timer, so abandoned calls keep running. Check
+    retry counts per layer in traces, enforce the budget per server name, propagate deadlines
+    and make servers drop work whose deadline has passed before starting it.
+
+    </details>
+
+23. [Principal] Your company exposes REST publicly and gRPC internally, and three product teams now want
     GraphQL. What is your protocol strategy?
     <details><summary>Answer</summary>
 
@@ -1290,7 +1449,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-22. [Staff] What is GraphQL's N+1 problem, and is DataLoader enough?
+24. [Staff] What is GraphQL's N+1 problem, and is DataLoader enough?
     <details><summary>Answer</summary>
 
     Per-parent resolvers issue 1 + users + posts + comments queries (237 for one request);
@@ -1304,7 +1463,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-23. [Staff] A user creates a comment and the next list doesn't show it. Fix it.
+25. [Staff] A user creates a comment and the next list doesn't show it. Fix it.
     <details><summary>Answer</summary>
 
     The list reads a lagging replica or cache. Return the object in the 201; read from the
@@ -1318,7 +1477,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-24. [Principal] 200 services with inconsistent APIs. What do you do?
+26. [Principal] 200 services with inconsistent APIs. What do you do?
     <details><summary>Answer</summary>
 
     A style guide based on something proven (AIPs), linters in CI on OpenAPI/proto files, shared
@@ -1333,7 +1492,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-25. [Principal] A breaking change to an API with 10,000 integrations. Plan it.
+27. [Principal] A breaking change to an API with 10,000 integrations. Plan it.
     <details><summary>Answer</summary>
 
     First try to make it additive (expand/contract). Otherwise: per-account version pinning
@@ -1349,7 +1508,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-26. [Staff] The comments table is sharded 64 ways by `comment_id`, and "list a post's comments,
+28. [Staff] The comments table is sharded 64 ways by `comment_id`, and "list a post's comments,
     newest first" must paginate. Design it.
     <details><summary>Answer</summary>
 
@@ -1374,35 +1533,85 @@ Answer each one out loud in under two minutes, then open the answer.
    branch. Predict which check fails and what a client now receives for a reused key. Then
    restore it and instead delete the `in_flight` branch (a duplicate takes over immediately):
    which check fails, and in roughly how many of the 150 races?
+   <details><summary>Observed</summary>
+
+   Without the fingerprint branch one line fails, "201, replay 201, other body 422, ...": the
+   statuses become `[201, 201, 201, 400, 201, 409, 201]`, i.e. a reused key with a *different*
+   body gets 201 and the first request's stored response (a receipt for a payment it did not
+   make), silently. Without the `in_flight` branch two lines fail: "N concurrent duplicates ->
+   exactly one charge" (138 of the 150 races charge more than once, 368 extra charges in total;
+   the 12 that escape are interleavings in which no duplicate reached `begin` while the record
+   was still in flight, so every duplicate got a replay) and the status-sequence line (the in-flight
+   duplicate gets 201 instead of 409).
+
+   </details>
 2. **Break the cursor.** In `pagination.keyset_page`, change `bisect_right` to `bisect_left` in
    the tiebreak branch: duplicate or skip, and which check? Then make `CursorCodec.decode` skip
    the query-fingerprint test and see which token rejection disappears.
+   <details><summary>Observed</summary>
+
+   `bisect_left` starts each page *at* the cursor row instead of after it, so every page repeats
+   the previous page's last row: duplicates, not skips. Three lines fail: "keyset pagination: no
+   duplicates, no skipped stable rows" (dup 9,248 and skip 83 over 60 traversals), "without mutations both methods return exactly the
+   sorted table" and "list_items: page_size+1 trick ends exactly at the last row" (142 pages
+   instead of 125). Skipping the fingerprint test fails one line, "page tokens reject forged
+   position, bad tag, garbage, other query, expiry" (4/5 rejected): a token from
+   `status=open` is now accepted for `status=closed`, and its position means nothing there.
+
+   </details>
 3. **Break the receiver.** In `webhooks.SafeReceiver.handle`, assign the state unconditionally
    (drop the version comparison), and separately remove the `seen` check. Which causes stale
    state and which duplicate emails?
+   <details><summary>Observed</summary>
+
+   Each change fails the same line, "receiver with event-id dedupe + version check converges, one
+   effect per event", for different reasons. Without the version check the final state is stale
+   in **40/40** streams (a late, older event overwrites a newer one) but no email is duplicated.
+   Without the `seen` check the state is right in every stream (the version check still
+   discards old events) but all 40 streams send extra emails, **515** in total: duplicates are a
+   side-effect problem, reordering is a state problem, and each needs its own defence.
+
+   </details>
 4. **Recovery points.** Give `PaymentServer` Brandur-style atomic phases: store a recovery point
-   on the record after the charge and skip completed phases on `recovered`. Goal: zero double
-   charges with `propagate=False`; add a check.
+   on the record after the charge and skip completed phases on `recovered`. Success criteria:
+   with `propagate=False` and the check's crash rate, double charges fall from **101 of 2,000**
+   (the negative-control line today) to **0 of 2,000**, all 2,000 requests answered; add it as a
+   check.
 5. **Snapshot pagination.** Put a snapshot version in page tokens and keep row versions in
-   `Table` so a traversal sees the table as of its first page; check that pages concatenate to
-   exactly the initial table under mutations.
-6. **429 with Retry-After.** Put a token bucket ([`../reliability/`](../reliability/)) in front of
-   `PaymentServer` and a client that honours `Retry-After` with jitter; measure retries against a
-   client that ignores it.
+   `Table` so a traversal sees the table as of its first page. Success criteria: under the
+   mutating-sort-key workload that today gives **dup 237, skip 255** (keyset) and the offset
+   workload (**dup 3,732, skip 681**), pages concatenate to *exactly* the initial table (0/0)
+   in every traversal; report the extra rows kept as versions per traversal.
+6. **429 with Retry-After.** Put a token bucket ([`../reliability/`](../reliability/)) of 100
+   req/s with a burst of 20 in front of `PaymentServer`, and 10 clients offering 20 req/s each
+   for 10 s. Success criteria: about 100 × 10 + 20 = **1,020** admitted (±2%) in both runs; the
+   client that honours `Retry-After` with jitter needs ≤ **1.2 attempts per success**, the one
+   that retries immediately ≥ **2**; add both as checks.
 7. **Nested messages.** Add a nested `message` type and packed repeated varints to
-   `schema_evolution.py`; extend the round-trip and compatibility checks.
-8. **Compatibility linter.** Write `breaking_changes(old, new)` (removed fields, type changes,
-   reused numbers) and check it agrees with `compatibility()` on random schema pairs.
+   `schema_evolution.py`. Success criteria: the protobuf documentation's examples byte for byte
+   (a nested `Test1{a: 150}` as field 3 is `1a 03 08 96 01`; packed field 6 holding
+   `[3, 270, 86942]` is `32 06 03 8e 02 9e a7 05`, where today's unpacked codec writes `30 03 30
+   8e 02 30 9e a7 05`), and the round-trip and compatibility checks extended to nested messages.
+8. **Compatibility linter.** Write `breaking_changes(old, new)` (removed fields without
+   `reserved`, type changes, reused numbers). Success criteria: over the 36 writer × reader pairs
+   of `V1, V2, V3, V3_REUSED, V1_NO_EMAIL, V1_PHONE_3`, your linter flags exactly the **8** pairs
+   where `compatibility()` reports `corrupt` (each of v3′ and v1c against v1 and v2, both
+   directions) and none of the 28 `ok` pairs as breaking; and it emits a *warning* for v1 → v1b
+   ("removed without reserve"), which decodes fine today but is what made v1c's reuse possible.
 9. **Cost-based rate limit.** Charge each GraphQL query `max_nodes(q) / 100` points from a budget
-   of 5,000 per hour per client; reject over-budget queries and report the remaining budget.
+   of 5,000 per hour per client. Success criteria: the README query costs **4.2** points (420
+   nodes), so ~**1,190** run per hour; `users(50){posts(20){comments(10)}}` costs **110.5** (45 per
+   hour); the 46th is rejected with the remaining budget and reset time in the response.
 10. **Design.** A one-page design doc (template in [`../principal/`](../principal/)) for the
     public API of a payouts product: resources, idempotency, pagination, webhooks, versioning and
     deprecation policy.
     Success criteria:
     - Every mutating endpoint states how it is idempotent (key, business key or naturally) and
-      what a retry after the key TTL does.
-    - Lists paginate on an immutable, unique key with opaque tokens; any "sorted by status
-      change" view names its option (immutable key, snapshot, or dedupe-by-id sync).
+      what a retry after the key TTL does, and the key store is sized with section 3's arithmetic
+      (reference: 1,000 payout writes/s × 24 h TTL × 1 KB ≈ **86 GB**).
+    - Lists paginate on an immutable, unique key with opaque tokens (reference: keyset reads 20
+      rows per page at any depth, offset 19,020 at depth 19,000, check section 1); any "sorted by
+      status change" view names its option (immutable key, snapshot, or dedupe-by-id sync).
     - Names the one-way doors (IDs, field numbers, error codes, webhook payload shape) and the
       two-way doors behind them.
     - A deprecation policy with a notice period, `Sunset`/`Deprecation` headers and a brownout
@@ -1412,8 +1621,10 @@ Answer each one out loud in under two minutes, then open the answer.
     per-endpoint queues, retries with jitter, auto-disable, replay, egress security; estimate the
     storage for 3 days of retries.
     Success criteria:
-    - Retry storage within 2× of events/s × 259,200 s × failing fraction × event size, with the
-      fraction stated (all events failing at 1 KB each is ~26 TB; 1% of endpoints down is ~260 GB).
+    - Retry storage = events/s × 259,200 s × failing fraction × event size, with the fraction
+      stated: reference **~26 TB** if every event fails for 3 days at 1 KB each (100,000 × 259,200 ×
+      1 KB), **~260 GB** with 1% of endpoints down; your number within 2× of the reference for your
+      stated fraction.
     - One dead or slow endpoint cannot delay delivery to the others (per-endpoint queues and
       concurrency caps), and you say what that isolation costs.
     - States \$/month for the queue and storage tier with the arithmetic.

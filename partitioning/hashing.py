@@ -189,6 +189,11 @@ class Maglev:
         self.table = self._populate()
 
     def _populate(self) -> List[int]:
+        """Build the M-slot lookup table (the Maglev paper's populate pseudocode). Backend i walks
+        its permutation (offset[i] + j * skip[i]) mod M, offset/skip from h64; backends take
+        turns claiming their next unclaimed slot until all M are full. Returns entry[slot] =
+        backend index. Invariants: every slot filled, each backend owns floor/ceil(M/N) slots.
+        README section 5.3; graded by check section 1 (the "Maglev: every backend gets" line)."""
         m, n = self.m, len(self.nodes)
         offset = [h64("off:" + b) % m for b in self.nodes]
         skip = [h64("skip:" + b) % (m - 1) + 1 for b in self.nodes]

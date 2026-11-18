@@ -42,7 +42,12 @@ class LockManager:
         return self.held.get(key, {})
 
     def acquire(self, tx, key, mode):
-        """Grant `mode` on `key` to `tx` or raise Blocked(conflicting holders)."""
+        """Grant `mode` ("S"/"X") on `key` to `tx`, or record wait_for[tx] = conflicting holders
+        and raise Blocked(conflicts). Re-requests and X-held are no-ops; S -> X upgrades are
+        allowed if no one else holds the key; an X inside another tx's range lock [lo, hi)
+        conflicts (no phantoms). On grant, clear wait_for[tx]. README section 7; graded by
+        transactions_check section 5 (compatibility, cycle, deadlock victim, range lock) and the
+        2PL lines of sections 2-4 and 8."""
         current = self.holders(key).get(tx)
         if current == "X" or current == mode:
             return

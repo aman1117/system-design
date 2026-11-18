@@ -87,9 +87,11 @@ written for minute 0 of the hour.
 - Fired literally at once: 15M/s, impossible for any store.
 - Spread over a 60 s window: $15\text{M} / 60 = 250{,}000$/s. Over 5 min: 50,000/s.
 - Design point: default schedules (assume 1/3, 5M) get a **stable hash offset within 60 s**
-  ($5\text{M}/60 = 83$k/s) and flexible ones (10M) are placed over 5 minutes ($10\text{M}/300 = 33$k/s):
-  **~120,000 fires/s peak**, 6x the average. The offset is part of `next_fire_at`, so the 2 s
-  lateness SLO is measured against it and nobody is surprised.
+  ($5\text{M}/60 = 83$k/s) and flexible ones (10M) are placed over 5 minutes ($10\text{M}/300 = 33$k/s).
+  The herd lands **on top of the baseline**, which does not pause at hh:00: the other 70% of hourly
+  schedules ($35\text{M}/3{,}600 = 9.7$k/s) and the one-offs (5.8k/s). Peak in the first minute:
+  $83 + 33 + 9.7 + 5.8 \approx$ **~132,000 fires/s**, 6.6x the average. The offset is part of
+  `next_fire_at`, so the 2 s lateness SLO is measured against it and nobody is surprised.
 - Truly exact `hh:00:00` is a quota-limited opt-in (say 150k schedules). Firing them inside 2 s
   would add 75k fires/s × 4 row writes = 300k row writes/s on top of the herd. Instead their fire
   transactions are **pre-committed during the preceding minute** (run row + outbox row with
@@ -105,15 +107,15 @@ written for minute 0 of the hour.
   (time-partitioned, TTL, outside the hot store).
 
 **Writes per fire:** in one transaction, insert the run row, advance `next_fire_at`, insert an outbox
-row (3 row writes); later, a completion update (1): **4 row writes per fire**. Peak: $120\text{k}
-\times 4 = 480$k row writes/s. At an assumed 20k row writes/s per primary with batched
-transactions: **24 shards**.
+row (3 row writes); later, a completion update (1): **4 row writes per fire**. Peak: $132\text{k}
+\times 4 = 528$k row writes/s. At an assumed 20k row writes/s per primary with batched
+transactions: $528 / 20 = 26.4$ → **27 shards**.
 
-**Lookahead memory:** schedulers preload what is due in the next 60 s: at peak ~$120\text{k} \times
-60 = 7.2$M entries × ~200 B = 1.4 GB across the scheduler fleet.
+**Lookahead memory:** schedulers preload what is due in the next 60 s: at peak ~$132\text{k} \times
+60 = 7.9$M entries × ~200 B = 1.6 GB across the scheduler fleet.
 
 **Concurrency in flight:** most targets acknowledge in ~200 ms (enqueue, webhook 202), so in-flight
-dispatches $= 120{,}000 \times 0.2 = 24{,}000$ at peak; long-running jobs run elsewhere and report
+dispatches $= 132{,}000 \times 0.2 = 26{,}400$ at peak; long-running jobs run elsewhere and report
 back.
 
 **So what:** (1) the **herd**, not the average, sizes the store, and the fix is a product default
@@ -176,7 +178,7 @@ fires per minute); webhook targets get HMAC-signed requests with timestamps
 **Store:** a sharded relational database (or a distributed SQL store) because the fire transaction
 must atomically insert a run, advance the trigger and write the outbox, and uniqueness of
 `(schedule_id, scheduled_for)` is the backbone of deduplication. 1,024 logical partitions
-(`hash(schedule_id) mod 1024`) mapped onto 24 physical shards, each primary + 2 synchronous
+(`hash(schedule_id) mod 1024`) mapped onto 27 physical shards (~38 partitions each), each primary + 2 synchronous
 replicas.
 
 ```sql
@@ -222,7 +224,7 @@ moved to history) after completion.
 ```mermaid
 flowchart LR
     Client["Tenants<br/>API and SDK"] --> API["Schedule API<br/>validate, quotas, compute next fire"]
-    API --> DB["Job store<br/>1,024 partitions on 24 shards"]
+    API --> DB["Job store<br/>1,024 partitions on 27 shards"]
     Coord["Coordination service<br/>etcd, Raft"] -->|"partition leases + epochs"| Sch["Scheduler nodes<br/>timing wheel per owned partition"]
     Sch -->|"load due in next 60 s"| DB
     Sch -->|"fire txn: run row, next fire, outbox"| DB
@@ -283,14 +285,14 @@ the ack, the queue redelivers and the target dedupes by `run_id`.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Poll the DB index | `SELECT ... WHERE next_fire_at <= now() FOR UPDATE SKIP LOCKED` by every worker | Simple, transactional | Lock contention and index churn at 120k/s; lateness = poll interval | Quartz-like, < 1k fires/s |
+| Poll the DB index | `SELECT ... WHERE next_fire_at <= now() FOR UPDATE SKIP LOCKED` by every worker | Simple, transactional | Lock contention and index churn at 132k/s; lateness = poll interval | Quartz-like, < 1k fires/s |
 | Redis sorted set | Score = fire time; pop range | Fast, simple | Durability depends on Redis persistence; one key per shard is hot | Moderate scale with replay from DB |
 | Time buckets | Rows keyed by (minute bucket, shard); scan the current bucket | Sequential scans, no global index | Minute granularity unless buckets are seconds; late inserts into past buckets | Wide-column stores |
 | Broker delay feature | Enqueue with a delay | No scheduler code | Short maximum delays (SQS: 15 min) | Short retries |
 | Lookahead + in-memory timing wheel | Owner loads the next 60 s from the index, fires from RAM | Sub-second precision; DB sees one range scan per partition per few seconds | Needs ownership (6.2); late inserts must be pushed to the owner | Large scale |
 
 **Numbers.** Polling 1,024 partitions every 2 s is 512 indexed range scans/s cluster-wide,
-regardless of fire rate; the wheel holds ~7.2M entries at peak (1.4 GB fleet-wide). A schedule
+regardless of fire rate; the wheel holds ~7.9M entries at peak (1.6 GB fleet-wide). A schedule
 created for "in 10 seconds" lands inside an already-loaded window, so the API also sends it to the
 owning scheduler (best effort; the next scan catches it within 2 s).
 
@@ -359,7 +361,8 @@ Document the contract: "you may receive a run more than once; dedupe on `run_id`
 | Admission control at dispatch | Per-tenant token buckets, priority queues, weighted fair dequeue | Protects shared targets and tenants from each other | Delays low-priority work | Always |
 
 **Numbers.** 15M due at hh:00: unspread is impossible; 60 s stable jitter for default jobs and 5-minute
-flexible windows for the rest bring it to ~120k/s, and the few exact-time opt-ins are pre-staged
+flexible windows for the rest bring the herd to ~116k/s, ~132k/s with the baseline that keeps
+firing underneath, and the few exact-time opt-ins are pre-staged
 (section 2). Downstream matters too: if 20,000
 tenants' jobs all query a shared database at 02:00, the scheduler is the load generator behind that
 database's outage. Per-tenant concurrency caps and token buckets
@@ -388,7 +391,7 @@ priority never starves.
 
 | Scale | What breaks | Fix |
 |---|---|---|
-| 10x schedules (500M) | 1.2M fires/s at the herd; 240 shards | More partitions (pre-split at 1,024, move to 8,192); push more tenants to flexible windows; batch fire transactions |
+| 10x schedules (500M) | 1.3M fires/s at the herd; ~270 shards | More partitions (pre-split at 1,024, move to 8,192); push more tenants to flexible windows; batch fire transactions |
 | 10x one-off tasks | Index churn from insert-then-delete | Time-bucketed one-off tables dropped per hour instead of row deletes |
 | Multi-region | Region loss stops schedules | Home region per tenant with async replica; on failover, the new region fires with `misfire_policy` and targets dedupe on `run_id` (duplicates near the failover point are expected) |
 | Workflows | Teams chain jobs with sleeps | Offer a durable workflow engine (Temporal-style) and let the scheduler only start workflows |
@@ -401,7 +404,7 @@ priority never starves.
 |---|---|---|---|
 | Scheduler node dies | Lease expiry | Partitions re-leased within 10 s | Runs ≤ ~11 s late |
 | Paused scheduler wakes up | Fencing epoch mismatch | Conditional update writes 0 rows; abort | None |
-| DB shard primary fails | Replica promotion | Synchronous replica, no lost commits; fires on that shard pause seconds | Late runs on 1/24 of partitions |
+| DB shard primary fails | Replica promotion | Synchronous replica, no lost commits; fires on that shard pause seconds | Late runs on 1/27 of partitions |
 | Outbox relay stalls | Outbox age | Restart; relays are stateless | Runs late, none lost |
 | Executor crash mid-dispatch | Visibility timeout | Redelivery; target dedupes | Possible duplicate |
 | Target down | Error rate per target | Retries with backoff, circuit breaker per target, DLQ | Delayed or DLQ'd runs |
@@ -455,21 +458,21 @@ Assumed list prices: database node (16 vCPU, 128 GB, NVMe) about \$1.50/hour; ge
 
 | Item | Arithmetic | Monthly |
 |---|---|---|
-| Job store | 24 shards × 3 nodes × \$1.50 × 730 | \$78,800 |
+| Job store | 27 shards × 3 nodes × \$1.50 × 730 | \$88,700 |
 | Schedulers | 32 × \$0.70 × 730 | \$16,400 |
 | Executors and outbox relays | 40 × \$0.70 × 730 | \$20,400 |
 | Dispatch queue (6 brokers) | 6 × \$1.50 × 730 | \$6,600 |
 | Coordination service (3–5 small nodes) and API | ~10 × \$0.70 × 730 | \$5,100 |
 | Run history | 10,000 GB × \$0.023 | \$230 |
-| **Total** | | **≈ \$128,000** |
+| **Total** | | **≈ \$137,000** |
 
-Per fire: $20{,}000/\text{s} \times 2{,}628{,}000\ \text{s} = 52.6$B fires/month, so \$128,000 / 52,560
-million = **\$2.4 per million fires**. A managed scheduler priced around \$1 per million invocations
+Per fire: $20{,}000/\text{s} \times 2{,}628{,}000\ \text{s} = 52.6$B fires/month, so \$137,000 / 52,560
+million = **\$2.6 per million fires**. A managed scheduler priced around \$1 per million invocations
 would be cheaper on infrastructure alone; building is justified by requirements (fencing tokens,
 custom fairness, integration) or by negotiating leverage, not by the bill.
 
-**Levers:** the store is 62% of the bill and is sized by the herd, so widen default jitter windows
-(every 2x wider window halves peak writes); batch fire transactions per partition per tick (fewer
+**Levers:** the store is 65% of the bill and is sized by the herd, so widen default jitter windows
+(every 2x wider window halves the herd's share of peak writes; the ~15.5k/s baseline stays); batch fire transactions per partition per tick (fewer
 commits, same rows); move one-off tasks to time-bucketed tables dropped wholesale; keep history out
 of the hot store.
 
@@ -505,7 +508,7 @@ of the hot store.
 
 ## 13. Common mistakes and red flags
 
-- Every worker polling `SELECT * FROM jobs WHERE next_run <= now()` at 120k fires/s.
+- Every worker polling `SELECT * FROM jobs WHERE next_run <= now()` at 132k fires/s.
 - A single leader with no plan for its throughput or failover gap.
 - Leader election with leases but no fencing token (double fires after a GC pause).
 - Writing to the DB and the queue separately (dual write) instead of an outbox.
@@ -631,8 +634,11 @@ of the hot store.
    *delivered* to executors during the preceding minute with `not_before`, and each executor
    releases from a local timing wheel, so the release is a local timer across, say, 100 executors at
    40k/s each. The 10 s lease failover gap now exceeds the SLO by 200x, so each partition gets a hot
-   standby holding the same staged messages, and both may release with the target deduplicating on
-   `run_id` ([`consensus`](../consensus/) section 13 on why fencing, not timing, keeps that safe).
+   standby holding the same staged messages, and both may release. What makes that double release
+   safe is the target **deduplicating on `run_id`** (the idempotency contract of 6.3,
+   [`messaging`](../messaging/) section 8), not fencing: both copies are the same run with the same
+   token, so a fencing check would accept both; fencing only stops a deposed owner from writing new
+   state to the store.
    Executor clocks become part of the SLO: NTP's few-ms error is acceptable, an unsynchronised host
    is not.
 
@@ -682,11 +688,14 @@ of the hot store.
    the partition's ownership must commit through a consensus group spanning three regions, so a
    surviving majority knows exactly which runs fired ([`consensus`](../consensus/) section 10).
    Every fire commit now waits a cross-region round trip, 70+ ms with row locks held, so batch all
-   runs due in a partition's 100 ms tick into one commit (about 12 runs per partition per tick at
-   the 120k/s herd) to keep the 480k row writes/s affordable. The 10 s lease TTL must drop to about
+   runs due in a partition's 100 ms tick into one commit (about 13 runs per partition per tick at
+   the 132k/s peak) to keep the 528k row writes/s affordable. The 10 s lease TTL must drop to about
    a second to meet the 2 s RTO, which makes WAN jitter a false-failover risk; make the firer the
    Raft leader of the partition so ownership and commit are the same mechanism and a deposed leader
-   simply cannot commit a fire.
+   simply cannot commit a fire. Be precise about what "never fires twice" now means: each run is
+   **committed** exactly once, but **delivery** to the target stays at-least-once (a firer that
+   crashes after sending and before recording the ack is retried by its successor), so targets
+   still dedupe on `run_id`; promise "one run per scheduled instant", not "one delivery".
 
    </details>
 

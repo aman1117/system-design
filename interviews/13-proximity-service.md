@@ -18,7 +18,7 @@ cost is not the index at all, it is the photos.
 | Minutes | What you do | What the interviewer wants to see |
 |---|---|---|
 | 0–5 | Clarify: search inputs, filters, ranking, write path, freshness | Read/write ratio stated; reviews scoped out |
-| 5–10 | Estimates: QPS, places, index size, density | Index fits in RAM; density varies 1,000x |
+| 5–10 | Estimates: QPS, places, index size, density | Index fits in RAM; density varies ~2,000x |
 | 10–15 | API and data model | Cursor pagination, ETags; source of truth vs search index |
 | 15–25 | High-level design: search tier, details tier, CDC indexing, photos via CDN | Clean read path; derived index |
 | 25–40 | Deep dives: spatial index, density-adaptive radius, ranking and "open now", sharding and freshness, caching | Numbers from the geo module; trade-offs |
@@ -93,7 +93,8 @@ peak. Photos: 1.5B detail views/day × 5 images × ~30 KB = **225 TB/day** from 
 **So what?**
 
 1. The index is small and read-mostly: **precompute, replicate everywhere, refresh by CDC.**
-2. Server QPS is modest (17k); **availability and locality, not throughput, set node counts.**
+2. Server QPS is modest (17k); **locality (each region's peak lands on its few local shards) and
+   availability, not global throughput, set node counts.**
 3. **Density varies ~2,000x**, so radius must adapt (section 6.2).
 4. **Image bytes dwarf everything** (225 TB/day vs ~9 TB/day of API responses): cost lives in
    the CDN, not the geo index (section 11).
@@ -354,12 +355,29 @@ merges (the 3x3 lesson at shard scale). Scatter-gather to all shards would turn 
 replica into every query's tail ([`search_geo`](../search_geo/) section 7: at 16 shards a 1%
 hiccup rate already hits ~15% of queries).
 
-**Replication across 3 regions:** 8 shards × 2 copies per region × 3 regions = 48 shard
-copies, two per 64 GB node = **24 nodes**. Peak needs only
+**Replication across 3 regions, sized per region.** Globally the peak needs only
 $17{,}400 / (2{,}000 \times 0.6) \approx 15$ node-equivalents (assuming ~2,000 geo-filtered
-queries/s per node), so redundancy,
-not throughput, sets the count. Users search near themselves, so each region serves mostly its
-own geography's shards; the copies of distant shards are for failover.
+queries/s per node, run at 60%: 1,200/s), which suggests "2 copies of every shard in every region,
+two copies per 64 GB node = 24 nodes". That is wrong in the place that matters: users search near
+themselves, so a region's **own** peak lands on the few shards that cover its geography, while
+copies of distant shards sit idle. Size each region from its regional peak (its share of the
+5,800/s average × the same 3x peak) and its local shards' share, with
+$\text{copies} = \max(2, \lceil \text{shard peak} / 1{,}200 \rceil)$, one hot copy per node, and
+one copy of each distant shard (two per node) for remote queries and failover:
+
+| Region (share of users) | Regional peak | Local shards (hottest) | Local copies | Distant shards | Nodes |
+|---|---|---|---|---|---|
+| Americas (45%) | $0.45 \times 5{,}800 \times 3 \approx 7{,}800$/s | 4 (~2,600/s, big metros) | 3 + 2 + 2 + 2 = 9 | 4 → 2 nodes | 11 |
+| Europe/Africa (35%) | ~6,100/s | 2 (~3,050/s each) | 3 + 3 = 6 | 6 → 3 nodes | 9 |
+| Asia-Pacific (20%) | ~3,500/s | 2 (~1,750/s each) | 2 + 2 = 4 | 6 → 3 nodes | 7 |
+
+**27 nodes** instead of 24, and the extra copies sit exactly on the hot shards; the 60% target
+lets a hot shard lose one of three copies and run at ~70%. A **region loss** sends, say, the
+Americas' 7,800/s to Europe, which holds one copy of each Americas shard (2,000/s flat out against
+a 2,600/s hottest shard). Rather than pre-provisioning a neighbour's hot shards everywhere (~+9
+nodes per region), add replicas on failover: a 19 GB shard copies from a peer in well under a
+minute at 10 Gbit/s, and meanwhile the candidate cache (6.5) and smaller default radii absorb the
+hottest cells, with the extra 50–150 ms the failover already costs.
 
 **Freshness:** CDC lag (~1 s) + Kafka + indexer batching (≤ 5 s) + refresh (1 s) ≈ 10 s
 typical, inside the 1-minute target. Kafka is keyed by `place_id` and the indexer writes with
@@ -399,14 +417,15 @@ hottest 20% of places (40M × ~1 KB = 40 GB, two replicas) is near the cost opti
 **Multi-region:** Postgres primary in one region with cross-region replicas (writes are 23/s
 and can tolerate a remote round trip); the search index rebuilt from the same Kafka stream in
 every region, so regions converge independently. A region loss shifts users to the nearest
-region, which already holds all shards.
+region, which already holds one copy of every shard and adds replicas of the failed region's
+hot shards within minutes (section 6.4).
 
 ## 8. Reliability and failure modes
 
 | Failure | Detection | Mitigation | User impact |
 |---|---|---|---|
 | Index node down | Cluster health | Replica in region serves; rebalance | None |
-| Whole region down | Probes | DNS shift; other regions hold all shards | +50–150 ms |
+| Whole region down | Probes | DNS shift; other regions hold one copy of every shard and add replicas of the hot ones | +50–150 ms; a few minutes of smaller radii and cached candidates |
 | CDC connector stuck | Lag metric, canary edit not visible in 2 min | Restart from the last committed WAL position; backfill by `updated_at` | Search stale for edits |
 | Bad index mapping or analyzer deploy | Canary queries, zero-result rate | Build a new index, switch an alias, keep old for rollback | None if staged |
 | Postgres primary fails | Replication health | Promote a replica; owner writes pause ~30 s | Edits fail briefly; reads unaffected |
@@ -448,16 +467,16 @@ times higher).
 
 | Component | Arithmetic | \$/month |
 |---|---|---|
-| Search index nodes | 24 × \$0.77/h (16 vCPU, 64 GB) × 730 | ~13,500 |
+| Search index nodes | 27 × \$0.77/h (16 vCPU, 64 GB) × 730 (sized per region, 6.4) | ~15,200 |
 | Search and details services | ~20 × \$0.34/h × 730 | ~5,000 |
 | Postgres | primary + 2 replicas × ~\$1.00/h × 730 + storage | ~2,500 |
 | Redis | 80 GB (2 copies) on ~4 nodes × \$0.43/h × 730 | ~1,300 |
 | Kafka + CDC | small cluster | ~1,500 |
 | Photo storage | 400 TB × \$0.023/GB | ~9,200 |
 | **Photo delivery** | 225 TB/day details + ~75 TB/day list thumbnails = 300 TB/day × 30 = 9 PB × ~\$0.02/GB | **~180,000** |
-| **Total** | | **~\$213,000** |
+| **Total** | | **~\$215,000** |
 
-The geo search tier is ~10% of the bill; **image storage and delivery are ~89%.** The levers are image
+The geo search tier is ~10% of the bill; **image storage and delivery are ~88%.** The levers are image
 formats (WebP/AVIF often cut bytes substantially versus JPEG), serving the right size per
 device, lazy-loading below-the-fold photos, and longer client caching. Shaving 30% of image
 bytes saves more than the entire search tier costs.
@@ -468,7 +487,7 @@ bytes saves more than the entire search tier costs.
 |---|---|---|---|
 | Scope / requirements | Radius search with geohash | Filters, ranking, owner edits, freshness | Read/write ratio drives the architecture; privacy of user location and of home businesses |
 | Data & storage | Places table + geohash column | Postgres truth, CDC-fed search index, versioned upserts | Compact custom index vs general engine (20 vs 150 GB) as a 10x/100x decision |
-| Scaling | Shard by geohash prefix | Geo shards balanced by count, density-adaptive radius | Locality: regions serve their own geography; redundancy, not QPS, sets node count |
+| Scaling | Shard by geohash prefix | Geo shards balanced by count, density-adaptive radius | Locality: each region is sized from its own peak on its own hot shards, not from global QPS |
 | Failure handling | Replicas | CDC lag and backfill, alias swaps | Freshness canaries, DST canaries, cold-cache capacity |
 | Cost / operability | Absent | Node count | Image bytes are the bill; levers ranked by dollars |
 | Evolution | Absent | Polygons, personalization | Cell ids (S2/H3) as a company-wide standard for shards, caches and analytics |
@@ -627,8 +646,9 @@ bytes saves more than the entire search tier costs.
    distance stops being the ranking signal: a candidate's cost is its detour time, which needs a
    one-to-many routing call per query (the ETA service of
    [`12-ride-hailing.md`](12-ride-hailing.md)), so cap candidates per corridor before routing. A 30
-   km route with a 1 km buffer is ~30 km², ~1,500 places of all categories at suburban density
-   (section 2) and a few dozen coffee shops, which bounds the routing work. The candidate cache
+   km route with a 1 km buffer on each side is $30 \times 2 + \pi \cdot 1^2 \approx 63$ km², ~3,000
+   places of all categories at suburban density (section 2) and several dozen coffee shops, which
+   bounds the routing work. The candidate cache
    still pays when keyed per (cover cell, category) rather than per query.
 
    </details>

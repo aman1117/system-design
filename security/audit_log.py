@@ -132,7 +132,12 @@ class MerkleLog:
 
 def verify_inclusion(leaf: bytes, index: int, size: int, proof: Sequence[bytes],
                      root: bytes) -> bool:
-    """RFC 9162 section 2.1.3.2, with `leaf` already hashed (leaf_hash(entry))."""
+    """Does `leaf` (already leaf_hash(entry)) sit at `index` in the size-`size` tree with
+    `root`? Walk the audit path of RFC 9162 section 2.1.3.2: fold each proof hash in on the
+    left or right by the bits of (index, size - 1), skipping levels where the node has no right
+    sibling. Return True only if the proof is exactly consumed (sn == 0) and the result equals
+    root; pure function. README section 16. Graded by security_check.py section 5: "Merkle roots
+    == RFC 6962 reference; inclusion proofs verify for every (m, n)"."""
     if index >= size:
         return False
     fn, sn, r = index, size - 1, leaf

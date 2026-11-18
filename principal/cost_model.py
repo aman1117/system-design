@@ -48,7 +48,11 @@ ENGINEER_YEAR = 250_000         # fully loaded cost of one engineer-year: an ass
 
 
 def tiered_cost(gb: float, tiers) -> float:
-    """Charge each GB at the price of the tier it falls in (marginal, like a tax bracket)."""
+    """Total $ for `gb` under `tiers` = [(size_gb or None for "the rest", $ per GB), ...].
+    Marginal, like a tax bracket: each GB pays the price of the tier it falls in, so the
+    bill is continuous and never decreases with usage (not "the whole volume at one rate").
+    README section 10; graded by principal_check.py section 1 ("tiered egress == GB-by-GB brute
+    force", "== clamp formulation", "1 PB egress", "more usage never lowers the bill")."""
     total, remaining = 0.0, gb
     for size, price in tiers:
         chunk = remaining if size is None else min(remaining, size)
@@ -163,16 +167,19 @@ SAMPLES = [url_shortener, photo_sharing, event_pipeline]
 
 
 def build_vs_buy(build_eng_years: float, run_fte: float, build_infra_month: float,
-                 buy_month: float, months: int, team: int = 3) -> tuple:
+                 buy_month: float, months: int, team: int = 3,
+                 vendor_during_build: bool = False) -> tuple:
     """Cumulative cost curves. Building costs a team of `team` engineers until
     `build_eng_years` are spent, then `run_fte` engineers plus infra forever; buying costs a
-    subscription from month 1. Returns (build_curve, buy_curve, break-even month or None)."""
+    subscription from month 1. vendor_during_build: the product needs the capability now, so
+    the build path ALSO pays the vendor until the build ships (the usual case, and a much later
+    break-even). Returns (build_curve, buy_curve, break-even month or None)."""
     build_months = max(1, int(math.ceil(12 * build_eng_years / team)))
     eng_month = ENGINEER_YEAR / 12
     build, buy, b, s, breakeven = [], [], 0.0, 0.0, None
     for m in range(1, months + 1):
         if m <= build_months:
-            b += team * eng_month
+            b += team * eng_month + (buy_month if vendor_during_build else 0.0)
         else:
             b += run_fte * eng_month + build_infra_month
         s += buy_month
@@ -220,6 +227,10 @@ def main():
     for m in (12, 24, 36, 48, 60):
         print(f"  month {m:2d}: build {fmt(build[m - 1]):>11s}   buy {fmt(buy[m - 1]):>11s}")
     print(f"  break-even month: {be}")
+    _, _, be_v = build_vs_buy(build_eng_years=3, run_fte=1.5, build_infra_month=8_000,
+                              buy_month=45_000, months=240, vendor_during_build=True)
+    print(f"  ... if you also pay the vendor while building (12 months): break-even month {be_v}"
+          f" ({be_v / 12:.1f} years)")
 
 
 if __name__ == "__main__":

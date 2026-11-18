@@ -20,8 +20,9 @@ see every line, and `architecture_check.py` checks every claim.
 > [`../interviews/14-ticket-booking.md`](../interviews/14-ticket-booking.md),
 > [`../interviews/26-hotel-reservation.md`](../interviews/26-hotel-reservation.md),
 > [`../interviews/19-job-scheduler.md`](../interviews/19-job-scheduler.md),
-> [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md), and the
-> strategy in [`../principal/`](../principal/).
+> [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md),
+> [`../interviews/36-feature-flags.md`](../interviews/36-feature-flags.md) (section 13 at fleet
+> scale), and the strategy in [`../principal/`](../principal/).
 
 ## Files
 
@@ -830,7 +831,10 @@ woke Power Peg up there, and Knight lost more than \$460 million in about 45 min
 **When not to use a flag.** Data and schema changes (a flag cannot un-write data; use expand/contract,
 section 12); security fixes (ship them, don't make them switchable); and a small team whose deploy
 and rollback already take five minutes. Exposure logging (who saw which variant, when, and why) and
-the statistics of reading an experiment belong to [`../observability/`](../observability/).
+the statistics of reading an experiment belong to [`../observability/`](../observability/). For the
+whole service at scale (a flag control plane serving millions of SDKs, streaming vs polling
+propagation, region-loss behaviour and the rollout guardrails), see the interview design
+[`../interviews/36-feature-flags.md`](../interviews/36-feature-flags.md).
 
 ## 14. Platforms and cost: containers, Kubernetes, serverless, FinOps
 
@@ -1262,7 +1266,7 @@ Answer each one out loud in under two minutes, then open the answer.
     events, with a schema registry enforcing compatibility.
 
     </details>
-12. [Principal] How do you erase a user's personal data in an event-sourced system?
+12. [Staff] How do you erase a user's personal data in an event-sourced system?
     <details><summary>Answer</summary>
 
     Keep PII out of events (references to a deletable store) or crypto-shred: per-subject keys, delete
@@ -1370,10 +1374,14 @@ Answer each one out loud in under two minutes, then open the answer.
     A failure between the writes leaves them inconsistent with no record. Use a transactional outbox
     or CDC. In `migration.py`, dual writes with 1% failures lose 27 writes and leave 9 keys divergent.
 
-    **Follow-up:** After a crash the outbox relay publishes an event twice. Bug? — No, that is the
-    contract: the outbox is at-least-once, so consumers dedupe by event ID or apply idempotently.
-    End-to-end exactly-once needs the consumer's state change and its dedupe record in one
-    transaction.
+    **Follow-up:** The outbox grows 50 GB a day, the single relay lags 10 minutes at peak, and
+    consumers need per-aggregate order. Scale the relay without breaking order. — Partition the
+    outbox by aggregate ID (hash into N buckets), run one relay per bucket with a lease and
+    fencing token so two relays never publish the same bucket, and publish to a topic keyed by
+    aggregate ID so order holds per key, not globally. Delete published rows in batches (or
+    partition the table by day and drop old partitions) instead of row-by-row deletes, or switch
+    to log-based CDC on the outbox table, which reads the WAL instead of polling. Duplicates still
+    happen on relay failover: consumers keep deduplicating by event ID.
 
     </details>
 21. [Principal] Migrate a 2 TB table to a new database with no downtime.
@@ -1390,7 +1398,7 @@ Answer each one out loud in under two minutes, then open the answer.
     wait, put it in the transform with its own verification and rollback.
 
     </details>
-22. [Principal] Waves of 1/2/4/6/7 of 20 cells, 60 minutes apart, mean time-to-detect 30 minutes: expected
+22. [Staff] Waves of 1/2/4/6/7 of 20 cells, 60 minutes apart, mean time-to-detect 30 minutes: expected
     tenants hit by a bad deploy?
     <details><summary>Answer</summary>
 
@@ -1488,8 +1496,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   The stale-append check and the optimistic-concurrency check fail: racing withdrawals now overdraw,
-   exactly like the negative control.
+   Exactly two lines fail: "append with a stale expected_version is rejected, store unchanged" and
+   "optimistic concurrency: 300 racing withdrawals, no overdraft" (0 conflicts detected): racing
+   withdrawals now overdraw, exactly like the negative control, which still passes.
 
    </details>
 
@@ -1498,8 +1507,11 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   A reservation that executed but whose response was lost is never cancelled: a leaked hold, so the
-   invariant "a compensated trip holds no seat or room" fails.
+   Only "all-or-nothing + money conserved under faults and crashes" fails (1,000 sagas: 684
+   committed, 316 compensated). A reservation that executed but whose response was lost is never
+   cancelled: a leaked hold inside a compensated trip. The crash-at-every-record check still passes,
+   because its two scripted sagas lose no responses: only the fault-injection run exercises "started
+   but not done".
 
    </details>
 
@@ -1510,8 +1522,11 @@ Answer each one out loud in under two minutes, then open the answer.
    <details><summary>Observed</summary>
 
    With only the blind backfill, no check fails: `verify_and_repair` silently repairs the stale keys
-   (91 of them for seed 5; print `r.repaired`). Disable the repair too and four migration checks
-   fail. A non-zero repair count is a bug report, not a success.
+   (76-106 per seed for seeds 0-2, 91 for seed 5; print `r.repaired`). Disable the repair too and
+   four migration lines fail: "CDC + versioned backfill + verify ends identical", "CDC with 5% apply
+   failures ...", "after cutover, reverse CDC keeps the old store identical" and "shadow reads ..."
+   (212 unexplained CDC mismatches). Only the naive negative control still passes. A non-zero
+   repair count is a bug report, not a success.
 
    </details>
 
@@ -1521,7 +1536,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   The last-known-good check fails: 19,790 errors and 20,000 requests served by the bad version 3,
+   Only the last-known-good line fails ("0 bad polls rejected"): 19,790 errors and 20,000 requests
+   served by the bad version 3,
    the same numbers as the naive client. The restart at minute 80 still boots cleanly only because
    version 4 overwrote the bad file on disk at minute 60; had the outage started during the bad push,
    every restarted client would have booted from the bad config. Validation must come before
@@ -1531,23 +1547,41 @@ Answer each one out loud in under two minutes, then open the answer.
 
 5. **Choreography.** Implement the booking saga as choreography: each service subscribes to the
    previous event and emits the next; compensation is triggered by failure events. Reuse
-   `check_invariants` and count how many places know the full flow.
+   `check_invariants` and count how many places know the full flow. Success: 0 invariant
+   violations over 1,000 sagas with the same 10% + 10% lost requests/responses and crashes as
+   section 2 (reference, orchestrated: 688 committed, 312 compensated, 6,066 calls); report your
+   message count against 6,066 and the number of services that encode the step order (1 for the
+   orchestrator; every participant for choreography).
 6. **Hold TTLs.** Give holds an expiry and add a reconciliation sweep that cancels expired holds of
    non-terminal sagas. Make the "no durable log" variant pass the invariant check *eventually* and
-   measure seat-minutes wasted as a function of the TTL.
+   measure seat-minutes wasted as a function of the TTL. Reference: without TTLs that variant
+   abandons 57 sagas (42 violations). Success: 0 violations after the last sweep, and wasted
+   seat-minutes within 10% of (abandoned holds) x (TTL + sweep interval / 2), linear in the TTL.
 7. **Projection lag and read-your-writes.** Make projections asynchronous (process N events per tick)
    and add a `wait_for(position)` API. Add a check that a client that waits for its write's position
-   always reads its own write.
+   always reads its own write. Success: 0 read-your-writes violations in 10,000 write-then-read pairs
+   at a lag of 50 events, and a negative control without `wait_for` whose violation rate is close to
+   the fraction of reads issued while their write is still inside the lag (report both).
 8. **Per-tenant migration.** Extend `CellRouter.move` to drive `migration.run_cdc` for one tenant's
    keys and flip the pointer only after verification; check no write is lost while 20 tenants move.
+   Success: `divergence` is 0 for every moved tenant, no write is acknowledged and then missing, and
+   every cell stays at or under its capacity of 80 throughout (reference loads before the moves:
+   57-67 units in `python architecture/cells.py`).
 9. **Cost lever.** Add a CDN with hit ratio $h$ to `monthly_bill` (egress cost x $(1-h)$ plus a CDN
    price per GB) and same-AZ routing for internal calls. Find the hit ratio at which the microservices
-   bill drops below today's monolith bill.
+   bill drops below today's monolith bill. Reference (CDN at an assumed \$0.02/GB, origin-to-CDN
+   free): the microservices bill excluding egress is \$6,781, so it beats the monolith's \$15,898 at
+   $h \ge 0.45$; with 90% same-AZ routing (cross-AZ share 0.1 instead of 2/3) it is \$3,961 and
+   $h \ge 0.19$ suffices. Success: your break-evens match these to 0.01 under the same assumptions,
+   and you name what same-AZ routing costs (uneven load across AZs, failover capacity).
 10. **Multi-variant flags and sample-ratio mismatch.** Extend `Flag` with weighted variants, each
     owning a fixed range of $[0, 1)$, plus an "eligible" percentage. Add checks that (a) ramping
     eligibility from 10% to 50% never moves a user between variants, (b) re-weighting 50/50 to
     60/40 by moving the boundary reassigns exactly 10% of eligible users, and (c) a chi-square test
     on the observed variant counts flags a deliberately biased assignment (a sample-ratio mismatch).
+    Reference: with 100,000 eligible users and a 50/50 split, a 51/49 bias gives
+    $\chi^2 = 2 \times 1{,}000^2 / 50{,}000 = 40$, far above the $p = 0.001$ critical value 10.83
+    (1 degree of freedom); an unbiased assignment must stay below it.
 11. **Design: payment ledger.** Write a one-page design (template in [`../principal/`](../principal/))
     for a ledger service with event sourcing, double-entry invariants inside one aggregate, a refund
     saga with a payment provider that has no idempotency keys of its own, and a migration from a
@@ -1556,12 +1590,17 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Success criteria:
     - Names the aggregate that holds the double-entry invariant and shows why a transfer is one
-      append, with the expected conflict rate at peak (appends/s per stream).
+      append, with the expected conflict rate at peak (appends/s per stream). Reference: a hot
+      merchant stream at 50 appends/s with a 5 ms read-decide-append window conflicts with
+      probability $1 - e^{-50 \times 0.005} \approx 22\%$ per attempt: retry, or split the stream.
     - The refund saga names its pivot, every compensation, and how a lost response is resolved
       without provider idempotency keys (query by your own reference before retrying).
     - The migration from `balances` is phased (snapshot at an LSN, versioned backfill, verify,
       shadow reads, reversible cutover) with a rollback plan for each phase.
-    - States the monthly cost of the event store at your volume, with the arithmetic.
+    - States the monthly cost of the event store at your volume, with the arithmetic. Reference:
+      500 transfers/s x ~1 KB of events = 43 GB/day, ~16 TB after a year; x 3 replicas x
+      \$0.10/GB-month ≈ \$4.7k/month at the end of year one, growing linearly (the log is never
+      deleted; snapshots speed up loads, they do not shrink it).
     - Scores >= 3 on each signal of
       [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 12. **Design: cells for a CI platform.** Design the cell layout of a GitHub-Actions-like platform
@@ -1573,7 +1612,9 @@ Answer each one out loud in under two minutes, then open the answer.
     - Lists exactly what is global (router, identity, billing) and how each global piece survives a
       control-plane outage (static stability, last-known-good).
     - Computes the expected share of tenants hit by a bad runner image with `expected_blast` for
-      your wave plan and two values of the mean time-to-detect, within 2x of the closed form.
+      your wave plan and two values of the mean time-to-detect. Reference, the module's `WAVES`
+      plan (1/2/4/6/7 of 20 cells, 60-minute bake): 6.8% at a 30-minute mean detection, 29.9% at
+      120 minutes. State which detection time your telemetry actually achieves.
     - Gives cell size and count with the arithmetic (jobs/s per cell, runners per cell) and the
       cost of the per-cell fixed overhead in \$/month.
     - Describes moving a large tenant between cells with no lost job (section 12's recipe) and a

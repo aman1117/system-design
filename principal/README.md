@@ -26,13 +26,13 @@ rubric. No spreadsheet, no vendor calculator: you see every line.
 
 | File | What it teaches |
 |------|-----------------|
-| `mock_interview.py` | A timed mock: `PROBLEMS` (the 36 designs in `../interviews/` and their hard parts), `PHASES` (budgets, phrases, traps), `PROBES`, `FOLLOW_UPS` (100 in 10 themes), the 7-signal rubric `level_from_scores()`, and `DEEP_DIVE` (the past-project round, section 14). `--seed`, `--minutes 60`, `--problem 17`, `--grade`, `--followups`, `--deep-dive`. |
+| `mock_interview.py` | A timed mock: `PROBLEMS` (the 43 designs in `../interviews/` and their hard parts), `SCHEDULE` (the study week of each, from the root README's plan), `PHASES` (budgets, phrases, traps), `PROBES`, `FOLLOW_UPS` (100 in 10 themes), the 7-signal rubric `level_from_scores()`, and `DEEP_DIVE` (the past-project round, section 14). `--seed`, `--minutes 60`, `--problem 17`, `--upto-week 12` (only problems you have reached in the plan), `--studied 01,03,25` (only the ones you list; with both, the union), `--grade`, `--followups`, `--deep-dive`. |
 | `framework_visual.py` | Terminal walkthrough of the 45-minute framework on a news feed: clock, what you say and draw, the probe, the signal. |
 | `estimation_drill.py` | `make_problem()` (seeded problems in six product shapes), `solve()` (DAU → QPS → storage → egress → servers), `grade()` (2x / 10x tolerance), `newsfeed()` (the assumptions of `../interviews/05-news-feed.md`), `celebrity_threshold()`. `--quiz` grades you. |
 | `tradeoff_matrix.py` | `Decision`, `flip_interval()` (exact weight range where the winner survives), `brute_flip()`, `tornado()`, `win_probability()` (Monte Carlo). Example: a payments-ledger datastore. |
 | `cost_model.py` | TCO with approximate 2024 us-east-1 list prices: `tiered_cost()`, `compute_cost()` (on-demand vs commitments), `monthly_bill()` for three architectures, `commitment_breakeven()`, `build_vs_buy()`. |
-| `capacity.py` | `forecast()`, `fit_growth()` (least squares on log demand + 12 seasonal terms), `plan()` (headroom, N+spares, zone loss; which binds), `procurement()`, `overload_probability()`. |
-| `principal_check.py` | Every calculator vs a hand computation, brute force or simulation: 31 checks, four negative controls (flat-rate egress, a fleet sized on the average, a sign-flipped flip formula, independently drawn chat reads), ~2 s. |
+| `capacity.py` | `forecast()`, `fit_growth()` (least squares on log demand + 12 seasonal terms), `plan()` (headroom, N+spares, zone loss under policy B (survivors may reach 85%) or `policy="A"` (survivors stay at the target, as `estimation.servers_needed`); which binds), `procurement()`, `overload_probability()`. |
+| `principal_check.py` | Every calculator vs a hand computation, brute force or simulation: 33 checks, four negative controls (flat-rate egress, a fleet sized on the average, a sign-flipped flip formula, independently drawn chat reads), ~2 s. |
 | `make_figures.py` → `images/` | Draws the 7 figures below from the code (~10 s). |
 | `templates/` | `design_doc.md` (RFC skeleton), `adr.md` (one decision, door type, revisit triggers), `design_review_checklist.md` (nine areas), `interview_scorecard.md` (7 signals with level-4 anchors, evidence, time check, red flags), `project_deep_dive.md` (the past-project round: structure, probes, impact in numbers). |
 
@@ -53,7 +53,9 @@ rubric. No spreadsheet, no vendor calculator: you see every line.
    `python principal/mock_interview.py --deep-dive` (45 min).
 8. Read sections 17–19, then do a real mock:
    `python principal/mock_interview.py` (45 min), fill in `templates/interview_scorecard.md`, and
-   grade yourself with `--grade`.
+   grade yourself with `--grade`. Following the root README's plan? Add `--upto-week W` so the
+   draw only includes designs you have studied by week W (or `--studied 01,03,25` for your own
+   list): an unread problem is a test of luck, not of practice.
 9. Answer the interview check out loud, then do the exercises.
 
 To redraw the pictures: `python principal/make_figures.py` (~10 s; needs matplotlib and numpy).
@@ -353,7 +355,7 @@ weighting both double-counts). The total is never objective.
 part, and you lose the drive signal. Choose yourself: (1) **where the numbers are extreme** (1.4M
 inserts/s, a 100M-follower account, 6 PB/month of egress); (2) **where correctness can be lost**
 ("never", "exactly", "at most" in the requirements); (3) **where the interviewer hinted**. A
-sample of `mock_interview.PROBLEMS` (all 36 are in the code, printed at the deep-dive phase):
+sample of `mock_interview.PROBLEMS` (all 43 are in the code, printed at the deep-dive phase):
 
 | Problem | Deep dives worth doing |
 |---|---|
@@ -570,7 +572,7 @@ None of the senior answers is wrong; each is *incomplete* in the way that caps t
   with failover, health checks."
 - *Staff:* "99.95% is ~4.4 hours a year. Three serial dependencies at 99.9% compose to ~99.7%,
   so we need fallbacks or the SLO is impossible. Timeouts, retry budgets, shedding; survive a
-  zone loss at 85%."
+  zone loss with the survivors at 85% (policy B), or 1.5x the fleet if p99 must hold through it."
 - *Principal:* "Which users need 99.95%: checkout or the whole site? Degrading browse to a cached
   catalog is cheaper than a nine everywhere. The likely outage is a bad deploy, not a dead zone,
   so I'd invest first in cell-based deploys and automatic rollback (the S3 and Knight Capital
@@ -652,8 +654,12 @@ line at 62% of the month: a server needed only during business hours (~35%) shou
 on-demand. Right, build vs buy for a component a vendor sells for \$45k/month: building takes 3
 engineer-years (a team of 3 for a year, \$750k by month 12), then 1.5 engineers plus \$8k/month
 of infrastructure, i.e. \$39k/month. Building only pays back at **month 49**, and only if the
-1.5-FTE estimate holds. The real decision variables are the run cost (people, not servers) and
-whether the component is differentiating.
+1.5-FTE estimate holds. That assumes the product can wait a year without the capability. If it
+cannot, you pay the vendor *during* the build too (`build_vs_buy(..., vendor_during_build=True)`,
+the dashed line): \$540k more up front, recovered at \$5,750/month, so the break-even moves to
+**month 143, almost 12 years**, past any planning horizon. The real decision variables are the
+run cost (people, not servers), whether the product can wait, and whether the component is
+differentiating.
 
 **Build-vs-buy TCO:** people to build *and run* (on-call, upgrades, patches: the forgotten
 line), infra, opportunity cost, vendor risk, exit cost, and whether it differentiates. Build what
@@ -670,28 +676,51 @@ failures; each padding term is a cost you should name. The sizing rule (`capacit
 ```
 
 then rounded up to an equal number of servers per zone (not necessarily an even number: month 6
-of `python principal/capacity.py` needs 61 per zone, 183 in total), with one more constraint if
-you promise to survive a zone loss: the remaining $z - 1$ zones must carry the peak at an
-*emergency* utilization
-(85% here). Per-server capacity is the throughput at the latency SLO's knee from a load test
+of `python principal/capacity.py` needs 61 per zone, 183 in total). If you promise to survive a
+zone loss, decide what the survivors may do when one of the $z$ zones is gone. There are two
+defensible policies, the same two as [`../estimation/`](../estimation/) section 12
+(`servers_needed`), and you must say which one you use:
+
+- **Policy A, keep the SLO-safe utilization after losing a zone:** the $z - 1$ surviving zones
+  still run at the target, so total capacity is $z/(z-1)$ of the no-loss fleet: **1.5×** for 3
+  zones, **2×** for 2 (`plan(..., policy="A")`: $z \lceil \text{base}/(z-1) \rceil$ + spares).
+- **Policy B, accept an emergency utilization during a zone loss** (85% here, above the target
+  but below the knee, for the hours a zone is down): the fleet is the larger of "headroom +
+  spares" and "the survivors carry peak at 85%", spread evenly across zones (`plan()`'s default).
+
+Use **policy A** when the latency SLO must hold during a zone loss (user-facing tiers whose knee
+is close to the target, or when a zone outage can last days), and **policy B** when a few hours
+of degraded p99 during a rare zone outage is acceptable and the difference is real money; pair
+policy B with load shedding and retry budgets, because 83% leaves little room for a retry storm.
+The rest of this section and question 7 show both. Per-server capacity is the throughput at the latency SLO's knee from a load test
 (not the throughput at 100% CPU; see the hockey stick in [`../estimation/`](../estimation/)).
 
 ```
 4. The headroom tax at 50,000 QPS peak (1,000 QPS per server):
    no headroom, N+0, 1 zone                 50 servers (headroom + spares)
    60% target, N+0, 1 zone                  84 servers (headroom + spares)
-   60% target, N+2, 1 zone                  86 servers (headroom + spares)
-   60% target, N+2, 3 zones + zone loss     90 servers (zone loss)
-   60% target, N+2, 2 zones + zone loss    118 servers (zone loss)
+   60% target, N+2, 1 zone                                86 servers (headroom + spares)
+   60% target, N+2, 3 zones, policy B (85% after loss)    90 servers (zone loss; 83% after a zone loss)
+   60% target, N+2, 2 zones, policy B (85% after loss)   118 servers (zone loss; 85% after a zone loss)
+   60% target, N+2, 3 zones, policy A (60% after loss)   128 servers (zone loss, policy A; 58% after a zone loss)
+   60% target, N+2, 2 zones, policy A (60% after loss)   170 servers (zone loss, policy A; 59% after a zone loss)
 ```
+
+Policy A: $\lceil 50\text{k}/600 \rceil = 84$; $3 \times \lceil 84/2 \rceil = 126$; + 2 = **128**.
+Policy B: headroom $84 + 2 = 86$ → 29 per zone; zone loss $\lceil 50\text{k}/(2 \times 850) \rceil = 30$
+per zone → **90** (zone loss binds). Policy A costs 38 more servers (42%) to keep p99 inside the
+SLO during the outage.
 
 ![The headroom tax and N+k at scale](images/headroom_tax.png)
 
 **What to look at:** left, the 60% utilization target is the expensive term (50 → 84 servers);
-N+2 adds 2; surviving a zone loss with 3 zones adds 4 more and becomes *the binding constraint*
-above ~57% target utilization (the red line goes flat at 90), so raising the target further buys
-nothing. With only 2 zones, surviving one costs 118 servers: each zone must carry the whole peak.
-That is the quantitative reason to deploy in three zones rather than two. Right, a fixed N+2
+N+2 adds 2; surviving a zone loss with 3 zones under policy B adds 4 more and becomes *the binding
+constraint* above ~57% target utilization (the red line goes flat at 90), so raising the target
+further buys nothing. Policy A (dashed) never goes flat: the survivors run at the target, so it
+pays 1.5x at every target (128 at 60%), and it only drops below policy B from 87%, where
+policy B's "emergency" 85% would be *below* the normal target. With only 2 zones, surviving one
+costs 118 servers under policy B (170 under A): each zone must carry the whole peak. That is the
+quantitative reason to deploy in three zones rather than two. Right, a fixed N+2
 does not scale: with each server down 1% of hours, a 60-server fleet spends 2.2% of hours (~196
 hours a year) with more than 2 servers down, and at 300 servers, thousands of hours. Large
 fleets size spares as a **percentage** (or by zone), not a constant.
@@ -1055,8 +1084,13 @@ Answer each one out loud in under two minutes, then open the answer.
 7. [Staff] Size the fleet: 50k QPS peak, 1k QPS/server, 60% target, N+2, three zones surviving a zone at 85%.
    <details><summary>Answer</summary>
 
-   Headroom: ⌈50k/600⌉ + 2 = 86 → 29 per zone. Zone loss: ⌈50k/(2 × 850)⌉ = 30 per zone → 90
-   servers; zone loss binds (56% normal, 83% after a zone loss). Two zones would need 118.
+   The question fixes policy B (survivors may reach 85%). Headroom: ⌈50k/600⌉ + 2 = 86 → 29 per
+   zone. Zone loss: ⌈50k/(2 × 850)⌉ = 30 per zone → **90** servers; zone loss binds (56% normal,
+   83% after a zone loss). Two zones would need 118. Under policy A (survivors stay at 60%, the
+   SLO-safe target): 3 × ⌈84/2⌉ + 2 = **128** (58% after a zone loss), the number
+   [`../estimation/`](../estimation/) section 12 gives. Say which you mean: A when p99 must hold
+   through a zone outage (user-facing, knee near the target, outages that last days), B when a
+   few hours of degraded latency are acceptable and 38 servers (42%) are real money.
 
    **Follow-up:** A zone loss coincides with a 2x retry storm. Does the fleet survive? — No: 100k QPS on 60 surviving servers is 167% of capacity. Static capacity cannot cover correlated failures; you need retry budgets and load shedding so offered load stays near 50k ([`../reliability/`](../reliability/)), which is cheaper than doubling the fleet.
 
@@ -1177,15 +1211,23 @@ Answer each one out loud in under two minutes, then open the answer.
     organization-wide comment process; an ADR records one decision, context and consequences on
     a page and is superseded, never edited.
 
-    **Follow-up:** Why must an ADR be superseded rather than edited? — Because its value is the record of *why* the decision was right given what was known then; editing erases the context that a future reader needs to judge whether the trigger to revisit has fired.
+    **Follow-up:** A new team wants to reverse ADR-12 (author gone, "revisit when" never written)
+    and three other teams depend on it. What do you require before superseding it, and how do you
+    stop every ADR being relitigated? — A new ADR that restates the original context from the
+    record, names which assumption changed with evidence (a number, an incident, a cost), lists
+    the dependents and their migration cost, and is reviewed by them. Make "revisit when"
+    triggers mandatory going forward: an ADR is reopened when a trigger fires or new evidence
+    appears, not because the team changed. Reversing a one-way door also needs a migration plan.
 
     </details>
 20. [Principal] What goes into a build-vs-buy TCO?
     <details><summary>Answer</summary>
 
     Build cost; run cost in people (on-call, upgrades, security: usually dominant); infra;
-    opportunity cost; vendor risk and exit cost; differentiation. The `cost_model.py` example
-    breaks even only at month 49, if 1.5 FTE suffices.
+    opportunity cost; vendor risk and exit cost; differentiation; and whether the product can
+    wait for the build. The `cost_model.py` example breaks even only at month 49 if 1.5 FTE
+    suffices and nothing is bought meanwhile; if the vendor must run during the 12-month build
+    (`vendor_during_build=True`), the extra \$540k pushes break-even to month 143, ~12 years.
 
     **Follow-up:** The vendor raises prices 40% in year 2. Was "buy" wrong? — Not necessarily: re-run the break-even with the new price and the exit cost. If the component is not differentiating, the right move is often to negotiate with a credible exit plan (an abstraction layer, a data export) rather than to build; the time to have priced that was the original ADR's "revisit when".
 
@@ -1291,26 +1333,54 @@ Answer each one out loud in under two minutes, then open the answer.
    </details>
 4. **Spot instances.** Add a `spot` commitment to `cost_model.py` with a discount and an
    interruption rate that forces recomputation of lost work. Derive the break-even interruption
-   rate and add a check that a simulation matches the formula.
+   rate and add a check that a simulation matches the formula. Reference model: spot costs a
+   fraction $s$ of on-demand; interruptions are Poisson at rate $r$ per hour; work is
+   checkpointed every $C$ hours and each interruption costs a restart $R$ plus the segment's lost
+   work, so a segment takes $E[T] = (1/r + R)(e^{rC} - 1)$ hours and spot wins while
+   $s \cdot E[T] / C < 1$. With $s = 0.3$, $C = 1$ h, $R = 0.1$ h the break-even is
+   $r^* \approx 1.81$ interruptions per hour (the first-order $r(C/2 + R)$ approximation says
+   1.17). Success: a seeded simulation matches $E[T]$ within 2% at $r = 0.1, 0.5, 1.0$, and a
+   negative control without checkpoints (a 10-hour job, $C = 10$) has $r^* \approx 0.20$: it
+   loses to on-demand at $r = 0.5$, where the checkpointed job still wins.
 5. **Prediction intervals.** Extend `capacity.fit_growth` with bootstrap prediction intervals
    (resample residuals). Check that ~90% of held-out months fall inside the 90% interval on
-   synthetic data.
+   synthetic data. Success: coverage between 85% and 95% over 20 seeds x 12 held-out months of
+   `sample_history` (5% noise), and a 12-month-ahead interval of roughly ±9-11% (±1.645 x 5% of
+   noise, widened by the uncertainty in $g$); the interval must widen with the horizon.
 6. **Cells.** Add `cells` to `capacity.plan` (fixed-size cells, each with its own N+1). Plot total
    servers vs cell size and report the blast radius (customers per cell) next to the overhead.
+   Reference (50k QPS, 1k QPS/server, 60%, cells of $c$ servers, $c - 1$ serving):
+   $\lceil 50\text{k} / ((c-1) \times 600) \rceil \times c$ = 105 servers for $c = 5$ (21 cells,
+   blast radius ~5%), 100 for $c = 10$ (10 cells, 10%), 100 for $c = 20$ (5 cells, 20%), against
+   86 for one pool with N+2. Success: your plot reproduces these, and you state the cell size you
+   would pick and what its +16% buys.
 7. **Minimum flip.** Add `min_flip_distance(decision)`: the smallest change in L1 norm of the
    *whole* weight vector that changes the winner. Verify against a grid search on 3-criterion
-   decisions.
+   decisions. Success: within 0.02 (L1) of a 0.01-step grid search on 100 random 3-criterion
+   decisions, and never larger than the smallest single-weight distance from `flip_interval`
+   (moving one weight is one of the directions the minimum ranges over).
 8. **Record your mocks.** Add `--record` to `mock_interview.py` that appends phase timings and
    scores to `principal/out/mocks.jsonl`, and a `--history` summary of average overrun per phase.
+   Success: after 20 synthetic sessions with known timings, `--history` prints exactly the
+   hand-computed mean overrun per phase against the 45-minute budgets (5, 4, 6, 10, 15, 5); every
+   line of the file parses as JSON; a run without `--record` leaves the file untouched.
 9. **LLM serving estimates.** Add an "LLM chat" scenario to `estimation_drill.py` with tokens per
    request, tokens/s per GPU and \$ per GPU-hour, and output GPUs and \$ per million tokens
    (compare with [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md)).
+   Reference, with interview 24's numbers: 4.6M output tokens/s on average at its planning point
+   of ~1,450 output tokens/s per GPU is ~3,200 GPUs before peak headroom; at an assumed
+   \$2.50/GPU-hour that is \$2.50 / (1,450 x 3,600 / 10^6) ≈ \$0.48 per million output tokens.
+   Success: the drill reproduces these to 1% from the same inputs, and the check recomputes them.
 10. **Design: an ADR.** Your team must choose self-hosted Kafka vs a managed service. Use
     `cost_model.build_vs_buy` and `tradeoff_matrix.py`, and fill in a copy of `templates/adr.md`
     with the flip point and the "revisit when" triggers.
     Success criteria:
     - the monthly \$ of both options is shown with its arithmetic (brokers, storage, cross-AZ,
-      people at `ENGINEER_YEAR`), within 2x of a recomputation by a peer;
+      people at `ENGINEER_YEAR`). Reference for self-hosted (assumptions: 100 MB/s in, 3
+      replicas, 7-day retention, 2 consumer groups): 100 MB/s x 604,800 s x 3 ≈ 181 TB of disk
+      (~\$14.5k/month at \$0.08/GB-month); 4 zone crossings per byte (section 10) = 400 MB/s ≈
+      1.05 PB/month cross-AZ ≈ \$21k/month; 1-2 FTE ≈ \$21-42k/month. Your total must show which
+      of the three dominates and what a same-zone-fetch or managed option changes;
     - the decision matrix names at least one flip point as a sentence ("managed wins unless ...");
     - the door type is stated and justified, with the exit cost of the losing option in \$ or weeks;
     - "revisit when" lists two or more observable triggers (a throughput, a price, a team change);

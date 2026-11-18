@@ -891,6 +891,21 @@ and continues from the last `undoNextLSN`, so each change is undone exactly once
 by at most one CLR per loser change however often the machine crashes. Normal `ROLLBACK` uses the
 same code.
 
+**Structure modifications: nested top actions and logical undo.** Before-image undo works for a
+slot inside a page, not for a B+tree split (section 9). Loser T1 inserts key 42 into leaf L, which
+splits into L and L′; committed T2 then inserts into L′. Undoing the split page by page would
+rebuild the old L and orphan T2's committed key. So ARIES runs the split as a **nested top
+action**: ordinary redo/undo records, then a *dummy CLR* whose undoNextLSN is T1's LSN from just
+before the split. A later rollback jumps over the split (the tree keeps its new, valid shape); a
+crash *before* the dummy CLR leaves an unfinished split, which undo reverses page by page to a
+consistent tree. The insert itself is undone **logically**: "delete key 42", re-traversing the
+tree because the key may now live on L′; the CLR names the page actually changed. Redo stays
+strictly page-oriented, only undo may be logical (ARIES/IM, Mohan & Levine, SIGMOD 1992). InnoDB
+gets the same effect from mini-transactions (a split is one atomic group of redo records, never
+undone; row changes are undone logically from undo logs); PostgreSQL logs a split atomically and
+lets the next inserter finish one whose parent downlink was never added (an incomplete-split
+flag). `aries.py` updates fixed slots, so it never needs this; the B+tree of section 9 would.
+
 **One crash, recovered step by step** (`python storage_engines/aries.py`; three pages of two
 slots, a two-frame pool):
 
@@ -1241,21 +1256,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-4. [Senior] Design the simplest durable key-value store. What does it cost?
-   <details><summary>Answer</summary>
-
-   Append CRC-framed put/delete records to a log, fsync, ack; `get` scans and keeps the last
-   value. Writes: one sequential append. Reads: O(log size), 52 KB per get after 2,000 writes in
-   `log_kv.py`. Unbounded growth. Add an index for reads and compaction for space.
-
-   **Follow-up:** The log is 100 GB and restart takes an hour; what do you add first? — A
-   periodically written snapshot of the index (Bitcask's hint files, a checkpoint), so restart loads
-   the snapshot and replays only the log after it; then segment the log and compact old segments so
-   the snapshot stays small.
-
-   </details>
-
-5. [Senior] How does Bitcask work, and when would you not use it?
+4. [Senior] How does Bitcask work, and when would you not use it?
    <details><summary>Answer</summary>
 
    Append-only files + in-memory keydir (key → file, offset, size, seq): 1 read per get, 0 for
@@ -1269,7 +1270,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-6. [Senior] What is a write-ahead log and how does recovery use it?
+5. [Senior] What is a write-ahead log and how does recovery use it?
    <details><summary>Answer</summary>
 
    Append and fsync a description of each change before applying or acknowledging it. Recovery
@@ -1283,7 +1284,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-7. [Staff] What is a torn write? How do you detect and repair one?
+6. [Staff] What is a torn write? How do you detect and repair one?
    <details><summary>Answer</summary>
 
    A write bigger than the device's atomic unit, partly applied by a crash. Detect with
@@ -1299,7 +1300,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-8. [Staff] Explain group commit and estimate its effect with a 1 ms fsync.
+7. [Staff] Explain group commit and estimate its effect with a 1 ms fsync.
    <details><summary>Answer</summary>
 
    Concurrent committers wait for one shared fsync. One commit per fsync caps at ~1,000/s; 50
@@ -1314,7 +1315,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-9. [Senior] Walk through the write and read paths of an LSM-tree.
+8. [Senior] Walk through the write and read paths of an LSM-tree.
    <details><summary>Answer</summary>
 
    Write: WAL append (+ fsync policy), sorted memtable; when full, freeze it, new WAL, write an
@@ -1329,22 +1330,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-10. [Senior] What is in an SSTable, and why is its index sparse?
-    <details><summary>Answer</summary>
-
-    Sorted, checksummed (often compressed) data blocks, an index of each block's first key and
-    offset, a bloom filter and a footer. Sorted order means you only need the right block: one
-    entry per 4 KB block instead of per key (~40× less RAM at 100-byte records), at most one block
-    read per file.
-
-    **Follow-up:** Why checksum each block instead of the whole SSTable? — A read touches one block
-    and must verify exactly what it read without reading the file; a corrupt block is then
-    localized, so the engine can fail one read or repair one block from a replica instead of
-    discarding the file.
-
-    </details>
-
-11. [Staff] Leveled vs size-tiered compaction?
+9. [Staff] Leveled vs size-tiered compaction?
     <details><summary>Answer</summary>
 
     Leveled: one non-overlapping sorted run per level, levels ~10× apart; WA ~10–30, space ~1.1,
@@ -1359,7 +1345,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-12. [Staff] Estimate leveled write amplification for fan-out 10 and 4 levels.
+10. [Staff] Estimate leveled write amplification for fan-out 10 and 4 levels.
     <details><summary>Answer</summary>
 
     WAL 1 + flush 1 + 3 level moves × (f/2 to f) = 3 × (5 to 10): total ~17–32. Measured 14.5–15.8
@@ -1372,7 +1358,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-13. [Senior] When can a tombstone be dropped? What is `gc_grace_seconds` for?
+11. [Senior] When can a tombstone be dropped? What is `gc_grace_seconds` for?
     <details><summary>Answer</summary>
 
     Only when no older file below can hold the key; otherwise the old value resurrects (our
@@ -1387,7 +1373,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-14. [Staff] How does an LSM-tree give a reader a consistent snapshot without locks, and what does
+12. [Staff] How does an LSM-tree give a reader a consistent snapshot without locks, and what does
     holding one for a day cost?
     <details><summary>Answer</summary>
 
@@ -1408,7 +1394,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-15. [Senior] Derive the bloom filter FPR and optimal k. Bits per key for 1%?
+13. [Senior] Derive the bloom filter FPR and optimal k. Bits per key for 1%?
     <details><summary>Answer</summary>
 
     A bit stays 0 with probability $e^{-kn/m}$; FPR $= (1-e^{-kn/m})^k$, minimized at
@@ -1422,7 +1408,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-16. [Staff] RAM for the filters and index of a 1-billion-key LSM-tree with 100-byte records?
+14. [Staff] RAM for the filters and index of a 1-billion-key LSM-tree with 100-byte records?
     <details><summary>Answer</summary>
 
     Bloom at 10 bits/key: 1.25 GB. Index: 100 GB / 4 KB = 25M blocks × ~30 B = 0.75 GB. ~2 GB per
@@ -1435,7 +1421,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-17. [Senior] Height of a B+tree for 1 billion keys with 16 KB pages?
+15. [Senior] Height of a B+tree for 1 billion keys with 16 KB pages?
     <details><summary>Answer</summary>
 
     Fan-out ~500–1,000. With 100 keys per leaf: $10^7$ leaves, $\lceil \log_{500} 10^7 \rceil = 3$
@@ -1449,7 +1435,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-18. [Senior] Why are B+tree leaves ~69% full after random inserts? What do you do about it?
+16. [Senior] Why are B+tree leaves ~69% full after random inserts? What do you do about it?
     <details><summary>Answer</summary>
 
     Pages are half full after a split and fill until the next; the average is $\ln 2 \approx 69.3\%$
@@ -1463,21 +1449,24 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-19. [Staff] Why does InnoDB need a doublewrite buffer if it has a redo log?
+17. [Staff] Why does InnoDB need a doublewrite buffer if it has a redo log?
     <details><summary>Answer</summary>
 
     Redo records modify a page and assume the base page is intact; a torn 16 KB page is neither
     old nor new. The doublewrite copy, synced before the in-place write, restores the page, then
     redo applies. PostgreSQL logs full page images instead.
 
-    **Follow-up:** Why is the doublewrite area cheap compared with the in-place writes it protects?
-    — Pages are first written as one sequential batch to the doublewrite area and synced once, then
-    scattered to their homes; the extra cost is mostly bandwidth, not seeks. Engines on storage with
-    atomic page-sized writes can turn it off.
+    **Follow-up:** The power cut tears a page *inside the doublewrite area*; is that page lost? —
+    No: the in-place write starts only after the doublewrite batch is synced, so if the doublewrite
+    copy is torn (its checksum fails) the home page was never touched and is still the old,
+    intact version; recovery uses it and redo brings it forward. Exactly one of the two copies can
+    be torn at any time, which is the whole trick; it is also why the doublewrite area may be
+    disabled on storage with atomic page-sized writes, and why its cost is one sequential batch,
+    not extra seeks.
 
     </details>
 
-20. [Staff] How does LMDB commit without a WAL, and what does it cost?
+18. [Staff] How does LMDB commit without a WAL, and what does it cost?
     <details><summary>Answer</summary>
 
     Copy-on-write: copy the leaf and every ancestor, then atomically publish the new root; a crash
@@ -1493,7 +1482,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-21. [Staff] A B+tree engine uses STEAL and NO-FORCE. Why does that require both undo and redo, and
+19. [Staff] A B+tree engine uses STEAL and NO-FORCE. Why does that require both undo and redo, and
     what do compensation log records add?
     <details><summary>Answer</summary>
 
@@ -1515,7 +1504,30 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-22. [Staff] PostgreSQL's WAL is redo-only. How does it survive STEAL without an undo pass, and what
+20. [Staff] Loser T1's insert split a B+tree leaf, and committed T2 then inserted into the new
+    page. How does ARIES roll T1 back without destroying T2's key?
+    <details><summary>Answer</summary>
+
+    It must not undo the split page by page: rebuilding the old leaf would orphan T2's committed
+    key. ARIES/IM runs the split (a structure modification) as a **nested top action**: ordinary
+    log records, then a dummy CLR whose undoNextLSN points to T1's record from before the split, so
+    rollback skips the split and the tree keeps its new shape (valid, just with one more page). T1's
+    insert is undone **logically**: "delete key K", re-traversing the tree to wherever K now lives,
+    with a CLR for the page actually changed. Redo stays page-oriented, so repeating history still
+    needs no tree traversal (section 13; splits in section 9).
+
+    **Follow-up:** The crash hits halfway through the split, before the dummy CLR is written. What
+    does recovery do, and why can no committed transaction have used the half-split pages? — Redo
+    repeats the partial split; undo sees ordinary undoable records (no dummy CLR yet) and reverses
+    them page by page, restoring the pre-split tree, then logically undoes T1's earlier work. That
+    is safe only because an unfinished SMO is isolated: ARIES/IM serializes SMOs with a tree latch
+    and marks pages under modification, so other transactions wait rather than insert into a page
+    whose split may still be undone. InnoDB gets the same guarantee because a split lives inside
+    one mini-transaction, whose redo is applied all-or-nothing.
+
+    </details>
+
+21. [Staff] PostgreSQL's WAL is redo-only. How does it survive STEAL without an undo pass, and what
     does that cost?
     <details><summary>Answer</summary>
 
@@ -1535,7 +1547,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-23. [Staff] LSM or B+tree for (a) 1M metric points/s, (b) a ledger with range queries per account,
+22. [Staff] LSM or B+tree for (a) 1M metric points/s, (b) a ledger with range queries per account,
     (c) "was this URL crawled?" over 10 billion keys?
     <details><summary>Answer</summary>
 
@@ -1551,7 +1563,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-24. [Senior] Why do column stores scan 10× fewer bytes, and why are they bad at OLTP?
+23. [Senior] Why do column stores scan 10× fewer bytes, and why are they bad at OLTP?
     <details><summary>Answer</summary>
 
     Only the queried columns are read (4.0 of 9.6 MB) and single-typed columns encode well
@@ -1566,7 +1578,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-25. [Staff] p99 reads on Cassandra doubled over a month, traffic unchanged. What do you check?
+24. [Staff] p99 reads on Cassandra doubled over a month, traffic unchanged. What do you check?
     <details><summary>Answer</summary>
 
     Tombstones scanned per read (deletes, TTLs, queue-like use), SSTables per read and pending
@@ -1581,7 +1593,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-26. [Staff] A team switches MySQL primary keys from auto-increment to UUIDv4. What happens?
+25. [Staff] A team switches MySQL primary keys from auto-increment to UUIDv4. What happens?
     <details><summary>Answer</summary>
 
     Rows are clustered by primary key, so inserts hit random leaves: more splits, ~69% fill, every
@@ -1594,7 +1606,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-27. [Principal] A 300 TB replicated LSM cluster dominates your storage bill. Where do you look?
+26. [Principal] A 300 TB replicated LSM cluster dominates your storage bill. Where do you look?
     <details><summary>Answer</summary>
 
     Space amp by level and table (obsolete versions, tombstones, tiered duplicates), compression
@@ -1610,7 +1622,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-28. [Principal] A product wants analytics on data at most 10 seconds old, over the OLTP database.
+27. [Principal] A product wants analytics on data at most 10 seconds old, over the OLTP database.
     HTAP or CDC into a warehouse?
     <details><summary>Answer</summary>
 
@@ -1630,7 +1642,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-29. [Principal] An OLTP database must be serving again within 30 seconds of a host crash. What sets
+28. [Principal] An OLTP database must be serving again within 30 seconds of a host crash. What sets
     crash-recovery time, and what would you build?
     <details><summary>Answer</summary>
 
@@ -1650,7 +1662,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-30. [Principal] A team proposes writing its own storage engine for a new product. When do you say
+29. [Principal] A team proposes writing its own storage engine for a new product. When do you say
     yes?
     <details><summary>Answer</summary>
 
@@ -1669,7 +1681,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-31. [Principal] How do you migrate production from one storage engine to another with no downtime?
+30. [Principal] How do you migrate production from one storage engine to another with no downtime?
     <details><summary>Answer</summary>
 
     Replicate or dual-write into the new engine (CDC), bulk-load history, verify with continuous
@@ -1692,9 +1704,11 @@ Answer each one out loud in under two minutes, then open the answer.
    `_commit_manifest` not save you?
    <details><summary>Observed</summary>
 
-   The crash-recovery lines fail: the manifest can now name an SSTable whose bytes were still in
-   the page cache, so after a simulated power cut recovery dies with an `IOError` (`bad footer`).
-   The directory sync makes the *name* durable, not the file's contents.
+   Sections 1–3 pass, then the check dies at the first trial of section 4 with an uncaught
+   `OSError: sst-000011.sst: bad footer` raised by `open_sstable` inside `_recover`: no section-4
+   line (or any later one) is printed and the run exits non-zero. The manifest named an SSTable
+   whose bytes were still in the page cache at the power cut. The directory sync makes the
+   *name* durable, not the file's contents; a real engine would refuse to start the same way.
 
    </details>
 2. **Break it (torn tail).** In `LSMTree._recover`, replace the final `self.flush()` with code that
@@ -1702,9 +1716,11 @@ Answer each one out loud in under two minutes, then open the answer.
    wrong, which acknowledged writes are lost, and why only after a *second* crash.
    <details><summary>Observed</summary>
 
-   A few of the 120 recoveries become wrong. The writes acknowledged after the first recovery
-   were appended behind a torn or garbage tail; the second replay stops at the bad CRC and drops
-   them.
+   (Change tried: point `self.wal_name` at the newest replayed WAL instead of flushing.) Two
+   lines fail: "fsync every write: recover == all acked writes" (3 of 120 crashes wrong) and
+   "periodic fsync every 8 writes" (2 of 120 wrong); the torn-tail line still passes. Each trial
+   crashes twice: writes acknowledged after the first recovery were appended *behind* a torn or
+   garbage tail, so the second replay stops at the bad CRC and drops them.
 
    </details>
 3. **Break it (separator).** In `BPlusTree._split_leaf`, return `node.keys[-1]` instead of
@@ -1712,9 +1728,11 @@ Answer each one out loud in under two minutes, then open the answer.
    into the wrong leaf?
    <details><summary>Observed</summary>
 
-   Every B+tree check fails with hundreds of mismatches: the separator must be the smallest key
-   of the right page, otherwise the key equal to it is routed to the left page, which no longer
-   holds it.
+   The four "== dict, invariants every 400 ops" lines fail (orders 3/4/5/32: 413, 279, 254 and
+   252 mismatches; 7,011, 4,021, 2,962 and 1,013 invariant violations). The fill-factor, height,
+   bulk-load and no-rebalance lines still pass: they never look a key up through a split. The
+   separator must be the smallest key of the right page; with `node.keys[-1]` a key equal to it
+   is routed left, to a page that no longer holds it.
 
    </details>
 4. **Break it (recLSN).** In `ARIES.recover`'s analysis loop, replace
@@ -1722,26 +1740,53 @@ Answer each one out loud in under two minutes, then open the answer.
    `recovery_check.py` lines fail and why the *first* LSN matters.
    <details><summary>Observed</summary>
 
-   The random-crash lines fail (293 of the 500 trials end wrong). recLSN must be the first LSN
-   that dirtied the page since it was last written; overwriting it with a later LSN makes redo
-   skip earlier committed changes that existed only in the lost buffer pool.
+   Four lines fail: the scenario's "redo from min recLSN ..." (redo starts at LSN 8 instead of 2,
+   2 redone and 1 skipped instead of 3 and 3; in this small history every skipped change was
+   already on disk, so "recovered == T1's writes only" still passes by luck); both random-crash
+   lines ("recovered == committed writes", 293 of 500 trials wrong, and "crashes during recovery
+   are recovered from too"); and "physical before/after images: even redo WITHOUT the pageLSN
+   test" (72 wrong): idempotent images do not help when redo never *visits* the change. recLSN
+   must be the first LSN that dirtied the page since it was last written; a later one makes redo
+   skip committed changes that existed only in the lost pool.
 
    </details>
 5. **Monkey.** Give each LSM level its own bloom bits per key (same total memory as 10 bits/key,
-   more on small levels) and beat the uniform allocation on absent-key I/O.
+   more on small levels) and beat the uniform allocation on absent-key I/O. *Success:* on
+   `compare.py`'s leveled tree (runs of 70, 70, 202, 2,569 and 20,000 keys) uniform 10 bits/key
+   measures 0.050 blocks per absent get (0.041 predicted); the optimal allocation ($p_j \propto
+   n_j$: ~21, 21, 19, 14 and 9.4 bits/key) predicts 0.013, ~3.2× fewer. Reach ≤ 0.025 measured
+   over 5,000 absent keys with total filter bits within 1% of uniform.
 6. **Block cache.** Add an LRU block cache to `LSMTree`; with Zipf-distributed gets, plot reads
-   per get vs cache size, and check that cached reads return the same values.
+   per get vs cache size, and check that cached reads return the same values. *Success:* 0
+   mismatches vs the model over 20,000 Zipf(0.99) gets on the same tree (2,383 blocks); reference
+   block reads per get: 1.02 without a cache, 0.83 / 0.63 / 0.53 / 0.36 with 1% / 5% / 10% / 25%
+   of the blocks cached (an offline LRU replay of the block trace). Match within ±0.03.
 7. **Range tombstones.** Implement `delete_range(lo, hi)` as one record honoured by gets, scans
-   and compaction; add a dict-reference check with random range deletes.
+   and compaction; add a dict-reference check with random range deletes. *Success:* 0 mismatches
+   over 10,000 ops with 2% range deletes (leveled and tiered); a 1,000-key range delete writes 1
+   record, not 1,000; no range tombstone survives a compaction into the bottom level.
 8. **Prefix compression.** Store block keys as (shared prefix length, suffix) with a full key
    every 16 entries (LevelDB's restart points); measure the saving on `user%07d` keys.
+   *Success:* round-trip equality on every block, and key bytes (with their 2-byte lengths) down
+   ~67% on every 7th `user%07d` key (371 KB → 122 KB with 1-byte varint lengths); point gets still
+   read one block.
 9. **Key-value separation (WiscKey).** Move values ≥ 256 bytes to a value log with its own
-   garbage collection; measure write amplification for 1 KB values before and after.
+   garbage collection; measure write amplification for 1 KB values before and after. *Success:*
+   for 3,000 keys loaded then overwritten 6,000 times with 1 KB values (64 KB memtable, 4 KB
+   blocks), the reference is 8.35× today (7.34× without the WAL); with the value log as the WAL
+   expect ~1.06× before GC, and ≤ 2.5× with GC at 50% garbage (each pass copies one live byte per
+   byte reclaimed, so ~2 + 0.06); == dict throughout.
 10. **Time-window compaction.** Compact only within time buckets and delete whole files past a
-   TTL; show compaction write amplification near 1 on a metrics-like workload.
+   TTL; show compaction write amplification near 1 on a metrics-like workload. *Success:* 30,000
+   time-ordered keys (40-byte values) cost 4.79× (leveled) and 5.39× (tiered) excluding the WAL
+   today; reach ≤ 1.3× and show that expiring a bucket deletes files without rewriting any byte.
 11. **Savepoints.** Add `savepoint(txn)` and `rollback_to(txn, sp)` to `aries.py` using the same
     CLR machinery (ARIES' partial rollbacks); extend `crash_test` so transactions sometimes roll
     back to a savepoint and continue, and keep 0 wrong under the existing crash counts.
+    *Success:* "recovered == committed writes" still 0 wrong over ≥ 1,500 crashes with ≥ 20% of
+    transactions using a partial rollback; each partial rollback writes exactly one CLR per undone
+    update, and a crash during it never undoes a change twice (the CLR count never exceeds the
+    number of updates).
 12. **Design: the storage layer of a metrics system.** For
     [`../interviews/16-metrics-monitoring.md`](../interviews/16-metrics-monitoring.md), write a
     one-page design doc with the [`../principal/`](../principal/) template: engine, encoding
@@ -1749,7 +1794,9 @@ Answer each one out loud in under two minutes, then open the answer.
     active series at 10-second resolution.
     Success criteria:
     - ingest rate derived and stated (10 million series / 10 s = 1 million points/s), with
-      bytes per point within 2× of Gorilla's ~1.37 and disk per day computed from it;
+      bytes per point within 2× of Gorilla's ~1.37 and disk per day computed from it
+      (reference: $10^6 \times 1.37 \times 86{,}400 \approx 118$ GB/day, ~3.5 TB per replica for
+      30 days);
     - names the compaction and retention choice (time-window blocks, whole-file drops) and its
       write amplification;
     - RAM per node for indexes, head blocks and caches, with the arithmetic;
@@ -1760,9 +1807,13 @@ Answer each one out loud in under two minutes, then open the answer.
     tombstones a read can hit in the worst case.
     Success criteria:
     - partition key and clustering order serve "latest 50" with one partition read;
-    - a worst-case tombstone bound per read, derived from the bucket size and the delete pattern;
+    - a worst-case tombstone bound per read, derived from the bucket size and the delete pattern
+      (reference: Discord's buckets span 10 days; Cassandra warns at 1,000 tombstones per read and
+      aborts it at 100,000 by default, so a bulk delete larger than that inside one bucket must
+      become a partition-level or range tombstone);
     - names the trade-off between bucket size, partition count and read fan-out;
-    - `gc_grace_seconds` (or equivalent) tied to the repair schedule;
+    - `gc_grace_seconds` (or equivalent) tied to the repair schedule (default 10 days: repair
+      must complete more often than that);
     - a rollback plan for the key-design migration, and scores >= 3 on each signal of
       [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
@@ -1786,7 +1837,9 @@ Answer each one out loud in under two minutes, then open the answer.
 - Mohan, Haderle, Lindsay, Pirahesh & Schwarz, *ARIES: A Transaction Recovery Method Supporting
   Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging*, ACM TODS, 1992;
   Härder & Reuter, *Principles of Transaction-Oriented Database Recovery*, ACM Computing Surveys,
-  1983 (STEAL/FORCE); Antonopoulos et al., *Constant Time Recovery in Azure SQL Database*, VLDB
+  1983 (STEAL/FORCE); Mohan & Levine, *ARIES/IM: An Efficient and High Concurrency Index
+  Management Method Using Write-Ahead Logging*, SIGMOD 1992 (nested top actions for B+tree
+  splits); Antonopoulos et al., *Constant Time Recovery in Azure SQL Database*, VLDB
   2019; PostgreSQL documentation, *WAL Internals*:
   <https://www.postgresql.org/docs/current/wal-internals.html>.
 - Huang et al., *TiDB: A Raft-based HTAP Database*, VLDB 2020.

@@ -461,6 +461,12 @@ class RaftNode:
         return (m.last_log_term, m.last_log_index) >= (self.last_term(), self.last_index())
 
     def _on_request_vote(self, src: str, m: RequestVote) -> None:
+        """RequestVote receiver (Fig. 2): adopt a higher term, then grant iff m.term ==
+        currentTerm, votedFor in (None, candidate) and _log_up_to_date(m); on a grant persist
+        votedFor and reset the election timer. Always replies RequestVoteReply(term, granted).
+        Lease mode: ignore it while a leader was heard within a minimum election timeout.
+        README sections 5 and 7; graded by check sections 1-4 (Election Safety, Leader
+        Completeness, the election-restriction negative control)."""
         if m.term > self.current_term:
             if self.cfg.read_mode == "lease" and (
                     self.state == LEADER
@@ -559,6 +565,12 @@ class RaftNode:
         return True
 
     def _on_append_entries(self, src: str, m: AppendEntries) -> None:
+        """AppendEntries receiver (Fig. 2 steps 1-5): reject a stale term; reject unless the
+        log holds prev_index with prev_term (hint = first index of the conflicting term);
+        truncate only at the first entry whose term differs (a delayed or duplicated RPC must
+        never cut acknowledged entries), append the rest, set commitIndex = min(leaderCommit,
+        last new index). Replies with match = prev_index + len(entries). README section 6;
+        graded by check sections 1-3 (Log Matching, State Machine Safety, convergence)."""
         if not self._accept_leader(m):
             self.net.send(self.id, src, AppendEntriesReply(
                 self.current_term, False, 0, 0, m.round, m.sent_at))

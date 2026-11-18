@@ -27,7 +27,10 @@ over seeded random trials. Negative controls show that the broken variants fail.
      treatment; peeking false positives == the grid recursion == simulation (and are far
      above 5%: negative control); Pocock/O'Brien-Fleming constants == published tables;
      CUPED variance == (1 - rho^2) x plain, unbiased, while an in-experiment covariate erases
-     the effect (negative control); the sample-size formula delivers 80% power
+     the effect (negative control); the sample-size formula delivers 80% power; the delta-method
+     variance of a per-page-view ratio == its simulated spread, while a per-page-view binomial
+     SE inflates A/A false positives (negative control); Benjamini-Hochberg == adjusted-p
+     reference and holds the FDR, while 20 uncorrected metrics find false wins (negative control)
 
 Run:
     python observability/observability_check.py
@@ -41,11 +44,12 @@ import time
 
 from events import (NEEDLE_CUSTOMER, dynamic_sample, estimate_counts, exact_counts,
                     find_needle, make_events, uniform_sample)
-from experiments import (assign, boundaries, chi2_sf, crossing_probability, cuped_experiments,
-                         false_positive_rate, group_sequential_constant, independence_test,
-                         normal_cdf, peeking_simulation, power_simulation,
-                         required_sample_size, srm_scenario, srm_test, two_look_reference,
-                         variance_of)
+from experiments import (assign, benjamini_hochberg, bh_adjusted, boundaries, chi2_sf,
+                         crossing_probability, cuped_experiments, false_positive_rate,
+                         group_sequential_constant, independence_test,
+                         multiple_metrics_simulation, normal_cdf, peeking_simulation,
+                         power_simulation, ratio_aa_experiments, required_sample_size,
+                         srm_scenario, srm_test, two_look_reference, variance_of)
 from gorilla import bits_per_point, bits_to_float, decode, encode, float_to_bits, \
     realistic_series
 from logs import FullTextIndex, LabelIndex, grep, make_logs, naive_scrub, scrub, scrub_quality
@@ -535,7 +539,7 @@ def check_experiments():
 
     rows, ok, cover, estimates = [], True, 0, []
     for rho in (0.0, 0.5, 0.7, 0.9):
-        runs = cuped_experiments(rho, seed=int(rho * 10))
+        runs = cuped_experiments(rho, reps=2000, seed=100 + int(rho * 10))
         ratio = variance_of([r["cuped"] for r in runs]) / variance_of([r["plain"] for r in runs])
         ok &= abs(ratio - (1 - rho * rho)) < 0.02 + 0.12 * (1 - rho * rho)
         rows.append(f"rho {rho}: {ratio:.2f} vs {1 - rho * rho:.2f}")
@@ -546,8 +550,8 @@ def check_experiments():
     se_mean = math.sqrt(variance_of(estimates) / total)
     report("CUPED stays unbiased and its 95% intervals cover the true effect",
            abs(mean_est - 0.3) < 3 * se_mean and 0.93 <= cover / total <= 0.97,
-           f"mean of {total:,} estimates {mean_est:.3f} +- {se_mean:.3f} (truth 0.300), "
-           f"coverage {cover / total:.1%}")
+           f"mean of {total:,} estimates {mean_est:.4f} +- {se_mean:.4f} (truth 0.300, "
+           f"{(mean_est - 0.3) / se_mean:+.1f} sigma), coverage {cover / total:.1%}")
     bad = cuped_experiments(0.7, post_treatment=True)
     mean_bad = sum(r["cuped"] for r in bad) / len(bad)
     report("negative control: an in-experiment covariate erases the effect it mediates",
@@ -561,6 +565,46 @@ def check_experiments():
            abs(pw - 0.8) < 0.07 and abs(pw_c - 0.8) < 0.07,
            f"n = {n}/arm (16 s^2/d^2 = 400): power {pw:.2f}; CUPED at rho 0.7, n = {n_cuped}: "
            f"{pw_c:.2f}")
+
+    runs = ratio_aa_experiments(experiments=400)
+    ratios = [r[k] for r in runs for k in ("r_t", "r_c")]
+    spread = variance_of(ratios)
+    delta_var = sum(r[k] for r in runs for k in ("var_t", "var_c")) / len(ratios)
+
+    def aa_false_positives(key):
+        return sum(abs(r["r_t"] - r["r_c"]) / math.sqrt(r[f"{key}_t"] + r[f"{key}_c"])
+                   > 1.959964 for r in runs) / len(runs)
+
+    fp_delta, fp_naive = aa_false_positives("var"), aa_false_positives("naive")
+    sigma_fp = math.sqrt(0.05 * 0.95 / len(runs))
+    report("delta method: variance of a per-page-view ratio == its spread over 800 simulated "
+           "arms; A/A false positives ~5%",
+           abs(delta_var / spread - 1) < 3 * math.sqrt(2 / len(ratios))
+           and abs(fp_delta - 0.05) < 3 * sigma_fp,
+           f"delta / empirical variance {delta_var / spread:.3f}; A/A false positives "
+           f"{fp_delta:.1%} over {len(runs)} tests")
+    naive_ratio = math.sqrt(sum(r["naive_t"] for r in runs) / len(runs) / delta_var)
+    report("negative control: treating page views as independent trials inflates A/A false "
+           "positives", fp_naive > 0.05 + 6 * sigma_fp,
+           f"binomial SE is {naive_ratio:.2f}x the delta-method SE: {fp_naive:.1%} false "
+           f"positives")
+
+    rng, same = random.Random(91), True
+    for _ in range(2000):
+        m = rng.randrange(1, 30)
+        p = [rng.random() ** rng.choice((1, 3)) for _ in range(m)]
+        q = rng.choice((0.01, 0.05, 0.1))
+        same &= benjamini_hochberg(p, q) == [i for i, a in enumerate(bh_adjusted(p)) if a <= q]
+    mm = multiple_metrics_simulation()
+    report("Benjamini-Hochberg == adjusted-p reference (2,000 random sets); FDR <= q, power "
+           "above Bonferroni", same and mm["bh"]["fdr"] <= 0.05 + 3 * math.sqrt(0.05 / 2000)
+           and mm["bh"]["power"] > mm["bonf"]["power"] + 0.05,
+           f"20 metrics, 4 real: FDR {mm['bh']['fdr']:.1%}, power {mm['bh']['power']:.0%} vs "
+           f"Bonferroni {mm['bonf']['power']:.0%}")
+    report("negative control: 20 uncorrected metrics at 5% 'find' a false win in most experiments",
+           mm["none"]["fwer"] > 0.4, f"P(any false win) {mm['none']['fwer']:.0%} "
+                                     f"(1 - 0.95^16 = {1 - 0.95 ** 16:.0%}), FDR "
+                                     f"{mm['none']['fdr']:.1%}")
 
 
 def main():

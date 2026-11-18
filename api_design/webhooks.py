@@ -48,7 +48,11 @@ def sign_header(secrets: Sequence[bytes], timestamp: int, payload: bytes) -> str
 
 def verify(secret: bytes, header: str, payload: bytes, now: int,
            tolerance: int = TOLERANCE_S) -> Tuple[bool, str]:
-    """The receiver's check. Returns (ok, reason)."""
+    """The receiver's check of a `t=<unix>,v1=<hex>[,v1=<hex>]` header against the raw payload.
+    Returns (ok, reason): ok only if the header parses, |now - t| <= tolerance (replay window)
+    and SOME v1 equals HMAC-SHA256(secret, f"{t}.{payload}"), compared in constant time (two v1
+    values allow secret rotation). Stripe's scheme. Graded by README section 7 and the check
+    lines "valid signatures accepted ...", "timestamp tolerance ..." and "secret rotation ..."."""
     try:
         parts = [p.split("=", 1) for p in header.split(",")]
         timestamp = int(next(v for k, v in parts if k == "t"))

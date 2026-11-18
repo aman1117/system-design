@@ -354,8 +354,8 @@ def fig_security_plane():
     a.grid(True, which="both", alpha=0.3)
 
     grid = np.logspace(-1, 3.7, 120)
-    for life, label, color in ((1.0, "1 h (short-lived workload certs)", "tab:red"),
-                               (24.0, "24 h (SPIFFE-style SVIDs)", "tab:orange"),
+    for life, label, color in ((1.0, "1 h (SPIRE default X.509-SVID)", "tab:red"),
+                               (24.0, "24 h (Istio default workload cert)", "tab:orange"),
                                (2160.0, "90 days (public web PKI)", "tab:blue")):
         b.plot(grid, [100 * dg.cert_expiry_formula(d, life, 0.5) for d in grid], color=color,
                label=f"lifetime {label}")

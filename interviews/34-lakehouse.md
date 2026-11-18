@@ -226,7 +226,7 @@ prints one:
 | Streaming append | 1.16 M events/s peak | Stream writers, 1-minute commits | Append-only, no conflicts |
 | CDC upsert | 200k changes/s peak | MERGE every 5 min, merge-on-read | Key column scan + small writes |
 | Time travel | Rare | Old snapshot's metadata | Metadata reads only |
-| Erasure | ~10k users/month | Identity delete + deletion vectors + monthly purge | Section 6.5 |
+| Erasure | ~10k users/month | Identity delete + deletion vectors + rolling 21-day purge (bronze change logs age out at 21 days) | Section 6.5 |
 
 ## 5. High-level design
 
@@ -498,7 +498,8 @@ hit recent orders, the 10% tail (150k random keys) touches essentially every fil
 | Record-level index (Hudi-style) | Key → file index makes position deletes direct | Small | Small | Upsert-heavy tables, extra index to maintain |
 | Keep state elsewhere | OLTP replica or KV store serves current state; lake gets periodic snapshots | Snapshot cost | Fresh only per snapshot | When minute-level CDC mirrors are not needed |
 
-**Choice: append the raw change log to bronze (cheap, complete history), then MERGE every 5
+**Choice: append the raw change log to bronze (cheap, replayable; kept 21 days because it holds
+every historical version of personal rows, section 6.5), then MERGE every 5
 minutes into silver with merge-on-read deletion vectors, and compact hourly** to fold deletes
 back into files (Iceberg format v2 introduced row-level delete files, v3 deletion vectors).
 Columnar storage is what makes this work: locating rows reads one 8-byte column, not 2 TB.
@@ -544,13 +545,38 @@ day they were active, so a monthly batch touches nearly every file of the 3.1 PB
 erasure queue, applied daily with deletion vectors (invisible within 24 h); rewrite each day's
 partition every 21 days on a rolling schedule (1/21 of the table per day); expire snapshots 7
 days after a rewrite, so deleted bytes are physically gone within 21 + 7 = 28 days, inside the
-30-day promise. The arithmetic says compute is not the problem: rewriting 3.1 PB every 21 days is
-~4.4 PB a month, ~24,500 vCPU-hours at 50 MB/s per vCPU, ~\$1,200. **Storage of superseded files
-is:** at any moment 7/21 of the table (~1 PB) waits for expiry, ~\$14k/month, which is why the
-retention window after purge rewrites is the lever. And **time travel is in tension with
+30-day promise. The arithmetic says rewrite compute is not the problem: rewriting 3.1 PB every 21
+days is ~4.4 PB a month, ~24,500 vCPU-hours at 50 MB/s per vCPU, ~\$1,200. **Where the
+rewritten bytes live is.** The rolling purge reads every partition, so if partitions older than
+90 days sat in infrequent access (2.7 of 3.1 PB), it would retrieve 4.4 × 2.7/3.1 ≈ **3.85 PB a
+month at \$10/TB ≈ \$38k** in retrieval fees, more than the ~\$23k/month the tier saves
+(2.7 PB × \$8.5/TB), and each rewrite resets object age, so age-based lifecycle rules would never
+fire anyway. So **purge-eligible tables stay in Standard**; infrequent access is for data outside
+erasure scope (anonymized history, see below, and tables without personal data). The
+alternative, re-clustering cold partitions by `hash(user_sk)` bucket so a purge rewrites only the
+buckets holding erased users, helps only with far more buckets than erasures per pass: ~7,000
+users per 21-day pass, if active that day, hit  - e^{-7{,}000/4{,}200} \approx 81\%$ of a day's
+4,200 one-GB bucket files, so it is a weaker lever here.
+**Storage of superseded files** is the other cost: at any moment 7/21 of the table (~1 PB) waits
+for expiry, ~\$21.7k/month in Standard, which is why the retention window after purge rewrites
+is the lever. And **time travel is in tension with
 erasure:** a snapshot kept for 90 days, or a tag pinned for ML reproducibility, keeps deleted
 users' rows alive. Retention is therefore a legal decision; tags for long reproducibility go on
 tables without personal data, or are re-created after each purge.
+
+**What the erasure job must cover (from lineage, not from memory).** Every table tagged with
+`user_sk` or `pii`, discovered through lineage: `identity.users` (row delete); silver events and
+CDC mirrors (deletion vectors + rolling purge); **bronze CDC change logs**, which append every
+historical version of a customer row "forever" and so escape a purge that only targets silver:
+give bronze change logs a 21-day retention (they exist to replay recent merges into silver, which
+holds current state) so with 7-day expiry they are gone in 28 days, or include them in the purge set;
+Kafka topics (7-day retention, so they age out); gold tables at user grain and ML feature
+tables (purge, or rebuild from purged silver); exports and query-result caches (TTL); and
+backups (crypto-shredding of per-user keys where restores are possible). The job fails closed:
+a new table carrying `user_sk` without an erasure policy blocks its producer's deployment.
+**Anonymize old history** (drop `user_sk` and coarsen IP and device after 90 days, if legal
+agrees it is no longer personal data) to take 2.7 PB out of erasure scope, so it can move to
+infrequent access and leave the purge loop.
 
 ## 7. Scaling and evolution
 
@@ -616,27 +642,30 @@ infrequent access plus \$10/TB retrieved, \$0.0004 per 1,000 GETs; compute ~\$0.
 
 | Component | Arithmetic | \$/month |
 |---|---|---|
-| Storage, hot | Last 90 days of events (0.38 PB) + CDC (0.4 PB) + derived (0.5 PB) = 1.28 PB × \$21/TB | ~26,900 |
-| Storage, infrequent access | Older events 2.7 PB × \$12.5/TB | ~33,800 |
-| Retrieval of infrequent-access data | ~20 TB/day of old partitions scanned × \$10/TB × 30 | ~6,000 |
-| Interactive compute | ~450 vCPU average (autoscaled) × \$0.05 × 730 | ~16,400 |
-| ETL compute | ~200 vCPU average × \$0.05 × 730 | ~7,300 |
+| Storage, events (purge-eligible, so Standard: section 6.5) | 3.1 PB × \$21/TB | ~65,100 |
+| Storage, CDC mirrors + derived | (0.4 + 0.5) PB × \$21/TB | ~18,900 |
+| Interactive compute | ~255 vCPU average consumed (1.1 PB/day of dashboard + ad hoc scans ÷ 50 MB/s), provisioned at ~450 average (1.75x: warm minimum per isolated cluster, autoscaling lag behind the 3x business-hours peak, 70% target at peak) × \$0.05 × 730 | ~16,400 |
+| ETL compute | ~116 vCPU consumed (0.5 PB/day), ~200 provisioned (1.7x: skew, retries, nightly window) × \$0.05 × 730 | ~7,300 |
 | Streaming, CDC merges, compaction, maintenance | ~300 vCPU × \$0.05 × 730 | ~11,000 |
 | Kafka and CDC connectors | Estimate | ~12,000 |
 | Object-store requests | ~2 × 10^8 GETs/day × \$0.0004/1,000 × 30 + PUTs | ~2,500 |
 | Catalog, governance, lineage services | Estimate | ~4,000 |
-| Erasure purge | Rewrite compute ~\$1,200 + ~1 PB of superseded files awaiting expiry (section 6.5) | ~15,000 |
-| **Total** | | **~\$135,000** |
+| Erasure purge | Rewrite compute ~\$1,200 + ~1.03 PB of superseded files awaiting expiry × \$21/TB ≈ \$21.6k (section 6.5) | ~23,000 |
+| **Total** | | **~\$160,000** |
 
 **Per TB scanned:** 1.6 PB/day × 30 = 48,000 TB/month; query compute alone is
-$(16{,}400 + 7{,}300) / 48{,}000 \approx \$0.50$ per TB, and the whole platform ~\$2.80 per TB
+$(16{,}400 + 7{,}300) / 48{,}000 \approx \$0.50$ per TB, and the whole platform ~\$3.30 per TB
 scanned. For comparison, BigQuery's on-demand list price is \$6.25 per TiB scanned (2023 onward).
 
-**Levers, in order:** (1) retention and tiering (all-standard storage would be ~\$84k instead of
-~\$61k, but tier only partitions that access logs show are cold, or retrieval fees eat the
-saving); (2) layout and compaction (without compaction, request costs grow ~30x and scans slow);
-(3) gold aggregates and the snapshot-keyed result cache for dashboards; (4) autoscaling and spot
-capacity for ETL; (5) chargeback, because teams that see their \$ per query fix their queries.
+**Levers, in order:** (1) take history out of erasure scope, then tier it: anonymizing events
+older than 90 days (if legal agrees) lets 2.7 PB move to infrequent access, saving 2.7 PB ×
+\$8.5/TB ≈ \$23k/month, but only for partitions access logs show are cold, or retrieval fees eat
+the saving; tiering purge-eligible data instead *costs* ~\$15k/month net (\$38k of purge retrieval
+against \$23k saved); (2) the post-purge expiry window (7 → 1 day cuts superseded storage from
+~\$21.6k to ~\$3k, at the cost of time travel on those tables); (3) layout and compaction (without
+compaction, request costs grow ~30x and scans slow);
+(4) gold aggregates and the snapshot-keyed result cache for dashboards; (5) autoscaling and spot
+capacity for ETL; (6) chargeback, because teams that see their \$ per query fix their queries.
 **The line that is not on this table:** a platform team of ~8 engineers costs more per month than
 the infrastructure, so build-vs-buy is decided by people and capabilities, not by \$ per TB.
 
@@ -682,6 +711,9 @@ the infrastructure, so build-vs-buy is decided by people and capabilities, not b
 - Copy-on-write MERGE for high-churn CDC tables.
 - Row-level security implemented in views while users hold bucket credentials.
 - Time-travel retention of 90 days and a 30-day erasure promise.
+- Lifecycle-tiering purge-eligible partitions to infrequent access: the rolling purge then pays
+  ~\$38k/month of retrieval to save ~\$23k, and rewrites reset object age anyway.
+- Purging silver but keeping bronze CDC change logs (every past version of a customer row) forever.
 - One shared cluster for dashboards, ad hoc and ETL.
 - Exactly-once claimed without storing source offsets in the table commit.
 

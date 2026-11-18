@@ -667,8 +667,17 @@ reformulation rate.
 
 **Latency budget** (p50 / p99, ms): auth and routing 2 / 5; query embedding 8 / 25; dense and
 BM25 in parallel 10 / 40; fusion + ACL 2 / 5; hydration 5 / 15; rerank 20 / 60; network and
-serialization 5 / 20. Sum of p50s ≈ 52 ms; p99s do not add, but the sum (170 ms) bounds the
-worst case under 200 ms.
+serialization 5 / 20. Sum of p50s ≈ 52 ms. The sum of the p99s (170 ms) is **not a bound** on the
+end-to-end p99: quantiles do not add. If each of the 7 stages independently has a 0.8% chance of a
+300 ms stall (a GC pause, a cold segment), every stage's own p99 looks fine, yet
+$1 - 0.992^7 \approx 5.5\%$ of requests hit a stall and the end-to-end p99 is above 300 ms; with
+each stage at exactly its p99 independently, $1 - 0.99^7 \approx 6.8\%$ of requests touch at least
+one stage's tail. So: (1) budget each stage at **p99.9** (7 stages × 0.1% ≈ 0.7% of requests
+see any tail), (2) measure the **end-to-end** p99 as the SLI rather than inferring it, and (3)
+**enforce** 200 ms with propagated deadlines (each call carries the remaining budget; ANN and
+BM25 get 40 ms and return partial top-k on expiry), hedged requests to a second replica after
+the stage's p95, and degradation (skip the rerank and return fused order, flagged, when less than
+~60 ms remain) ([`reliability`](../reliability/) on deadlines and hedging).
 
 ## 11. Cost
 

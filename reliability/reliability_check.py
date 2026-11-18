@@ -21,6 +21,8 @@ metastable and shuffle-sharding simulations against their formulas, over seeded 
  15. shuffle sharding: overlap distribution == hypergeometric; blast radius == formulas
  16. graceful shutdown: refusals == rate x propagation delay; lame duck fails nothing; abrupt
      kill, a too-short preStop and a too-short grace period FAIL
+ 17. fair queueing: DRR's service gap <= quantum + 2 max cost (brute force over intervals);
+     max-min fair against a flooder; weights respected; a shared FIFO starves (control)
 
 Run:
     python reliability/reliability_check.py
@@ -33,6 +35,8 @@ from fractions import Fraction
 from math import comb
 
 from draining import POLICIES, pre_stop_sweep, rolling_deploy
+from fair_queue import (NOISY, DRRQueue, FifoQueue, max_unfairness, service_trace,
+                        simulate_tenants)
 from metastable import goodput_curve, recovered, simulate
 from rate_limiters import (GCRA, FixedWindow, LeakyBucketMeter, LeakyBucketQueue, SlidingLog,
                            SlidingWindowCounter, TokenBucket, boundary_attack, bursty_trace,
@@ -388,6 +392,50 @@ def check_draining():
            "failed per deploy at preStop 0-4 s: " + ", ".join(f"{v:.0f}" for v in sweep))
 
 
+def check_fair_queueing():
+    print("\n17. Per-tenant fair queueing (deficit round robin) vs a shared FIFO")
+    rng = random.Random(17)
+    worst, bound_ok, pairs = 0.0, True, 0
+    for trial in range(40):
+        weights = {t: float(rng.choice((1, 2, 3))) for t in "abc"}
+        mix = "".join(t * rng.randint(1, 4) for t in "abc")       # skewed arrival shares
+        arrivals = [(rng.choice(mix), float(rng.randint(1, 3))) for _ in range(900)]
+        trace = service_trace(DRRQueue(3.0, weights), arrivals, 600, random.Random(trial))
+        for a, b in (("a", "b"), ("a", "c"), ("b", "c")):
+            gap = max_unfairness(trace, a, b, weights[a], weights[b])
+            worst = max(worst, gap)
+            bound_ok &= gap <= 3.0 + 2 * 3.0
+            pairs += 1
+    report("DRR: weighted service gap of two backlogged tenants <= quantum + 2 x max cost",
+           bound_ok, f"worst {worst:.1f} vs bound 9 over {pairs} tenant pairs in 40 random "
+           f"traces (brute force over every interval)")
+    fifo = service_trace(FifoQueue(), [(rng.choice("aaab"), float(rng.randint(1, 3)))
+                                       for _ in range(900)], 600, random.Random(1))
+    gap = max_unfairness(fifo, "a", "b")
+    report("negative control: a shared FIFO's gap grows with the arrival skew", gap > 9,
+           f"{gap:.0f} units with a sending 3x as much as b")
+    drr, fifo_res = simulate_tenants("drr", NOISY), simulate_tenants("fifo", NOISY)
+    small = ("a", "b", "c")
+    drr_share = min(drr[t]["served"] / drr[t]["offered"] for t in small)
+    fifo_share = max(fifo_res[t]["served"] / fifo_res[t]["offered"] for t in small)
+    flooder = drr["flooder"]["served"]
+    fair = 100.0 - sum(drr[t]["offered"] for t in small)
+    report("DRR: max-min fair, quiet tenants get all they ask while a flooder sends 400/s",
+           drr_share > 0.99 and abs(flooder - fair) / fair < 0.05,
+           f"quiet tenants served >= {drr_share:.0%}, p99 <= "
+           f"{max(drr[t]['p99'] for t in small) * 1000:.0f} ms; flooder {flooder:.1f}/s vs "
+           f"{fair:.1f} left over")
+    report("negative control: a shared FIFO lets the flooder starve the quiet tenants",
+           fifo_share < 0.3, f"quiet tenants served <= {fifo_share:.0%} of demand, p99 "
+           f"{max(fifo_res[t]['p99'] for t in small) * 1000:.0f} ms")
+    w = {"a": 1.0, "b": 1.0, "c": 2.0, "d": 4.0}
+    res = simulate_tenants("drr", {t: 400.0 for t in w}, weights=w)
+    total = sum(s["served"] for s in res.values())
+    err = max(abs(res[t]["served"] / total - w[t] / 8) for t in w)
+    report("DRR weights 1/1/2/4 with everyone flooding: shares 12.5/12.5/25/50%", err < 0.02,
+           ", ".join(f"{t} {res[t]['served'] / total:.1%}" for t in w))
+
+
 def main():
     t0 = time.time()
     check_token_family()
@@ -406,6 +454,7 @@ def main():
     check_metastable()
     check_shuffle()
     check_draining()
+    check_fair_queueing()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Reliability check", "PASSED" if ok else "FAILED")

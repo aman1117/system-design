@@ -60,6 +60,10 @@ class BloomFilter:
         self.n += 1
 
     def might_contain(self, key: bytes) -> bool:
+        """True if all k bits at (h1 + i*h2) mod m (the same positions add() set) are 1.
+        Must never return False for an added key (no false negatives); FPR ~ (1-e^(-kn/m))^k.
+        README section 8; graded by storage_check section 1 (no false negatives, FPR vs formula,
+        round-trip) and the bloom_skips / LSM == dict lines of section 3."""
         h1, h2 = _two_hashes(key)
         m, bits = self.m, self.bits
         for i in range(self.k):

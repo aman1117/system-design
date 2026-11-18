@@ -1248,11 +1248,16 @@ Answer each one out loud in under two minutes, then open the answer.
    std/mean ≈ $\sqrt{(N-1)/(Nv+1)} \approx 1/\sqrt{v}$. Vnodes also spread a failed node's load
    over many successors and allow weighting by capacity.
 
-   **Follow-up:** One node has twice the hardware of the others, and the cluster grows to 1,000
-   nodes. What changes? — Give the big node twice the tokens. With 256 random tokens per node
-   the ring is 256,000 tokens that every node must store and gossip, and repairs and streaming
-   touch many ranges; that is why Cassandra 4.0 lowered the default `num_tokens` to 16 and
-   places tokens with an allocation algorithm instead of at random.
+   **Follow-up:** A 10-node ring uses 16 vnodes per node. A machine with twice the capacity
+   joins with 32 tokens. Which nodes give up keys, and how much data moves? — Only the owners of
+   the arcs the 32 new tokens land in give anything up, each the slice just before a new token;
+   nothing moves between old nodes. P(a given node donates nothing) is about
+   $(1 - 1/10)^{32} \approx 3\%$, so nearly all 10 donate, but very unevenly (in 20 rings built
+   with `HashRing`: 9.7 donors on average, the largest giving ~4.7% of the keyspace, the
+   smallest ~0.2%). The new node ends up owning $32/192 = 2/12 \approx 16.7\%$ in expectation,
+   so ~1.7 TB of a 10 TB dataset moves; with only 32 random tokens its actual share is
+   Beta(32, 160), std/mean ≈ 16% (measured 11–23% over the 20 rings). Compare mod-N: ~91% of
+   keys would move.
 
    </details>
 
@@ -1317,20 +1322,33 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-9. [Principal] Fixed number of partitions vs dynamic splitting: how do you choose, and how do you pick P?
+9. [Principal] The partition count P is a one-way door. How do you choose it, and what does a wrong choice cost five years later?
    <details><summary>Answer</summary>
 
-   Fixed (P >> N, e.g. 16,384 slots): simple, keys never rehash, moves are whole partitions; but P
-   caps cluster size and partition size grows with data. Dynamic splitting bounds partition size
-   and suits range partitioning, at the cost of a control plane and pre-splitting. Pick P so the
-   largest planned partition still moves in minutes and $P/N_{\max} \geq$ ~10; a number with many
-   divisors (Notion's 480) helps.
+   Frame the asymmetry. Too many partitions costs a little, linearly, now: per-partition
+   metadata, replication streams and open files. Too few costs a resharding program later,
+   because P caps the cluster size and partition size grows with data. Worked example (assume
+   10 TB today, +60%/year, so $1.6^5 \approx 10.5\times$ = ~105 TB in five years, ~1 TB per
+   node = ~105 nodes): P = 256 gives 410 GB partitions, P/N ≈ 2.4 (nodes hold 2 or 3, so the
+   fullest carries 1.23× the mean) and 68 min per move at 100 MB/s; P = 4,096 gives 26 GB
+   partitions, ~39 per node (max/mean ≈ 1.03) and ~4 min moves, for 256 partitions per node on
+   today's 16 nodes, an overhead you can measure and afford. Getting it wrong means a resharding
+   migration (section 11): ~29 h of pure copy for 105 TB at a throttled 1 GB/s, but dual
+   writes, verification, per-range cutover and rollback make it a one-to-two-quarter program
+   for a small team, while growth keeps hurting. So: size P for the largest cluster you can
+   imagine × ~10, prefer a power of two or many divisors (Notion's 480), or choose dynamic
+   splitting and pay for its control plane.
 
-   **Follow-up:** You picked 256 fixed partitions five years ago and now need 1,000 nodes.
-   Options? — Split every partition (256 → 1,024) in a resharding migration; with hash mod a
-   power of two each partition splits cleanly into four children, so each split is local. Or
-   move to dynamic splitting. Either way it is section 11's migration, which is why P is chosen
-   for the largest cluster you can imagine.
+   **Follow-up:** Leadership asks you to turn this into a two-way door before launch. What do
+   you build, and what does it cost? — Make P a power of two and support **split in place**:
+   a partition splits into two children by one more bit of the hash prefix (each child is a
+   contiguous half of the parent's hash range), both stay on the same node (a metadata change
+   when storage is ordered by hash), then one moves like any partition; 256 → 1,024 is two
+   rounds of local splits, not a rehash of every key. Add a versioned routing map with epochs
+   so clients learn splits through MOVED replies, and run splits continuously on canaries so
+   the path is never cold. The cost is router and map complexity plus a split test suite; the
+   payoff is that resharding becomes an operation, not a program (what dynamic splitting in
+   DynamoDB and CockroachDB gives you natively).
 
    </details>
 
@@ -1588,8 +1606,11 @@ Answer each one out loud in under two minutes, then open the answer.
    to `bisect_left`. Predict which check fails before you run `partition_check.py`.
    <details><summary>Observed</summary>
 
-   The lookup-vs-linear-scan check: the 20 probes that sit exactly on a token now go to that
-   token's node instead of the next one. Two clients with different conventions would disagree.
+   Exactly one line fails, "ring: bisect lookup == brute-force linear scan (incl. wrap-around,
+   exact tokens)" (420 probes): the 20 probes that sit exactly on a token now go to that token's
+   node instead of the next one. Every other line passes, because a random 64-bit key hash
+   practically never equals a token; the boundary convention only matters when two clients (or
+   a client and the server) must agree, and then it matters on every exact hit.
 
    </details>
 2. **Break minimal rebalancing.** In `rebalance.targets` sort by `current.get(n, 0)` ascending
@@ -1597,10 +1618,10 @@ Answer each one out loud in under two minutes, then open the answer.
    by how many moves? Explain why the result is still balanced but no longer minimal.
    <details><summary>Observed</summary>
 
-   "fixed partitions: balanced and moves == brute-force minimum" fails: 12,302 partition moves
-   over the 240 membership changes instead of the minimal 12,144 (158 extra). Every node still
-   ends within one partition of the mean, but the P mod N extra slots now go to the emptiest
-   nodes, so the fullest nodes must each give away one more partition than necessary.
+   Only "fixed partitions: balanced and moves == brute-force minimum" fails (240 membership
+   changes, 12,302 partition moves, NOT all minimal): 158 more than the minimal 12,144. Every
+   node still ends within one partition of the mean, but the P mod N extra slots now go to the
+   emptiest nodes, so the fullest nodes must each give away one more partition than necessary.
 
    </details>
 3. **Break Snowflake.** In `Snowflake.next_id` delete the `if self.seq == 0:` wait (both lines).
@@ -1608,48 +1629,79 @@ Answer each one out loud in under two minutes, then open the answer.
    ms vs a 4,096 sequence space).
    <details><summary>Observed</summary>
 
-   "Snowflake: 1M IDs strictly increasing" fails with **316,059 duplicate IDs** (and only the 2
-   waits caused by the clock steps): each millisecond issues 6,000 IDs, the sequence wraps after
-   4,096, so ~1,904 IDs per ms repeat, over ~166 ms.
+   Only "Snowflake: 1M IDs strictly increasing (so unique) through overflow + 2 clock steps"
+   fails, with **316,059 duplicate IDs** (and only the 2 waits caused by the clock steps): each
+   millisecond issues 6,000 IDs, the sequence wraps after 4,096, so ~1,904 IDs per ms repeat,
+   over ~166 ms. The other Snowflake and ID lines still pass.
 
    </details>
 4. **Bounded-load consistent hashing.** Implement Mirrokni, Thorup and Zadimoghaddam's
    "consistent hashing with bounded loads": a key walks clockwise past nodes already at
    $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$. Measure max/mean and keys moved on resize for
    ε = 0.25 and 1 vnode; add a check that max/mean ≤ 1 + ε.
+   Success criteria (reference: 10 → 11 nodes, keys `key0` ... `key9999` placed in that order,
+   tokens `h64(node + "#vn0")`): max/mean exactly 1.25 at ε = 0.25 (plain ring with 1 vnode:
+   2.98); keys moved on the resize 21.9% at ε = 0.25 and 3.8% at ε = 1, against 9.1% ideal: the
+   cap buys balance with extra movement, because overflow chains shift when one node joins.
 5. **Weighted ring.** Give nodes vnodes proportional to capacity (1:2:4) and add a check that the
-   exact `ownership()` shares are within 5% of 1/7, 2/7, 4/7 at 400 tokens per unit weight.
+   exact `ownership()` shares are within 10% of 1/7, 2/7, 4/7 at 400 tokens per unit weight.
    Compare with weighted rendezvous at equal memory.
+   Success criteria (reference, tokens `f"{node}#vn{i}"`): relative errors −5.1%, +1.3%, +0.6%
+   at 400 tokens per unit weight and +2.5%, +1.2%, −1.2% at 1,600; the lightest node's error
+   matches the Beta prediction $\sqrt{2400/(400 \cdot 2801)} \approx 4.6\%$ std, which is why a
+   5% tolerance would be flaky. Weighted rendezvous gives exact proportional expected shares
+   with O(1) memory per node.
 6. **Replica preference lists.** Add `HashRing.preference_list(key, r)` returning the first r
    **distinct physical** nodes clockwise. Check that every list has r distinct nodes and that
    removing one node changes at most one entry of each affected list.
+   Success criteria (reference: 10 nodes × 100 vnodes, r = 3, 5,000 keys, remove `n3`): 29.4%
+   of lists change (expected r/N = 30%), every changed list contained `n3`, and no list changes
+   by more than one entry.
 7. **Hedged requests.** In `secondary_index.scatter_gather`, send a duplicate request to a
    second replica when a shard has not answered by its p95, and take the first answer. Measure
-   p99 at fan-out 100 and the extra load (should be ~5%); add a check that p99 drops below 20 ms.
+   p50, p99 and the extra load at fan-out 100, and add a check.
+   Success criteria (reference: the single-shard p95 is 3.68 ms; 4,000 trials, seed 100):
+   without hedging p50/p99 = 80.1/148.9 ms; hedged 5.5/55.8 ms with 5.0% extra requests. The
+   p99 stays high because a shard is slow on both tries with probability $10^{-4}$, and 100
+   shards make that 1%: explain why a second hedge (or tied requests) is what moves the p99.
 8. **Load-based range splitting.** Extend `RangePartitioner` to split on **QPS** over a window
    (DynamoDB's split for consumption, CockroachDB's load-based splitting) instead of size. Feed it a
    Zipf workload over sorted keys and show the hottest range's share falling, until a single hot
    key, which no split can divide.
+   Success criteria: with Zipf α = 1.0 over 10,000 keys whose sort order is their popularity
+   rank, the hottest range's share falls from 100% to within 5% of the top key's own share,
+   $1/H(10{,}000, 1) \approx 10.2\%$, and that range holds exactly one key; add a check that no
+   range above the QPS threshold holds more than one key.
 9. **Automatic hot-key salting.** Run `SpaceSaving` per window of 10,000 requests; salt keys whose
    estimated share exceeds 2/S, un-salt them when they cool down, and plot max/mean and read
    amplification over a workload whose hot set shifts every 50,000 requests.
+   Success criteria (reference: static salting of the known top 8 keys 16 ways in check section
+   3 takes max/mean from 2.80 to 1.26 at 6.09 shard reads per read): the dynamic version gets
+   max/mean ≤ 1.3 within one window after each shift, with average read amplification no worse
+   than 6.1, and un-salts every key that leaves the hot set within two windows.
 10. **Deletes during a migration.** Add deletes to `resharding.Workload`. Show that
     `double_write_versioned` now resurrects deleted rows (the backfill re-inserts them), then fix
     it with versioned tombstones and add a check.
+    Success criteria: with 10% of writes being deletes, the unfixed version leaves resurrected
+    rows (more than 0 in total over check section 6's five seeds); the tombstone version has 0
+    wrong rows in all five (the same bar as the existing "versioned backfill" line).
 11. **Design: shard a multi-tenant SaaS.** 50,000 workspaces, the top 0.1% hold 30% of data, 20%
     yearly growth, an EU data-residency requirement. Choose the partition key, the logical shard
     count, the directory, whale placement and the migration plan from the current single
     Postgres. One page, using the templates in [`../principal/`](../principal/).
 
-    Success criteria:
+    Success criteria (reference answer for comparison: assume 20 TB today, 1 TB per database
+    host and a 100 MB/s copy rate):
     - Partition key justified by the access patterns (every hot query scoped by it) and the
       cross-tenant queries named with where they go instead (warehouse via CDC).
-    - Logical shard count with arithmetic: largest planned shard size, years of 20% growth
-      ($1.2^5 \approx 2.5\times$ in five years), and a move time per shard within 2× of your
-      copy-rate assumption.
-    - Whale placement and the blast radius of one shard or cell failing (tenants and % of
-      revenue affected).
-    - EU residency enforced by the directory, with what happens when an EU tenant's shard fails.
+    - Logical shard count with arithmetic. Reference: $1.2^5 \approx 2.5\times$ gives ~50 TB in
+      five years; the 50 whales (0.1%) hold 30% = 15 TB then, ~300 GB each; the other 35 TB over
+      1,024 logical shards is ~34 GB per shard, a ~6 min move at 100 MB/s, on ~35 hosts.
+    - Whale placement and the blast radius of one shard or cell failing. Reference: whales on
+      dedicated hosts (2–3 per 1 TB host, ~20 hosts); one of ~35 shared hosts down affects ~3%
+      of the other workspaces (~1,400), and you state their share of revenue.
+    - EU residency enforced by the directory, with what happens when an EU tenant's shard fails
+      (failover only to EU replicas, never out of region).
     - Migration plan with verification (checksums, shadow reads) and a rollback path (reverse
       replication) at every step.
 12. **Design: an ID service for payments.** 64-bit IDs, 3 regions, 200k IDs/s peak, IDs must be
@@ -1658,10 +1710,13 @@ Answer each one out loud in under two minutes, then open the answer.
     against [`../interviews/04-unique-id-generator.md`](../interviews/04-unique-id-generator.md).
 
     Success criteria:
-    - Bit layout sums to 63 usable bits and shows the arithmetic: epoch lifetime in years, IDs
-      per ms per worker, and workers needed for 200k/s with headroom.
+    - Bit layout sums to 63 usable bits and shows the arithmetic. Reference: 41 bits of ms =
+      69.7 years; 12 sequence bits = 4,096 IDs per ms = ~4.1M/s per worker, so 200k/s is ~5% of
+      one worker and the worker count is set by availability (≥ 2 per region, 6+ of 1,024 ids
+      with 10 worker bits, e.g. 2 region bits + 8 worker bits).
     - Worker-id leasing survives a region failover with no id reuse (lease TTL plus the maximum
-      tolerated clock step before reuse).
+      tolerated clock step before reuse; reference: a 10 s TTL + 1 s max step = 11 s before an
+      id may be reissued).
     - Clock-step policy states the threshold between "wait" and "refuse" and what callers see.
     - Names the trade-off against UUIDv7 (64 vs 128 bits, coordination vs none).
     - Scores >= 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).

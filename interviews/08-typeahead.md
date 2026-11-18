@@ -224,7 +224,7 @@ holds millions of nodes.
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Trie, walk subtree per request | Find node, DFS, heap of k | Smallest, trivial updates | Millions of nodes for 1–2 chars | Never at scale |
-| **Radix tree, top-k cached per node** (`TopKTrie`) | Each node stores the best k below it, from its children's lists | O(prefix length), ~1 µs | ~1.5x nodes in list entries (72,701 for 48,172 nodes at k=10); updates touch the root path | Index fits in RAM |
+| **Trie with top-k cached per node** (`TopKTrie`, a character trie; production path-compresses it into a radix tree) | Each node stores the best k below it, from its children's lists | O(prefix length), ~1 µs | ~1.5x nodes in list entries (72,701 for 48,172 nodes at k=10); updates touch the root path | Index fits in RAM |
 | Prefix hash table (`PrefixHashTable`) | `prefix -> top-k` for every prefix up to length L | One lookup; shards by hash | No sharing between prefixes; long prefixes need a fallback | When sharded (6.3) |
 | Sorted array + range-max tree | Binary-search the prefix range, extract the k best with a max segment tree | ~4 GB instead of ~19 GB (strings, scores, a 2n-entry tree) | k × O(log n) cache misses: ~50–100 µs | Memory-bound, 10x corpus |
 | Weighted FST (Lucene completion suggester) | Automaton sharing prefixes and suffixes; best-first by arc max weight | Very compact; built into Elasticsearch | Rebuild to update | Entity completion in an existing cluster |
@@ -271,8 +271,12 @@ z = \frac{c - \mu}{\sqrt{\mu + 1}} \qquad \mu = 20,\ c = 600:\ z = \frac{580}{\s
 ```
 
 The first is news; the second is a popular query having a normal day. A query trends only if
-$z$ is high **and** it clears volume gates (≥ 200 searches and ≥ 100 distinct users in 5
-minutes), so one bot cannot manufacture a trend. The overlay keeps ~10,000 trending queries per
+**$z \ge 10$** **and** it clears volume gates. Why 10 and not the textbook 3–4: ~8M distinct
+queries are tested every 5 minutes, so even a pure-Poisson world would push
+$8 \times 10^{6} \cdot P(Z > 4) \approx 250$ queries over $z = 4$ by chance per window, and real counts
+are burstier than Poisson; at 10 chance crossings vanish while news (127 above) clears easily.
+Tune it per locale against labelled past trends. The volume gates (≥ 200 searches and ≥ 100
+distinct users in 5 minutes) mean one bot cannot manufacture a trend. The overlay keeps ~10,000 trending queries per
 locale, i.e. ~$10{,}000 \times 20 = 200{,}000$ prefix entries, a few MB pushed each minute.
 Freshness budget: 10 s watermark + up to 60 s window + ≤ 60 s publish ≈ 2 minutes worst case.
 
@@ -482,7 +486,7 @@ Serving is ~70% and scales with requests, so the levers are **requests per searc
    <details><summary>Answer</summary>
 
    Searches reach Kafka within a second; the 1-minute window closes after the 10 s watermark;
-   the 5-minute sum clears the z-score and the volume gates; the next per-minute overlay
+   the 5-minute sum clears $z \ge 10$ and the volume gates; the next per-minute overlay
    includes it; servers swap the overlay. About 2 minutes worst case. The next hourly base
    picks it up through decayed counts, and the overlay entry expires when the spike ends.
 
@@ -616,8 +620,15 @@ Serving is ~70% and scales with requests, so the levers are **requests per searc
    global per `(locale, prefix)` and the `Cache-Control: public` of section 3 becomes `private`.
    Keep the global path and add a per-user index: ~10,000 items x 50 B is ~500 KB per user, 50 TB
    for 100 M users, too big to replicate everywhere, so it is sharded by `user_id` and loaded into
-   the serving node's memory when the search box gains focus, one fetch per session instead of per
-   keystroke. Every private suggestion is checked against the item's current ACL at serve time,
+   a serving node's memory when the search box gains focus, one fetch per session instead of per
+   keystroke. That only works with **user-affinity routing**: the 43 global servers sit behind a
+   load balancer that sprays keystrokes, so the next keystroke would land on a node without the
+   index. Add a private-suggest tier routed by consistent hashing on `user_id` with bounded load
+   ([`partitioning`](../partitioning/)); it serves the private part and calls the replicated
+   global path for the rest. Size it by Little's law: 174,000 searches/s at peak × ~60 s resident
+   after the last keystroke ≈ 10 M users × 500 KB = 5 TB, ~40 nodes of 128 GB, which is also
+   about what its ~1 M keystrokes/s need. Losing a node remaps ~1/40 of users, who reload their
+   index on the next keystroke. Every private suggestion is checked against the item's current ACL at serve time,
    because shared documents lose members ([`security`](../security/) section 7), and the merge with
    global suggestions runs on the server inside the 15 ms budget. The privacy floor protects
    aggregated queries; per-user data needs authorization instead.

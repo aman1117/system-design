@@ -20,6 +20,10 @@ a missing field simply decodes to its default. That gives the two rules of compa
 A positional encoding (CSV columns, a tuple, a struct dump) has neither property: insert or
 remove a column and every later column is read from the wrong place.
 
+A schema registry turns these rules into a gate on every new version (`registry_accepts`): the
+BACKWARD / FORWARD / FULL modes, checked against the latest version or, *_TRANSITIVE, against
+all of them, which is the only mode that catches "drop a field, later reuse its number".
+
 Run:
     python api_design/schema_evolution.py
 """
@@ -153,7 +157,12 @@ def _skip(buf: bytes, pos: int, wt: int) -> int:
 
 
 def decode(schema: Schema, buf: bytes) -> Tuple[Dict, bytes]:
-    """Returns (message with defaults for absent fields, raw bytes of unknown fields)."""
+    """Parse TLV bytes written by ANY version: returns (message with the reader schema's default
+    for every absent field, raw bytes of fields whose number the reader doesn't know, in order).
+    Must skip unknown numbers by wire type, let the last value of a non-repeated field win, and
+    raise DecodeError on truncation, a wire-type mismatch or invalid UTF-8. Variant: proto3.
+    Graded by README section 9 and the check lines "decode(encode(m)) == m ...", "... all 9
+    version pairs decode correctly", "unknown fields survive a v1 middleman ..." and "registry"."""
     msg = schema.default()
     unknown = bytearray()
     pos = 0
@@ -284,6 +293,48 @@ def compatibility(writer: Schema, reader: Schema, encoding: str, trials: int = 2
     return worst
 
 
+# ------------------------------------------------------------- schema-registry compatibility
+
+REGISTRY_MODES = ("NONE", "BACKWARD", "BACKWARD_TRANSITIVE", "FORWARD", "FORWARD_TRANSITIVE",
+                  "FULL", "FULL_TRANSITIVE")
+
+# Two steps that each look harmless: drop `email` WITHOUT reserving #3, then add `phone` as #3.
+V1_NO_EMAIL = Schema("User v1b (drops email, no reserve)", [Field("id", 1, "uint"),
+                                                            Field("name", 2, "string")])
+V1_PHONE_3 = Schema("User v1c (phone takes #3)", V1_NO_EMAIL.fields
+                    + [Field("phone", 3, "string")])
+
+
+def registry_accepts(mode: str, history: List[Schema], candidate: Schema,
+                     trials: int = 60) -> bool:
+    """A schema registry's compatibility rule (Confluent's mode names). BACKWARD: the candidate
+    can READ data written with the latest registered schema (upgrade consumers first). FORWARD:
+    the latest schema can read data the candidate WRITES (upgrade producers first). FULL: both.
+    *_TRANSITIVE: against every registered version, not just the latest; that is what a consumer
+    replaying a topic from the beginning needs."""
+    if mode not in REGISTRY_MODES:
+        raise ValueError(mode)
+    if mode == "NONE" or not history:
+        return True
+    olds = history if mode.endswith("_TRANSITIVE") else history[-1:]
+    base = mode.replace("_TRANSITIVE", "")
+    for old in olds:
+        if base in ("BACKWARD", "FULL") and compatibility(old, candidate, "tlv", trials) != "ok":
+            return False
+        if base in ("FORWARD", "FULL") and compatibility(candidate, old, "tlv", trials) != "ok":
+            return False
+    return True
+
+
+def register_all(mode: str, chain: List[Schema]) -> List[Schema]:
+    """Try to register each schema of `chain` in order; returns the ones the registry accepted."""
+    accepted: List[Schema] = []
+    for s in chain:
+        if registry_accepts(mode, accepted, s):
+            accepted.append(s)
+    return accepted
+
+
 def main() -> None:
     print("1. The bytes")
     for n in (1, 127, 128, 300, 2 ** 32):
@@ -323,6 +374,15 @@ def main() -> None:
         Schema("bad", [Field("phone", 3, "string")], reserved=(3,))
     except ValueError as e:
         print(f"  with `reserved 3;` the schema itself is rejected: {e}")
+
+    print("\n5. A schema registry guarding a topic: v1 -> drop email (no reserve) -> phone as #3")
+    chain = [V1, V1_NO_EMAIL, V1_PHONE_3]
+    for mode in ("BACKWARD", "BACKWARD_TRANSITIVE", "FULL_TRANSITIVE"):
+        got = register_all(mode, chain)
+        print(f"  {mode:<20} registers {len(got)}/3: "
+              f"{', '.join(s.name.split(' (')[0] for s in got)}")
+    print(f"  a consumer on v1c replaying v1 data: {compatibility(V1, V1_PHONE_3, 'tlv')} "
+          f"(email decodes as phone)")
 
 
 if __name__ == "__main__":

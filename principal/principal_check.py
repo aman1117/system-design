@@ -3,13 +3,16 @@ Correctness checks for everything in principal/: every calculator is compared wi
 computation, a brute-force search or a simulation, over many seeded random cases.
 
   1. cost model: tiered egress == per-GB brute force; hand-computed bills; commitment break-even
-     found by scanning; bills monotone in usage; build-vs-buy break-even closed form
+     found by scanning; bills monotone in usage; build-vs-buy break-even closed form (with and
+     without paying the vendor during the build)
   2. capacity: plan() == smallest fleet found by brute force and respects headroom, N+spares and
-     zone loss; growth fit recovers the truth; binomial overload formula == simulation; sizing
+     zone loss (policy B); policy A == its brute force and the estimation module's 128 / 170;
+     growth fit recovers the truth; binomial overload formula == simulation; sizing
      on the average overloads (negative control)
   3. decision matrix: closed-form flip points == brute-force weight scans; invariances; Monte
      Carlo determinism; a sign-flipped formula is caught (negative control)
-  4. mock interview: the 36 problems are well-formed (and match ../interviews/ when it exists);
+  4. mock interview: the 43 problems are well-formed (and match ../interviews/ when it exists);
+     every problem is scheduled in exactly one study week; --upto-week/--studied filters;
      phase budgets add up; the level rubric is monotone over all 4^7 score vectors; the
      principal bar's examples; the past-project deep dive drill's budget and probes
   5. estimation drill: the chain == an independent recomputation; the grader's tolerances;
@@ -116,20 +119,27 @@ def check_cost():
     for _ in range(200):
         years, run, infra = rng.uniform(1, 6), rng.uniform(0.5, 3), rng.uniform(0, 20_000)
         buy = rng.uniform(20_000, 120_000)
-        _, _, be = cm.build_vs_buy(years, run, infra, buy, 240)
+        vendor = rng.random() < 0.5
+        _, _, be = cm.build_vs_buy(years, run, infra, buy, 240, vendor_during_build=vendor)
         bm = max(1, math.ceil(12 * years / 3))
         eng = cm.ENGINEER_YEAR / 12
         r = run * eng + infra
-        cond = lambda m: 3 * eng * bm + (m - bm) * r <= m * buy + 1e-6  # noqa: E731
+        built = (3 * eng + (buy if vendor else 0.0)) * bm
+        cond = lambda m: built + (m - bm) * r <= m * buy + 1e-6  # noqa: E731
         if cond(bm + 1):
             closed = bm + 1
         elif buy > r:
-            m = math.ceil((3 * eng * bm - bm * r) / (buy - r) - 1e-9)
+            m = math.ceil((built - bm * r) / (buy - r) - 1e-9)
             closed = m if m <= 240 else None
         else:
             closed = None
         ok &= be == closed
-    report("build-vs-buy break-even month == closed form", ok, "200 random cases, 20-year horizon")
+    be0 = cm.build_vs_buy(3, 1.5, 8_000, 45_000, 240)[2]
+    be1 = cm.build_vs_buy(3, 1.5, 8_000, 45_000, 240, vendor_during_build=True)[2]
+    report("build-vs-buy break-even month == closed form, with and without paying the vendor "
+           "during the build", ok and (be0, be1) == (49, 143),
+           f"200 random cases, 20-year horizon; README example: month {be0}, or {be1} if the "
+           f"vendor is paid for the 12 build months")
 
     flat = 1_000_000 * 0.09
     report("negative control: flat-rate egress fails the brute-force comparison",
@@ -163,6 +173,21 @@ def check_capacity():
         mism += p.per_zone != k
     report("plan() == smallest fleet by brute force (headroom, N+spares, zone loss)", mism == 0,
            f"2,000 random cases, {mism} mismatches")
+
+    mism = 0
+    for _ in range(1000):
+        u, spares, zones = rng.choice([0.5, 0.6, 0.7]), rng.randint(0, 3), rng.randint(2, 4)
+        peak, per = rng.uniform(100, 200_000), rng.choice([250, 500, 1000, 4000])
+        k = 1
+        while (zones - 1) * k * per * u < peak - 1e-6:      # survivors at the target utilization
+            k += 1
+        p = cap.plan(peak, per, u, spares, zones, policy="A")
+        mism += p.total != zones * k + spares
+    a3, a2 = cap.plan(50_000, 1_000, policy="A"), cap.plan(50_000, 1_000, zones=2, policy="A")
+    report("policy A (keep 60% after a zone loss) == brute force; 128 and 170 as in estimation",
+           mism == 0 and (a3.total, a2.total) == (128, 170),
+           f"1,000 random cases, {mism} mismatches; 50k QPS: 3 zones {a3.total} "
+           f"({100 * a3.util_zone_loss:.0f}% after a zone loss), 2 zones {a2.total}")
 
     p = cap.plan(50_000, 1_000)
     report("default plan survives losing a zone at <= 85% and runs <= 60% normally",
@@ -280,7 +305,7 @@ def check_mock():
     names = [p[0] for p in mi.PROBLEMS]
     nums = [int(n[:2]) for n in names]
     n = len(names)
-    well = (n == 36 and len(set(names)) == n and nums == list(range(1, n + 1))
+    well = (n == 43 and len(set(names)) == n and nums == list(range(1, n + 1))
             and all(re.match(r"^\d\d-[a-z0-9-]+\.md$", x) for x in names)
             and all(len(p[2]) >= 2 for p in mi.PROBLEMS))
     report(f"{n} problems: unique, numbered 01..{n}, valid file names, >= 2 hard parts each", well,
@@ -295,6 +320,16 @@ def check_mock():
         ok = not unknown and (len(present) < n or not missing)
         report("every numbered file in ../interviews/ is in the list (and vice versa when complete)",
                ok, f"{len(present)} present, unknown {unknown[:3]}, missing {len(missing)}")
+    sched = [p for ps in mi.SCHEDULE.values() for p in ps]
+    upto = {w: [int(p[0][:2]) for p in mi.eligible_problems(upto_week=w)] for w in (7, 12, 24)}
+    filt = all(int(mi.pick_problem(s, upto_week=12)[0][:2]) in upto[12] for s in range(200))
+    filt &= {mi.pick_problem(s, studied=[3, 25])[0] for s in range(50)} == {names[2], names[24]}
+    filt &= sorted(int(p[0][:2]) for p in mi.eligible_problems(7, [3])) == [1, 3]
+    report("study schedule: every problem in exactly one week (7..24); --upto-week and --studied "
+           "draw only from their pools", sorted(sched) == list(range(1, n + 1))
+           and min(mi.SCHEDULE) == 7 and max(mi.SCHEDULE) == 24 and upto[7] == [1]
+           and len(upto[24]) == n and filt,
+           f"{len(sched)} entries for {n} problems; weeks <= 12: {len(upto[12])} problems")
     qs = [q for v in mi.FOLLOW_UPS.values() for q in v]
     report("100 follow-up questions: 10 themes x 10, all distinct",
            len(mi.FOLLOW_UPS) == 10 and all(len(v) == 10 for v in mi.FOLLOW_UPS.values())

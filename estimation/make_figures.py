@@ -204,7 +204,7 @@ def hedging():
 
     ax = axes[1]
     svc = qs.lognormal(1.0, 2.0)
-    utils = [0.2, 0.4, 0.6, 0.7, 0.8, 0.85, 0.9]
+    utils = [0.2, 0.4, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9]
     rows = []
     for u in utils:
         b = tail.cluster_sim(20, u, svc, 40_000, 3)

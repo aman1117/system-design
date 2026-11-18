@@ -16,10 +16,13 @@ also runs a deliberately broken variant (a negative control) to prove the test h
   4. ETags: If-Match prevents lost updates (blind PUT loses them); 412 / 428 / 304
   5. schema evolution: varint/zigzag round trips; every message round-trips; old reader/new
      writer and new reader/old writer agree; unknown fields survive an old middleman;
-     reusing a field number or a positional format corrupts data
-  6. GraphQL: DataLoader result == naive result with a constant number of queries; the static
-     object bound is never below the real object count; GitHub's connection-only node count
-     reproduces GitHub's documented example; limits reject expensive queries
+     reusing a field number or a positional format corrupts data; a BACKWARD schema registry
+     admits drop-then-reuse, BACKWARD_TRANSITIVE rejects it; FULL_TRANSITIVE histories are
+     pairwise compatible
+  6. GraphQL: DataLoader result == naive result with a constant number of queries; count_nodes ==
+     a level-by-level count; the static object bound is never below the real object count;
+     GitHub's connection-only node count reproduces GitHub's documented example; limits reject
+     expensive queries
 
 Run:
     python api_design/api_check.py
@@ -388,12 +391,35 @@ def check_schema():
     report("negative control: positional encoding corrupts on removal, fails on addition",
            pos == ["corrupt", "error"], f"v2->v3 {pos[0]}, v1->v2 {pos[1]}")
 
+    chain = [se.V1, se.V1_NO_EMAIL, se.V1_PHONE_3]
+    latest_only = se.register_all("BACKWARD", chain)
+    transitive = se.register_all("BACKWARD_TRANSITIVE", chain)
+    replay = se.compatibility(se.V1, se.V1_PHONE_3, "tlv")
+    report("schema registry: BACKWARD (latest only) admits drop-email-then-reuse-#3 and old data "
+           "then decodes corrupt; BACKWARD_TRANSITIVE rejects the reuse",
+           len(latest_only) == 3 and replay == "corrupt" and transitive == chain[:2],
+           f"BACKWARD registers {len(latest_only)}/3, BACKWARD_TRANSITIVE {len(transitive)}/3; "
+           f"v1 data read with v1c: {replay}")
+    pool = [se.V1, se.V2, se.V3, se.V3_REUSED, se.V1_NO_EMAIL, se.V1_PHONE_3]
+    ok, pairs = True, 0
+    for _ in range(8):
+        order = pool[:]
+        rng.shuffle(order)
+        hist = se.register_all("FULL_TRANSITIVE", order)
+        for w in hist:
+            for r in hist:
+                ok &= se.compatibility(w, r, "tlv", 100, seed=7) == "ok"
+                pairs += 1
+    report("registry invariant: every FULL_TRANSITIVE history is pairwise compatible both ways",
+           ok, f"8 random registration orders of 6 schemas, {pairs} writer x reader pairs "
+           f"re-tested with fresh messages")
+
 
 # ----------------------------------------------------------------------------- 6. GraphQL
 
 def check_graphql():
     print("\n6. GraphQL N+1, DataLoader and cost limits")
-    ok, naive_formula, bound_ok, trials = True, True, True, 0
+    ok, naive_formula, bound_ok, count_ok, trials = True, True, True, True, 0
     for seed in range(12):
         rng = random.Random(seed)
         q = gql.page_query(rng.randrange(1, 30), rng.randrange(1, 8), rng.randrange(1, 6))
@@ -404,12 +430,19 @@ def check_graphql():
         posts = [p for u in users for p in u["posts"]]
         comments = [c for p in posts for c in p["comments"]]
         naive_formula &= a.queries == 1 + len(users) + len(posts) + len(comments)
+        count_ok &= gql.count_nodes(ra) == sum(gql.count_direct(ra))
         bound_ok &= gql.count_nodes(ra) <= gql.max_objects(q)
         trials += 1
     report("DataLoader result == naive result, always 4 queries (one per level)", ok,
            f"{trials} random queries")
     report("naive executor issues 1 + users + posts + comments queries (the N+1)",
            naive_formula)
+    r = gql.execute_batched(gql.DB(), gql.QUERY)
+    parts = gql.count_direct(r)
+    report("count_nodes == users + posts + comments + authors counted level by level",
+           count_ok and gql.count_nodes(r) == sum(parts),
+           f"{trials} random queries; README query: {' + '.join(map(str, parts))} = "
+           f"{sum(parts)}, count_nodes {gql.count_nodes(r)}")
     report("static object bound (max_objects) >= actual objects returned", bound_ok)
     gh_simple = gql.max_nodes({"users": {"args": {"first": 50}, "fields": {
         "posts": {"args": {"first": 10}, "fields": {"title": {}}}}}})

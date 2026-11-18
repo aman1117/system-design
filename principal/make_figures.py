@@ -90,17 +90,22 @@ def cost_decisions():
     a1.set_title("Commit only for the baseline you will surely use")
     a1.legend(fontsize=8, loc="upper left")
 
-    build, buy, be = cm.build_vs_buy(3, 1.5, 8_000, 45_000, 72)
-    m = np.arange(1, 73)
+    horizon = 156
+    build, buy, be = cm.build_vs_buy(3, 1.5, 8_000, 45_000, horizon)
+    build_v, _, be_v = cm.build_vs_buy(3, 1.5, 8_000, 45_000, horizon, vendor_during_build=True)
+    m = np.arange(1, horizon + 1)
     a2.plot(m, np.array(build) / 1e6, label="build (3 eng-years, then 1.5 FTE + infra)",
             color=COLORS[3])
+    a2.plot(m, np.array(build_v) / 1e6, ls="--", color=COLORS[3],
+            label="build, paying the vendor until it ships (month 12)")
     a2.plot(m, np.array(buy) / 1e6, label="buy ($45k/month vendor)", color=COLORS[4])
-    if be:
-        a2.axvline(be, color="gray", ls=":")
-        a2.text(be + 1, 0.3, f"break-even\nmonth {be}", fontsize=8)
+    for month, y in ((be, 5.2), (be_v, 1.0)):
+        if month:
+            a2.axvline(month, color="gray", ls=":")
+            a2.text(month + 2, y, f"break-even\nmonth {month}", fontsize=8)
     a2.set_xlabel("months from decision")
     a2.set_ylabel("cumulative cost ($ million)")
-    a2.set_title("Build vs buy: building pays back only after 4 years")
+    a2.set_title("Build vs buy: month 49, or 143 if the vendor runs meanwhile")
     a2.legend(fontsize=8, loc="upper left")
     save(fig, "cost_decisions.png")
 
@@ -140,11 +145,12 @@ def headroom_tax():
     utils = np.linspace(0.4, 0.95, 56)
     configs = [("N+0, 1 zone", dict(spares=0, zones=1, survive_zone_loss=False)),
                ("N+2, 1 zone", dict(zones=1, survive_zone_loss=False)),
-               ("N+2, 3 zones, survive a zone at 85%", dict()),
-               ("N+2, 2 zones, survive a zone at 85%", dict(zones=2))]
+               ("N+2, 3 zones, policy B: survive a zone at 85%", dict()),
+               ("N+2, 2 zones, policy B: survive a zone at 85%", dict(zones=2)),
+               ("N+2, 3 zones, policy A: stay at the target", dict(policy="A"))]
     for i, (label, kw) in enumerate(configs):
         a1.plot(utils * 100, [cap.plan(50_000, 1_000, target_util=x, **kw).total for x in utils],
-                label=label, color=COLORS[i])
+                label=label, color=COLORS[i if i < 4 else 2], ls="--" if i == 4 else "-")
     a1.axhline(50, color="black", ls=":", lw=1)
     a1.text(72, 51.5, "50 servers = 100% busy at peak", fontsize=8)
     a1.set_xlabel("target utilization at peak (%)")

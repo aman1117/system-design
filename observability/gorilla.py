@@ -108,8 +108,11 @@ DOD_CODES = ((0b10, 2, 7, 63), (0b110, 3, 9, 255), (0b1110, 4, 12, 2047))
 
 
 def encode(points: List[Point], stats: Dict[str, int] = None) -> bytes:
-    """Compress a block of (unix seconds, float64) points. `stats`, if given, counts how
-    many points took each code path (that is what make_figures.py plots)."""
+    """Compress a block of (unix seconds, float64) points into bytes: count, first point raw,
+    then delta-of-delta timestamp codes and XOR value codes (Gorilla, VLDB 2015). `stats`, if
+    given, counts how many points took each code path (that is what make_figures.py plots).
+    README section 7. Graded by observability_check.py section 3: "decode(encode(x)) == x ...",
+    "every timestamp and value code path exercised", "compression on realistic series"."""
     w = BitWriter()
     if stats is None:
         stats = {}
@@ -188,6 +191,11 @@ def _read_dod(r: BitReader) -> int:
 
 
 def decode(data: bytes) -> List[Point]:
+    """Inverse of `encode`: returns the exact (unix seconds, float64) points, bit for bit
+    (NaN payloads, -0.0 and infinities included). Read the 32-bit count, the first timestamp
+    and value raw, then per point a delta-of-delta code (DOD_CODES, '0' = same delta) and an
+    XOR value code ('0' same, '10' reuse the previous leading/trailing window, '11' new window).
+    README section 7. Graded by observability_check.py section 3: "decode(encode(x)) == x ..."."""
     r = BitReader(data)
     n = r.read(32)
     if n == 0:

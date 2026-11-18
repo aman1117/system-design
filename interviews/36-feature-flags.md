@@ -91,7 +91,13 @@ configurations of ~1 KB; 2M connected server-side SDK processes; 300M client ses
 - **Streaming connections:** $2\text{M} + 10\text{M} = 12$M. At 32 KB per connection (the
   `ConnServerSpec` assumption in [`networking`](../networking/) section 14) that is 384 GB of RAM in
   total; capping each server at 100,000 connections to bound reconnect storms gives 120 servers,
-  plus N+2 in each of 3 regions = **126**.
+  plus N+2 in each of 3 regions = **126**. That covers server failures, **not a region loss**: the
+  two survivors' 84 servers hold 8.4M of the 12M connections. Either admission control refuses the
+  3.6M overflow (`503` + `Retry-After`) and those SDKs poll the CDN, so propagation for them
+  degrades from ~2 s to ~30 s until the region returns (the choice here, because evaluation is
+  local and a flag change can wait 30 s); or size each region to carry half the load, the
+  $z/(z-1)$ = 1.5x rule of [`estimation`](../estimation/): 3 × (60 + 2) = **186 servers**,
+  +\$8,800/month, if the 5 s SLO must hold through a region loss.
 - **Fan-out of one change:** the largest environment has 100,000 server SDKs and 2M browser streams:
   2.1M messages of ~1 KB within the 5 s SLO = 420,000 messages/s for a few seconds, ~3,500/s per
   server. Browser streams need re-evaluation per context at the stream server (rules stay private,
@@ -369,7 +375,9 @@ The salt is unique per flag (`validate()` rejects a reused one), and the context
 variation whose cumulative weight (in units of 1/100,000) exceeds $b$. This is `bucket()` in
 [`architecture/feature_flags.py`](../architecture/feature_flags.py) ([`architecture`](../architecture/)
 section 13). Why 53 bits: an IEEE double holds 53 bits exactly, so dividing by $2^{53}$ is exact in
-every language, including JavaScript, which has no 64-bit integers. The hash input is a
+every language, including JavaScript, whose `Number` is an IEEE double (it also has `BigInt`,
+arbitrary-precision integers, but `BigInt` cannot be mixed with `Number` arithmetic and is slower, so the protocol
+avoids it). The hash input is a
 **protocol**: encoding (UTF-8), separator and unit attribute are specified, and every SDK runs a
 shared table of test vectors in CI. It must also be uniform: in the module, 100,000 users in 100
 one-percent bins give a chi-square of 109.1 against a critical 148.3, while a character-sum "hash"
@@ -534,6 +542,26 @@ Staged rollouts only help while bake time exceeds time-to-detect, so the investm
 detection: SDK telemetry tagged with flag variation, so error rate and latency are compared between
 users on and off the change (a built-in A/B guardrail), not fleet averages.
 
+**$D$ is not a constant: it depends on the wave's size.** A guardrail can only fire once the
+exposed arm has enough requests to tell the regression from noise, and a 1% wave collects them
+slowly. With the control arm (99% of traffic) known precisely, the exposed arm needs about
+$n \approx (z_{1-\alpha/2} + z_{1-\beta})^2 \, p_1(1-p_1) / (p_1 - p_0)^2$ requests ($\alpha$ = 0.05,
+80% power, so the factor is 7.85). For a service at 10,000 req/s with a 0.1% baseline error rate:
+
+| Regression ($p_0 \to p_1$) | Requests needed in the exposed arm | Time at 1% (100 req/s) | at 5% | at 25% |
+|---|---|---|---|---|
+| Crash-like, 2x (0.1% → 0.2%) | 15,700 | 2.6 min | 0.5 min | 0.1 min |
+| 1.5x (0.1% → 0.15%) | 47,000 | 7.8 min | 1.6 min | 0.3 min |
+| Subtle, 1.2x (0.1% → 0.12%) | 235,000 | 39 min | 7.8 min | 1.6 min |
+
+So the $D$ = 5 min case holds for crash-like regressions on a busy service, and a subtle one is
+invisible during a 10-minute 1% bake. Set each wave's **minimum sample**, not a clock: bake until
+the exposed arm has $n_{\min}$ requests (and at least one daily-traffic cycle for slow-burn
+effects), with $n_{\min}$ chosen from the smallest regression you must catch, and evaluate it
+with a sequential test so that checking every minute does not inflate false alarms (the peeking
+problem of [`observability`](../observability/) section 16). A low-traffic service may need a
+larger first wave, or a longer one, to see anything at all.
+
 **Kill switches.** A kill switch is a flag whose off variation is the known-good path.
 
 - **Fast path that can only go back**: `kill` sets the off variation, skips approvals and waves,
@@ -608,6 +636,7 @@ evaluation for clients, experiments, stale-flag automation, relay proxy, cells.
 | Change log or outbox relay stalled | Canary propagation lag | Snapshots still served; SDKs poll the CDN | Propagation slows to the poll interval |
 | Stream server dies | Connection drops | Jittered reconnect, resume by `Last-Event-ID` | None |
 | Whole stream tier down | Canary SDKs | SDKs keep LKG and poll the CDN | Changes take 30 s instead of 2 s |
+| Region loss (stream tier sized N+2, not $z/(z-1)$) | Region health, connection drops | 4M clients reconnect to the other two regions (84 servers × 100k = 8.4M cap); admission control sheds the 3.6M overflow with `Retry-After` and they poll the CDN (3.6M × 1/30 s ≈ 120k req/s, CDN-cacheable) | ~30% of SDKs see 30 s propagation instead of 2 s; evaluation unaffected |
 | CDN down | Synthetic fetches | Second CDN; origin fallback with rate limits | New processes start from local LKG |
 | Everything down, process restarts | n/a | Local file or relay LKG; code defaults last | Code defaults only for brand-new hosts with no LKG |
 | Bad flag change | Per-variation guardrail metrics | Automatic rollback; kill switch | Bounded by wave weights (1.6% at $D$ = 5 min) |

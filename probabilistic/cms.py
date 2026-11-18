@@ -69,6 +69,13 @@ class CountMinSketch:
         return [h % w for h in _row_hashes(item, self.coeffs, self.seed)]
 
     def update(self, item, count: int = 1) -> None:
+        """Add `count` occurrences of item: one counter per row (column from `_columns`).
+        Plain: add count to all d counters. Conservative (self.conservative): raise each counter
+        only up to min(row counters) + count. Keeps self.total = N, and never lets an estimate
+        fall below the true count. README section 6. Graded by probabilistic_check.py section 4:
+        "CMS and CU never underestimate", "P(error > eps N) <= delta", "conservative update is
+        never worse ...", "merge (cell-wise sum) == sketch of the concatenated stream".
+        """
         self.total += count
         rows = list(zip(self.table, self._columns(item)))
         if not self.conservative:

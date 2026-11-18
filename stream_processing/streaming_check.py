@@ -19,9 +19,11 @@ negative control that shows the test has teeth.
   6. Lakehouse table (lakehouse.py): concurrent writers on a put-if-absent log never lose a
      commit; conflicting updates/overwrites are rejected and re-executed; the result equals a
      serial replay (Serializable: log order; WriteSerializable: blind appends may move later);
-     time travel, checkpoints and mid-run snapshot reads match the reference; vacuum, compaction,
-     idempotent streaming writes, data skipping and Z-order; skipping conflict checks and a
-     last-writer-wins "latest" pointer FAIL
+     time travel, checkpoints and mid-run snapshot reads match the reference; vacuum (age-based
+     retention keeps recent versions and in-flight writers' staged files), a schema change
+     fails concurrent writers, compaction, idempotent streaming writes, data skipping and
+     Z-order; skipping conflict checks, a last-writer-wins "latest" pointer and a vacuum
+     retention shorter than a running transaction FAIL
 
 Run:
     python stream_processing/streaming_check.py
@@ -34,9 +36,10 @@ import time
 from collections import Counter, defaultdict
 
 from checkpoint import exactly_once, make_log, run_job as run_pipeline
-from lakehouse import (FileNotFound, log_order, optimize, pointer_race, replay_ops,
-                       run_concurrent, scan, skipping_table, small_files, stream_sink,
-                       table_rows, vacuum, write_layout, write_serializable_order)
+from lakehouse import (COLS, DeltaTable, FileNotFound, ObjectStore, hourly_updates, log_order,
+                       optimize, pointer_race, replay_ops, run_concurrent, scan, skipping_table,
+                       small_files, stream_sink, table_rows, vacuum, vacuum_during_write,
+                       write_layout, write_serializable_order)
 from mapreduce import (Job, broadcast_join, inverted_index, make_corpus, make_join_tables,
                        nested_loop_join, reduce_side_join, run_job, salted_join,
                        salted_join_input, simulate_makespan, tag_join_input, wc_map, wc_reduce,
@@ -338,20 +341,46 @@ def check_lakehouse():
            got == want and dup > want, f"{got}/{want} rows with txn ids; {dup - want} "
            f"duplicate rows without")
 
-    res = run_concurrent(seed=2, isolation="serializable")
-    t, latest = res.table, res.table.latest_version()
+    t = hourly_updates(200)
+    latest = t.latest_version()
     before = [table_rows(t, v) for v in range(latest + 1)]
-    deleted = vacuum(t, retain_versions=5)
-    kept_ok = all(table_rows(t, v) == before[v] for v in range(latest - 5, latest + 1))
+    try:
+        vacuum(t, retention_hours=24)
+        refused = False
+    except ValueError:
+        refused = True
+    deleted = vacuum(t)                               # 168 h at hour 200: cutoff = hour 32
+    kept_ok = all(table_rows(t, v) == before[v] for v in range(32, latest + 1))
     broken = 0
-    for v in range(latest - 5):
+    for v in range(32):
         try:
             table_rows(t, v)
         except FileNotFound:
             broken += 1
-    report("vacuum: retained versions intact; older time travel fails loudly", kept_ok and
-           broken > 0, f"{deleted} unreferenced files deleted; versions {latest - 5}-{latest} "
-           f"readable, {broken} older versions raise FileNotFound")
+    report("vacuum (168 h): versions of the last 7 days intact; older time travel fails loudly",
+           kept_ok and broken > 0 and refused,
+           f"{deleted} files deleted at hour 200; versions 32-{latest} readable, {broken} older "
+           f"raise FileNotFound; a 24 h retention is refused without the override")
+    safe_status, safe_ok = vacuum_during_write(retention_hours=168)
+    bad_status, bad_ok = vacuum_during_write(retention_hours=1)
+    report("vacuum never deletes a running writer's staged file (age < retention)",
+           safe_status == "committed" and safe_ok, "3 h transaction, vacuum at hour 2")
+    report("negative control: 1 h retention deletes the staged file; the commit is unreadable",
+           bad_status == "committed" and not bad_ok,
+           "the log commits a file that no longer exists: FileNotFound on every read")
+
+    t = DeltaTable(ObjectStore(), root="schema")
+    t.create()
+    alter, app = t.begin(operation="ALTER", opId=1, day="d0"), t.begin(operation="WRITE",
+                                                                         opId=2, day="d0")
+    alter.set_schema(list(COLS) + ["country"])
+    app.write_file([("d0", 1, 2, 3, 0)])
+    for txn in (alter, app):
+        for _ in txn.commit():
+            pass
+    report("a concurrent schema change fails even a blind append (MetadataChanged)",
+           alter.status == "committed" and app.status == "MetadataChanged",
+           f"ALTER {alter.status}, append {app.status}")
 
     small = small_files()[-1][1]
     compacted = small_files(compact_every=10)[-1][1]

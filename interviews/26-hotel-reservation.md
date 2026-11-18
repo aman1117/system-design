@@ -211,8 +211,17 @@ constraint (PostgreSQL range types and `btree_gist`), so overlapping stays are i
 
 ```sql
 CREATE TABLE unit_stays (unit_id BIGINT, stay DATERANGE, reservation_id BIGINT,
-  EXCLUDE USING gist (unit_id WITH =, stay WITH &&));
+  status TEXT NOT NULL, hold_expires TIMESTAMPTZ,          -- HELD, CONFIRMED, CANCELLED, EXPIRED
+  EXCLUDE USING gist (unit_id WITH =, stay WITH &&)
+    WHERE (status IN ('HELD', 'CONFIRMED')));               -- partial: dead rows don't block
 ```
+
+The `WHERE` makes it a partial exclusion constraint: cancelled and expired stays stay in the table
+for audit without blocking the dates. The predicate cannot mention `now()` (index predicates must be
+immutable), so a `HELD` row whose `hold_expires` has passed **still blocks** until something flips
+it to `EXPIRED`. Two fixes: run the sweeper often (every ~30 s), and have the booking transaction
+first expire stale conflicting holds itself (`UPDATE unit_stays SET status = 'EXPIRED' WHERE
+unit_id = :u AND stay && :r AND status = 'HELD' AND hold_expires < now()`) before its `INSERT`.
 
 **Derived stores:** the search availability matrix and rate cache (in memory per region, fed by CDC
 from the outbox/WAL); Kafka topics `reservation-events`, `inventory-changes`; a ledger in the payment
@@ -614,9 +623,12 @@ Principal-only insights:
 7. How do you handle Airbnb-style single listings?
    <details><summary>Answer</summary>
 
-   Use one row per stay with a date range and `EXCLUDE USING gist (unit_id WITH =, stay WITH &&)`: the
-   database rejects any overlapping stay for the unit regardless of isolation level. Holds are rows in the
-   same table with an expiry status, so a held range blocks others until it expires.
+   Use one row per stay with a date range, a status, and a partial exclusion constraint
+   `EXCLUDE USING gist (unit_id WITH =, stay WITH &&) WHERE (status IN ('HELD','CONFIRMED'))`: the
+   database rejects any overlapping live stay for the unit regardless of isolation level, while
+   cancelled and expired rows are ignored. Holds are `HELD` rows with `hold_expires`; because the
+   predicate cannot use `now()`, an expired hold keeps blocking until the sweeper (or the next
+   booking transaction, which expires stale conflicting holds before inserting) marks it `EXPIRED`.
 
    </details>
 

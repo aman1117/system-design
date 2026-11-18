@@ -254,14 +254,17 @@ class LabelIndex:
 
 def monthly_storage_cost(raw_tb_per_day: float, retention_days: int, compression: float,
                          index_ratio: float, ssd_per_gb: float = 0.08,
-                         object_per_gb: float = 0.023, replicas: int = 2
+                         object_per_gb: float = 0.023, replicas: int = 2, fill: float = 0.7
                          ) -> Dict[str, float]:
     """Steady-state storage bill (USD/month) for `retention_days` of logs.
-    Full-text: compressed source + inverted index on replicated SSD (the hot tier).
+    Full-text: compressed source + inverted index on SSD, `replicas` copies (primary + replica),
+    disks provisioned `fill` full (headroom for merges and surges): the hot tier.
     Label-only: compressed chunks on object storage (durability is the store's job), index ~0.
-    Prices are ASSUMPTIONS (list prices of SSD block storage and object storage)."""
+    Prices are ASSUMPTIONS, the repo's canonical ones: network block SSD $0.08/GB-month
+    (principal/cost_model.py) and object storage $0.023/GB-month (interviews/README.md).
+    Compute (ingest, indexing, queries) is not included."""
     raw_gb = raw_tb_per_day * 1000 * retention_days
-    full_text = raw_gb * (1 / compression + index_ratio) * replicas * ssd_per_gb
+    full_text = raw_gb * (1 / compression + index_ratio) * replicas / fill * ssd_per_gb
     label_only = raw_gb / compression * object_per_gb
     return {"raw_gb": raw_gb, "full_text": full_text, "label_only": label_only}
 
@@ -306,9 +309,12 @@ def _demo() -> None:
 
     ratio = fti.index_bytes() / raw
     cost = monthly_storage_cost(10, 30, raw / comp, ratio)
+    real = monthly_storage_cost(10, 30, raw / comp, 1.0 - comp / raw)
     print(f"\n4. 10 TB/day raw, 30-day retention ({cost['raw_gb'] / 1e3:,.0f} TB raw), "
           f"compression {raw / comp:.1f}x, index {ratio:.0%} of raw:")
-    print(f"   full-text on 2x-replicated SSD at $0.08/GB-month: ${cost['full_text']:,.0f}/month")
+    print(f"   full-text on SSD at $0.08/GB-month, 2 copies, disks 70% full: "
+          f"${cost['full_text']:,.0f}/month (${real['full_text']:,.0f} at an assumed 1.0x raw "
+          f"per copy for a full engine)")
     print(f"   label-only chunks on object storage at $0.023/GB-month: "
           f"${cost['label_only']:,.0f}/month")
 

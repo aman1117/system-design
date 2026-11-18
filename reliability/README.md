@@ -7,7 +7,8 @@ folder you build the defences from scratch and measure them: six rate limiters (
 leaky bucket as meter and as queue, GCRA, fixed window, sliding log, sliding window counter) and
 three ways to distribute one, timeouts and deadlines, retries with every AWS jitter variant,
 retry budgets, a circuit breaker state machine, bulkheads, Google's client-side adaptive
-throttling, hedged requests, a discrete-event simulation of a **metastable failure** and four
+throttling, per-tenant fair queueing (deficit round robin), hedged requests, a discrete-event
+simulation of a **metastable failure** and four
 ways out of it, the blast-radius math of cells and shuffle sharding, and a rolling deploy that
 shows why instances must go lame duck before they stop. No Resilience4j, no
 Envoy, no Redis: you see every line, and a check proves every claim.
@@ -34,9 +35,10 @@ Envoy, no Redis: you see every line, and a check proves every claim.
 | `resilience.py` | `timeout_from_latencies`, `Deadline`, `backoff` (4 jitter variants), `simulate_contention`, `RetryBudget`, `stack_amplification`, `retry_math`, `CircuitBreaker`, `Bulkhead`, `AdaptiveThrottle` (Google SRE), `simulate_hedging`, each with a simulation. |
 | `metastable.py` | Discrete-event sim of clients with timeouts and retries in front of a FIFO server: a 10-s trigger leaves it stuck at 0 goodput; `no_retries`, `budget`, `shed`, `lifo` recover. `goodput_curve`: congestion collapse. |
 | `shuffle_sharding.py` | `overlap_pmf` (hypergeometric), `assign` (none / cells / shuffle), `blast_radius` of a poison customer, `simulate`, `overlap_histogram`. |
+| `fair_queue.py` | Per-tenant **fair queueing**: `DRRQueue` (deficit round robin with weights and per-tenant queue caps) vs a shared `FifoQueue`; `service_trace` + `max_unfairness` (brute-force fairness over every interval); `simulate_tenants` (a flooder vs quiet tenants). |
 | `draining.py` | `rolling_deploy` under Poisson traffic with a load balancer that learns of terminations late; `Shutdown` policies: kill on SIGTERM, drain only, LB retry of refused connections, **lame duck** (preStop delay, grace period); `pre_stop_sweep`. |
 | `limiter_visual.py` | Request by request: a token bucket draining, GCRA's single timestamp agreeing with it, the window-boundary attack on fixed window vs sliding counter vs sliding log. |
-| `reliability_check.py` | 40 checks in ~7 s: limiter invariants by brute force, exact token bucket == GCRA, jitter, budgets, breaker transitions, bulkhead, throttle, hedging, metastable, shuffle sharding, graceful shutdown; negative controls (fixed window 2N, sliding counter ~2N on a ramp, no jitter, no bulkhead, no mitigation, kill on SIGTERM, preStop shorter than propagation). |
+| `reliability_check.py` | 45 checks in ~10 s: limiter invariants by brute force, exact token bucket == GCRA, jitter, budgets, breaker transitions, bulkhead, throttle, hedging, metastable, shuffle sharding, graceful shutdown, DRR fairness bound; negative controls (fixed window 2N, sliding counter ~2N on a ramp, no jitter, no bulkhead, no mitigation, kill on SIGTERM, preStop shorter than propagation, a shared FIFO under a flooder). |
 | `make_figures.py` → `images/` | The ten figures below, computed by the code above (~25 s). |
 
 ### Suggested order
@@ -44,13 +46,14 @@ Envoy, no Redis: you see every line, and a check proves every claim.
 1. Read sections 1–2 (failure is normal; timeouts and deadlines).
 2. Read section 3, then run `python reliability/resilience.py` (~1 s) and find the retry-storm
    table and the 243x amplification in its output.
-3. Read sections 4–6 (circuit breakers, bulkheads, overload and load shedding).
+3. Read sections 4–6 (circuit breakers, bulkheads, overload, load shedding and fair queueing)
+   and run `python reliability/fair_queue.py` (~1 s).
 4. Read section 7 and run `python reliability/metastable.py` (~7 s): watch the `none` row stay
    at 0 goodput long after the trigger is gone, then read `simulate()` top to bottom.
 5. Read section 8 and run `python reliability/limiter_visual.py` (press Enter between steps),
    then `python reliability/rate_limiters.py` (~1 s).
 6. Read sections 9–10 (distributed rate limiting, backpressure).
-7. Run `python reliability/reliability_check.py`: every claim so far, checked in ~7 s.
+7. Run `python reliability/reliability_check.py`: every claim so far, checked in ~10 s.
 8. Read sections 11–15 (hedging, degradation and health checks, deployment safety and graceful
    shutdown, cells and shuffle sharding, disaster recovery); run `python reliability/draining.py`
    (~7 s) and `python reliability/shuffle_sharding.py` (~2 s).
@@ -274,7 +277,8 @@ it through a scripted sequence and asserts the exact transitions:
 **What to look at:** without a breaker (red) the caller sends ~50 calls/s into the dead
 dependency and ties up ~50 thread-seconds per second (Little: 50 req/s × 1 s). With it (green)
 the first second still costs 44 calls (in flight before any failure came back); it trips at
-21.3 s and then sends one probe every ~6 s (each hangs 1 s and re-opens it). Over the outage:
+21.3 s and then lets **three probes through every ~6 s** (5 s open, then the three calls that
+arrive in half-open all hang 1 s, and the first failure re-opens it). Over the outage:
 **1,457 calls and thread-seconds without, 65 with**. It closes at 50.4 s.
 
 **Design choices.** *Window:* count-based (last 20 calls) or time-based with a `min_calls` floor
@@ -318,14 +322,14 @@ repeats at every scale:
 |---|---|---|
 | Thread / connection pool | per-dependency semaphore or pool | one slow dependency exhausting the process |
 | Process / container | CPU and memory limits (cgroups) | a noisy neighbour on the same host |
-| Tenant | per-tenant quotas and rate limits (section 8), separate queues | one customer's flood or poison request |
+| Tenant | per-tenant quotas and rate limits (section 8), per-tenant fair queues (section 6) | one customer's flood or poison request |
 | Shard / cell | independent copies of the whole stack (section 14) | a bad deploy or poison request reaching everyone |
 | Availability zone / region | static stability (sections 14–15) | power, network and natural disasters |
 
 **When not to.** Bulkheads fragment capacity (5 pools of 10 waste threads one pool of 50 would
 share); one sized below healthy concurrency causes the rejections it should prevent.
 
-## 6. Overload: congestion collapse, load shedding and admission control
+## 6. Overload: congestion collapse, load shedding, admission control and fair queueing
 
 **The problem.** Below capacity $\mu$, latency grows like $\frac{1}{1 - \rho}$
 ([`../estimation/`](../estimation/)). Above it the queue grows without bound; clients time out,
@@ -334,14 +338,15 @@ older than the timeout: **every reply is wasted**, the server is 100% busy and i
 zero. This is congestion collapse (first described for TCP in the 1980s). `goodput_curve` runs
 `metastable.py`'s server (capacity 100 req/s, 1-s timeout, no trigger) for 40 s per load:
 
-| Offered (req/s) | 50 | 80 | 100 | 120 | 150 | 200 | 300 |
-|---|---|---|---|---|---|---|---|
-| FIFO, no protection | 49.7 | 79.4 | 99.9 | **0.0** | 0.0 | 0.0 | 0.0 |
-| deadline drop + admission control | 49.7 | 79.4 | 95.4 | 90.6 | 90.7 | 95.2 | 96.9 |
+| Offered (req/s) | 50 | 80 | 100 | 110 | 120 | 150 | 200 | 300 |
+|---|---|---|---|---|---|---|---|---|
+| FIFO, no protection | 49.7 | 79.4 | 99.9 | **2.9** | **0.0** | 0.0 | 0.0 | 0.0 |
+| deadline drop + admission control | 49.7 | 79.4 | 95.4 | 89.0 | 90.6 | 90.7 | 95.2 | 96.9 |
+| adaptive LIFO | 49.7 | 79.4 | 99.6 | 100.4 | 100.8 | 99.6 | 97.8 | 97.2 |
 
 ![Congestion collapse](images/goodput_vs_load.png)
 
-**What to look at:** red falls off a cliff: at 110 req/s (10% overload) goodput is 3 req/s, at
+**What to look at:** red falls off a cliff: at 110 req/s (10% overload) goodput is 2.9 req/s, at
 120 it is 0, because once the queue holds more than one timeout of work every reply is late.
 Green (shedding) and purple (adaptive LIFO) stay near capacity at 3x overload. Shedding costs a
 few percent at exactly $\rho = 1$ (95.4 vs 99.9): the price of the insurance. Purple's 100.8
@@ -383,6 +388,49 @@ def reject_probability(self, now):
 The backend then sees about $K$ times what it accepts. `simulate_throttle` (demand 400 req/s,
 backend accepts 100): the backend receives 399/s unthrottled, 197/s with $K = 2$, 105/s with
 $K = 1.1$. Larger $K$ wastes more backend work but notices recovery sooner; the book uses 2.
+
+**Per-tenant fair queueing: the noisy neighbour.** Shedding protects the server, not the
+tenants on it. With one shared FIFO, capacity goes to whoever *sends* most: one tenant's retry
+storm or batch import fills the queue, and everyone else waits behind it and is dropped at the
+same rate. The fix is a queue per tenant served by **Deficit Round Robin** (Shreedhar and
+Varghese, SIGCOMM 1995): visit the non-empty queues in turn; each visit adds a quantum (times the
+tenant's weight) to its credit, and it dequeues while the next request's cost fits:
+
+```python
+# fair_queue.py, DRRQueue.pop
+            if not self.granted:
+                self.deficit[t] += self.quantum * self.weights.get(t, 1.0)
+                self.granted = True
+            q = self.queues[t]
+            item, cost = q[0]
+            if cost <= self.deficit[t]:
+                q.popleft()
+                self.deficit[t] -= cost
+                ...
+            self.active.rotate(-1)              # not enough credit: next tenant's turn
+```
+
+It is O(1) per request, handles requests of different cost, and gives **max-min fairness**:
+tenants asking for less than their share get all of it, the rest is split by weight. The paper
+bounds the gap between two backlogged tenants' service by $Q + 2\,\text{Max}$ (quantum plus two
+maximum request costs) over *any* interval; the check measures every interval of 40 random traces
+by brute force: worst 7 cost units against a bound of 9, while a shared FIFO drifts to 603 units
+apart when one tenant sends 3x as much. `simulate_tenants` (one server of 100 req/s, costs 1-3
+units, a flooder at 400 req/s and three quiet tenants at 10 req/s, queues of 50):
+
+| Policy | Quiet tenants served | Quiet tenants p99 | Flooder served |
+|---|---|---|---|
+| shared FIFO (negative control) | 23-25% of demand | 600 ms | 92 req/s |
+| DRR, a queue per tenant | **100%** | **95 ms** | 70 req/s (all that is left) |
+
+With every tenant flooding and weights 1/1/2/4, DRR splits capacity 12.1/12.7/25.4/49.8%. The
+same idea runs at every layer: Linux's `fq_codel` qdisc (DRR over flows with CoDel per flow),
+weighted fair sharing of API capacity per customer, and per-tenant queues in front of shared
+workers (the AWS backlog case in [`../messaging/`](../messaging/) section 18). **Its limits:**
+state per tenant (millions of tenants are hashed into a bounded set of queues, 1,024 by default
+in `fq_codel`, accepting collisions), fairness only at this one queue (a tenant can still exhaust a
+downstream database: pair it with per-tenant rate limits, section 8), and it shares a *bottleneck*
+fairly; it does not add capacity.
 
 **When not to shed.** Never shed acknowledged writes or the middle of a multi-step transaction
 (shed at the *start*). Clients must treat 503/429 as "back off", or rejections become a cheap but
@@ -710,7 +758,8 @@ late; per rolling deploy (mean of 5 seeds, about 30,000 requests):
 
 The refusals follow from the race: each draining instance gets the rate share of the $n + 1$
 routable instances for the propagation delay, $\frac{200}{5} \times 2\text{ s} \times 4 = 320$
-expected per deploy (the check: 1,513 measured vs 1,518 expected over 5 deploys).
+per deploy on average (2 s is the mean of the 1-3 s delay); these seeds' delays give 303.6
+expected vs 302.6 measured (the check: 1,513 measured vs 1,518 expected over 5 deploys).
 
 ![Failed requests per rolling deploy by shutdown policy](images/graceful_shutdown.png)
 
@@ -1187,10 +1236,13 @@ Answer each one out loud in under two minutes, then open the answer.
     rate × p99 latency + headroom. In `simulate_bulkhead` a 10-thread bulkhead for a hung
     dependency kept the healthy endpoint at 100% success instead of 70%.
 
-    **Follow-up:** The bulkhead for the sick dependency is full and requests to it fail fast. Is
-    that a success? — For the healthy endpoints, yes; for the sick one you now need a fallback
-    or a clear error, and you should check the bulkhead is not sized below healthy concurrency
-    (rate x p99), or it will reject traffic when the dependency is merely slow.
+    **Follow-up:** Every tenant calls the same dependency, and one tenant's batch import now
+    fills the shared request queue, so per-dependency bulkheads do not help. What do you add,
+    and what does it guarantee? — A queue per tenant served by deficit round robin (section 6):
+    max-min fairness, and two backlogged tenants' service never differs by more than quantum +
+    2 x max request cost. In `simulate_tenants` quiet tenants go from 23-25% of their demand
+    with a shared FIFO to 100% (p99 95 ms) while the flooder gets what is left; add per-tenant
+    rate limits so the flooder cannot exhaust what sits behind the queue.
 
     </details>
 13. [Staff] Explain congestion collapse with numbers.
@@ -1436,46 +1488,85 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   All four section-5 checks fail: the boundary attack now admits 200 (2N, like a fixed window),
-   the random traces reach 2.00N, and the bursty trace disagrees with the exact log on 20% of
-   requests instead of 4%.
+   All four lines of check section 5 fail: "every admitted request: count in (t-W, t] <= N +
+   prev * f" (worst window 2.00 x N), "boundary attack: holds the line where fixed window
+   doubled" (it now admits 200, 2N, like a fixed window), "bursty trace: decisions differ from
+   exact log on < 5% of requests" (20.13% of 3,288 instead of 4%) and "ramp attack: within N +
+   prev * f" (200 in a 1-s window).
 
    </details>
 
 2. **Break the breaker.** In `CircuitBreaker.record`, make a half-open failure do nothing instead
-   of `self._move(now, OPEN)`. Which scripted transitions change in check 11, and why does
+   of `self._move(now, OPEN)`. Which scripted transitions change in check section 11, and why does
    `simulate_breaker` now never close again after the dependency recovers?
+
+   <details><summary>Observed</summary>
+
+   Both scripted lines of check section 11 fail: "transitions on a scripted sequence" now reads
+   `open@9 -> half_open@14.5 -> closed@20.3` (the probe failure at 14.8 no longer re-opens it,
+   and later successes close it), and "allow() answers" changes because the breaker stays
+   half-open instead of failing fast. In `simulate_breaker` all three probes fail during the
+   outage, `probes_sent` stays at 3 and `probes_ok` never reaches 3, so the breaker is stuck
+   half-open from t = 26 s to the end, rejecting every call: 0 calls reach the healthy
+   dependency after t = 50 s. A state machine needs an exit from every state.
+
+   </details>
+
 3. **Remove the jitter.** In `backoff`, make `"full"` return `exp`. Predict which section-8 lines
    fail and which still pass. Then make `metastable.py`'s retry delay `0` instead of
    `rng.uniform(0, 0.01)` and see whether the recovery times change.
 
    <details><summary>Observed</summary>
 
-   "Full jitter cuts the peak and the total work" fails: peak 90 retries per slot and 1,050 calls
-   finishing at 110.2 s, identical to exponential backoff without jitter. The range check still
-   passes, because `exp` lies inside [0, exp]: a range test cannot catch missing randomness.
+   Only "full jitter cuts the peak and the total work" fails (in check section 8): peak 90
+   retries per slot and 1,050 calls finishing at 110.2 s, identical to exponential backoff
+   without jitter. The range check still passes, because `exp` lies inside [0, exp]: a range test
+   cannot catch missing randomness. The `metastable.py` change alters nothing that matters: the
+   five verdicts are identical (`none` stuck, the other four recover) and wasted work moves by
+   under 1 s, because there the server's queue, not the 10 ms of jitter, spreads the retries.
 
    </details>
 
 4. **Concurrency limiter.** Add an AIMD concurrency limit to the server in `metastable.py`
    (increase the limit by 1 per success under a latency target, halve it on a timeout) as a sixth
-   mitigation. Goal: recover from the trigger without knowing the capacity; add it to check 14.
+   mitigation, and add it to check section 14. Success: it recovers without being told the capacity, i.e.
+   goodput in 90-120 s ≥ 95% of the 70 req/s offered (the four current mitigations reach
+   70.4-70.5), goodput in 30-60 s ≥ 41 req/s (the retry budget's 41.2; `shed` reaches 72.2), and
+   wasted work far below `none`'s 96.8 s (aim ≤ 20 s, like `budget`'s 19.6).
 5. **CoDel.** Implement CoDel queue management in `metastable.py` (target 5 ms queueing delay,
    interval 100 ms) and compare its goodput curve with `shed` and `lifo` on `goodput_vs_load.png`.
+   Success: goodput ≥ 95 req/s at 100 offered (shedding pays 95.4, LIFO 99.6) and ≥ 90 req/s at
+   every load from 110 to 300 req/s (`shed`: 89.0-96.9, `lifo`: 97.2-100.8; FIFO: 2.9 at 110).
 6. **Priorities.** Give 20% of calls a `critical` flag and make `shed` reject non-critical calls
-   first. Measure critical goodput during the trigger: goal ≥ 95% of critical demand.
+   first. Success: during the trigger (capacity 40 req/s, demand 70 req/s, of which 14 critical)
+   critical goodput ≥ 95% of critical demand (≥ 13.3 req/s), while total goodput stays near
+   today's 34.5 req/s for `shed`: priorities move the losses, they do not add capacity.
 7. **Gossip-synced limiter.** Add a fourth strategy to `simulate_distributed` where nodes
-   exchange counts peer-to-peer every S instead of through a store. Compare overshoot and
-   messages per second with `sync`; add a check that it never admits more than `nodes` × limit.
+   exchange counts peer-to-peer every S instead of through a store, and add a check that it
+   never admits more than `nodes` × limit. Success: at S = 100 ms its overshoot is within 10%
+   of `sync`'s (1.27x mean, 1.37x worst one-second window), and you report messages against
+   `sync`'s 6,370 store round trips per run: all-to-all gossip among 10 nodes sends 10 × 9 = 90
+   messages per round instead of 10 round trips, about 9x the messages for the same staleness,
+   in exchange for no shared store to fail.
 8. **Retry budget in the storm.** Give each client in `simulate_contention` a shared
-   `RetryBudget`. How do total calls and completion time change? Is there a ratio where nobody
-   gives up and calls stay below 2x the number of clients?
+   `RetryBudget`. Reference today: 1,050 calls with exponential backoff, 419 with full jitter
+   (100 clients, done in 0.37 s). Success: a check that total calls never exceed (1 + ratio) ×
+   100 plus the budget's initial tokens, at every ratio; and, for ratios 0.1, 0.5 and 1.0, the
+   number of clients that give up and the last completion time, which answer "is there a ratio
+   where nobody gives up and calls stay below 200 (2x the clients)?" with numbers.
 9. **Hedging budget.** Change `simulate_hedging` so that hedges are allowed only while extra load
-   stays under 2% (a token bucket of hedges). Plot p99 vs budget.
+   stays under a budget (a token bucket of hedges) and plot p99 vs budget. Reference: hedging at
+   the p95 costs 5.0% and gives p99 27.7 ms; at 50 ms, 2.0% and 60.0 ms; none, 323 ms. Success:
+   measured extra load ≤ the budget at every point; p99 falls monotonically with the budget and
+   reaches 27.7 ms once the budget is ≥ 5% (the unbudgeted p95 hedge); and at a 2% budget you
+   report whether the budgeted p95 hedge beats the fixed 50-ms hedge (60.0 ms at the same cost),
+   and why.
 10. **Keep-alive connections.** In `draining.py`, give each client a persistent connection that
     the balancer never re-routes until the client reconnects (every 30 s, or immediately after a
     `GOAWAY`). Measure refused requests per deploy for lame duck without and with a `GOAWAY` sent
-    when preStop ends, and add both to check 16.
+    when preStop ends, and add both to check section 16. Reference estimate: without `GOAWAY` a
+    connection outlives preStop by ~15 − 5 = 10 s on average, so about 40 req/s × 10 s × 4
+    instances ≈ **1,600** refused per deploy (today's lame duck: 0); with `GOAWAY`: **0**.
 11. **Design: a rate-limiting gateway for a public API** with free and paid tiers (10 and
     1,000 req/s per key), 50 edge locations and a 99.99% availability target. Choose algorithms
     per limit, where state lives, fail-open vs closed, headers and how you would roll out a limit
@@ -1485,7 +1576,10 @@ Answer each one out loud in under two minutes, then open the answer.
     - Picks an algorithm per limit and states its promise (token bucket: $b + r d$; sliding
       counter: up to ~2N on a ramp; sliding log: exact) and why that promise fits the tier.
     - Quantifies distributed overshoot for the chosen sync interval (limit + demand × S, section
-      9) and the counter-store load (round trips per second at peak) within 2x.
+      9) and the counter-store load, within 2x of this reference: a paid key spiking to 3,000
+      req/s with S = 100 ms is admitted at about 1,000 + 300 = **1,300 req/s** (1.3x, like the
+      measured 1.27x row of section 9); 100,000 active keys each seen at ~5 edges, synced every
+      100 ms, is **5M counter updates/s**, batched per edge into 50 × 10 = 500 store requests/s.
     - States fail-open vs fail-closed per limit, and the blast radius when the counter store or
       one edge location is down.
     - Gives \$/month for the counter store with arithmetic (keys x bytes, ops/s per node) and a
@@ -1498,7 +1592,11 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Success criteria:
     - Blast radius computed both ways for your $n$ and $k$ (cells: $k/n$; shuffle sharding:
-      $1/\binom{n}{k}$ fully down and $1 - \binom{n-k}{k}/\binom{n}{k}$ degraded), with numbers.
+      $1/\binom{n}{k}$ fully down and $1 - \binom{n-k}{k}/\binom{n}{k}$ degraded), with numbers;
+      reference for 100 workers and shards of 5: cells **5%** of tenants fully down; shuffle
+      sharding $1/\binom{100}{5} \approx 1.3 \times 10^{-8}$ fully down and **~23%** sharing at
+      least one worker with the poison tenant (README section 14;
+      check section 15: 0 down, 0.230 degraded).
     - Names the trade-off: more tenants partially affected vs fewer fully down, and what each
       tenant's retries must do for shuffle sharding to work.
     - A deploy plan that respects the isolation boundary (cell by cell or shard-aware waves) with
@@ -1527,6 +1625,9 @@ Answer each one out loud in under two minutes, then open the answer.
 - Jeffrey Dean and Luiz André Barroso, *The Tail at Scale*, Communications of the ACM (2013).
 - Ben Maurer, *Fail at Scale*, ACM Queue (2015) (adaptive LIFO, CoDel at Facebook).
 - Kathleen Nichols and Van Jacobson, *Controlling Queue Delay*, ACM Queue (2012) (CoDel).
+- M. Shreedhar and George Varghese, *Efficient Fair Queuing using Deficit Round Robin*, SIGCOMM
+  (1995); RFC 8290, *The Flow Queue CoDel Packet Scheduler and Active Queue Management
+  Algorithm* (2018) (`fq_codel`).
 - Michael T. Nygard, *Release It!*, Pragmatic Bookshelf (2007; 2nd ed. 2018) (circuit breakers, bulkheads).
 - Paul Tarjan, *Scaling your API with rate limiters*, Stripe blog (2017).
 - AWS, *Summary of the AWS Service Event in the Northern Virginia (US-EAST-1) Region* (December 2021).

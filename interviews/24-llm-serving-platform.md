@@ -319,7 +319,8 @@ per-step token budget of ~512 at $B = 128$ (128 decode + ~370 prefill tokens, se
 idle compute without stretching TPOT, which is why the plan sits near the low end of the
 14,000–22,600 range.
 Disaggregate once a dedicated prefill pool would run hot; the KV transfer (0.72 GB at
-400 Gbit/s ≈ 15 ms) fits a TTFT budget. The 70% target covers N+2 replicas per pool, a 5% rollout
+400 Gbit/s ≈ 15 ms over one NIC, ~4 ms striped over the four GPUs' NICs) fits a TTFT budget.
+The 70% target covers N+2 replicas per pool, a 5% rollout
 wave and 1-minute bursts; forecast with growth and seasonality ([`principal`](../principal/)
 `capacity.py`), because GPUs take months to procure.
 
@@ -351,8 +352,10 @@ tokens ride free, while 1,800 spill ~640 tokens per request onto dedicated compu
 0.28) and the fleet grows ~40%, so the higher hit rate saves ~28% of it. Either way, about a
 quarter of the fleet. Host-DRAM KV offload makes it practical: a replica's share of host memory
 (~1 TB) holds ~3M tokens (1,400 conversations), while at peak each of ~4,000 replicas needs to
-keep about 8.8 req/s × 60 s think time = ~530 conversations warm (~380 GB). Reloading
-0.72 GB over PCIe (~50 GB/s) takes ~15 ms vs ~90 ms to recompute.
+keep about 8.8 req/s × 60 s think time = ~530 conversations warm (~380 GB). With TP = 4 each GPU
+holds 2 of the 8 KV heads, so each pulls its quarter of the KV over its own PCIe Gen5 x16 link
+(~50 GB/s achieved, ~200 GB/s per replica): reloading 0.72 GB takes **~4 ms** (0.72 ÷ 200) vs
+~90 ms to recompute.
 
 **Herding.** A viral system prompt makes every request prefer the same replica. The bounded-load
 spill handles it, and hot prefixes get replicated (the hot-key replication of
@@ -709,9 +712,15 @@ and speculative decoding**, which help most at low batch, far below the compute 
    document is 100,000 × 0.33 MB ≈ 33 GB of KV, 15% of a replica's 220 GB of HBM, and re-creating it
    costs ~9 s of prefill (the attention-heavy long-context rate of section 2), so a miss is not a
    latency blip but a broken promise. The decision that flips is the KV hierarchy: cached contexts
-   are pinned in host DRAM (~30 per replica) or a KV store, the router must send every query for
-   that cache id to a replica that holds it, and reload into HBM over PCIe at ~50 GB/s takes ~0.66
-   s, two-thirds of the TTFT budget, so hot caches stay in HBM. Capacity planning gains a storage
+   are pinned in host DRAM (~30 per replica, 1 TB ÷ 33 GB) or a KV store, and the router must send
+   every query for that cache id to a replica that holds it. With TP = 4 the reload is striped:
+   each GPU pulls its 8.25 GB quarter (2 of 8 KV heads) over its own PCIe Gen5 x16 link at
+   ~50 GB/s, so 33 GB ÷ 200 GB/s ≈ **0.17 s**, about a sixth of a 1 s TTFT budget and ~50x cheaper
+   than the 9 s recompute (a single-link estimate, 33 ÷ 50 = 0.66 s, would wrongly push you to pin
+   everything in HBM). So host DRAM is the default home; only caches queried more than every few
+   seconds earn HBM residency (15% of a replica's KV each), and a reload is a 0.17 s PCIe
+   reservation the scheduler must account for so concurrent reloads don't queue behind each other.
+   Capacity planning gains a storage
    dimension (GB-hours of KV per org), eviction becomes an explicit expiry, and the cache stays per
    org so cached documents never leak across tenants ([`caching`](../caching/)).
 

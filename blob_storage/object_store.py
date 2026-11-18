@@ -3,11 +3,16 @@ A toy object store (S3-shaped) built from the other files in this folder: a meta
 plus a content-addressed, erasure-coded chunk store spread over simulated data nodes.
 
 What it builds:
-  - DataNode: a "server" holding shards; it can die (fail()) or rot (corrupt()).
+  - DataNode: a "server" holding shards; it can die (fail()), be unreachable for a while
+    (outage() / restore(), e.g. a whole AZ losing power) or rot (corrupt()).
   - ChunkStore: content addressing (key = SHA-256 of the chunk, so identical chunks are stored
     once), each chunk Reed-Solomon coded into k + m shards placed on distinct nodes by
     rendezvous hashing, per-shard CRC32 so a rotten shard is treated as an erasure, end-to-end
     SHA-256 verification on read, scrub() + repair(), refcounts and a grace-period GC.
+    With zones > 1, nodes belong to availability zones, placement caps every zone at
+    ceil(n / zones) shards of a chunk (so with cap <= m an AZ loss is survivable), repair keeps
+    the cap and counts the bytes it reads across zones, and read_data_shard() counts the shards a
+    range read touches when it has to decode (a degraded read).
   - ObjectStore: buckets with a flat key namespace (prefix listing, no directories), PUT/GET
     (incl. byte ranges)/DELETE, conditional create (If-None-Match), versioning, multipart upload
     (parts uploaded independently and in any order, retried idempotently, completed by
@@ -65,6 +70,12 @@ class DataNode:
         self.alive = False
         self.shards.clear()                  # a dead disk: its contents are gone
 
+    def outage(self) -> None:
+        self.alive = False                   # unreachable, contents intact (power, network)
+
+    def restore(self) -> None:
+        self.alive = True
+
     def corrupt(self, key: Tuple[str, int], rng: random.Random) -> None:
         """Flip one random bit of a stored shard (bit rot / a bad DMA / a firmware bug)."""
         data = bytearray(self.shards[key])
@@ -84,13 +95,30 @@ class ChunkInfo:
 
 class ChunkStore:
     def __init__(self, num_nodes: int = 8, k: int = 4, m: int = 2,
-                 clock: Optional[Clock] = None):
+                 clock: Optional[Clock] = None, zones: int = 1):
         assert k + m <= num_nodes, "each shard needs its own node"
         self.code = ReedSolomon(k, m)
         self.nodes = [DataNode(i) for i in range(num_nodes)]
+        self.zones = zones                  # node i is in availability zone i % zones
+        self.zone_cap = -(-(k + m) // zones)  # at most this many shards of a chunk per zone
         self.chunks: Dict[str, ChunkInfo] = {}
         self.clock = clock or Clock()
         self.bytes_written = 0              # logical bytes actually uploaded (after dedup)
+        self.cross_zone_repair_bytes = 0    # helper bytes read from another zone by repair()
+        self.repair_read_bytes = 0          # all helper bytes read by repair()
+
+    def zone_of(self, nid: int) -> int:
+        return nid % self.zones
+
+    def zone_outage(self, zone: int) -> None:
+        for n in self.nodes:
+            if self.zone_of(n.id) == zone:
+                n.outage()
+
+    def zone_restore(self, zone: int) -> None:
+        for n in self.nodes:
+            if self.zone_of(n.id) == zone:
+                n.restore()
 
     # -------------------------------------------------------------- placement
     def place(self, digest: str, count: int) -> List[int]:
@@ -101,7 +129,18 @@ class ChunkStore:
         if len(alive) < count:
             raise RuntimeError("not enough alive nodes to place every shard on its own node")
         score = lambda nid: hashlib.sha256(f"{digest}:{nid}".encode()).digest()
-        return sorted(alive, key=score, reverse=True)[:count]
+        ranked = sorted(alive, key=score, reverse=True)
+        if self.zones == 1:
+            return ranked[:count]
+        chosen, per_zone = [], [0] * self.zones
+        for nid in ranked:                   # same ranking, skipping zones already at the cap
+            z = self.zone_of(nid)
+            if per_zone[z] < self.zone_cap:
+                chosen.append(nid)
+                per_zone[z] += 1
+                if len(chosen) == count:
+                    return chosen
+        raise RuntimeError("not enough alive nodes to respect the per-zone cap")
 
     # -------------------------------------------------------------- write / read
     def put(self, chunk: bytes) -> Tuple[str, bool]:
@@ -141,6 +180,14 @@ class ChunkStore:
             raise IOError(f"chunk {digest[:12]} failed end-to-end verification")
         return data
 
+    def read_data_shard(self, digest: str, j: int) -> Tuple[bytes, int]:
+        """A range read that falls inside data shard j: (its bytes, shards read). Healthy: 1
+        read. Unavailable or rotten: decode from k survivors (a degraded read): k reads."""
+        healthy = self._healthy_shards(digest)
+        if j in healthy:
+            return healthy[j], 1
+        return self.code.decode(healthy)[j], self.code.k
+
     # -------------------------------------------------------------- integrity
     def scrub(self) -> List[Tuple[str, int]]:
         """Read every shard, compare with its CRC: the (digest, shard) pairs that are missing
@@ -161,15 +208,29 @@ class ChunkStore:
                 continue
             full = self.code.reconstruct(healthy)        # raises DecodeError if > m lost
             used = {nid for nid in info.placement if self.nodes[nid].alive}
-            alive = sum(1 for n in self.nodes if n.alive)
-            spares = [nid for nid in self.place(digest, alive) if nid not in used]
+            alive = [n.id for n in self.nodes if n.alive]
+            score = lambda nid: hashlib.sha256(f"{digest}:{nid}".encode()).digest()
+            spares = [nid for nid in sorted(alive, key=score, reverse=True) if nid not in used]
+            per_zone = [0] * self.zones
+            for j in healthy:
+                per_zone[self.zone_of(info.placement[j])] += 1
             for i in range(self.code.n):
                 if i in healthy:
                     continue
                 nid = info.placement[i]
                 if not self.nodes[nid].alive:        # dead node: move the shard elsewhere
-                    nid = next(s for s in spares if s not in used)
+                    nid = next((s for s in spares if s not in used
+                                and per_zone[self.zone_of(s)] < self.zone_cap), None)
+                    if nid is None:
+                        raise RuntimeError("no alive node in a zone under its cap (zone down?)")
                 used.add(nid)                        # (a rotten shard is rewritten in place)
+                z = self.zone_of(nid)
+                per_zone[z] += 1
+                # The rebuilder reads k helpers, same-zone ones first: the rest cross zones.
+                local = sum(1 for j in healthy if self.zone_of(info.placement[j]) == z)
+                shard_bytes = len(full[i])
+                self.repair_read_bytes += self.code.k * shard_bytes
+                self.cross_zone_repair_bytes += (self.code.k - min(self.code.k, local)) * shard_bytes
                 info.placement[i] = nid
                 info.crcs[i] = zlib.crc32(full[i])
                 self.nodes[nid].shards[(digest, i)] = full[i]

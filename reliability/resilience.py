@@ -225,6 +225,12 @@ class CircuitBreaker:
         return True
 
     def record(self, now, success):
+        """Feed back the outcome of a call that allow() let through, at time `now`. Half-open: a
+        failure re-opens at once (opened_at = now); `probes` successes close and clear the
+        window. Closed: append to the rolling window (last `window` calls) and trip to open when
+        n >= min_calls and failures / n >= failure_rate. Open: ignore (late replies). Every move
+        is appended to self.transitions; graded by reliability_check.py section 11 (README
+        section 4)."""
         if self.state == HALF_OPEN:
             if not success:
                 self._move(now, OPEN)

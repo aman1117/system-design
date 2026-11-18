@@ -79,6 +79,12 @@ class IdempotencyStore:
         self.records: Dict[str, Record] = {}
 
     def begin(self, key: str, fp: str, now: int) -> Tuple[str, Optional[Record]]:
+        """Atomically claim `key` for a request whose body hashes to `fp` (never two "started" per
+        key). Returns (outcome, record): "started" (new or expired key; record in_flight), "replay"
+        (done), "mismatch" (other body: 422), "in_flight" (lock held: 409) or "recovered" (lock
+        older than lock_timeout: take over, executions += 1). README section 3; graded by the check
+        lines "N concurrent duplicates -> exactly one charge ...", "201, replay 201, other body
+        422 ..." and "crash after the side effect ..."."""
         rec = self.records.get(key)
         if rec is not None and now - rec.created_at >= self.ttl:
             del self.records[key]

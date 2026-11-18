@@ -204,9 +204,10 @@ accepting, so failures surface to the producer, not in a DLQ hours later).
 
 | Table / key | Store | Key | Contents |
 |---|---|---|---|
-| `notifications` | Wide-column (Cassandra) or sharded SQL | `notification_id` | request, resolved channels, final status per channel, TTL 30 d |
+| `intake` | Sharded SQL, 32 shards by `hash(producer, idempotency_key)` | `(producer, idempotency_key)` unique | three tables per shard written in one local transaction: `idempotency`, `request` (body, notification_id), `outbox`; hourly partitions dropped after 24 h |
+| `notifications` | Wide-column (Cassandra), written by consumers from Kafka | `notification_id` | request, resolved channels, final status per channel, TTL 30 d |
 | `attempts` | Wide-column | `(notification_id)`, `(channel, device_id, attempt)` | provider, provider message id, status, error, timestamps |
-| `idempotency` | Redis + DB | `(producer, key)` | notification_id, request fingerprint, TTL 24 h |
+| `idempotency` | Intake SQL shard (authority) + Redis `SET NX` filter | `(producer, key)` | notification_id, request fingerprint, TTL 24 h |
 | `inbox` | Wide-column | `(user_id)`, `created_at DESC, id` | rendered title/body, deep link, read flag, aggregation count |
 | `preferences` | SQL (source of truth) + cache | `user_id` | per category × channel switches, quiet hours, timezone, locale, version |
 | `devices` | SQL/wide-column | `(user_id, device_id)`; secondary `token → device` | platform, app id, token, last_seen, status (active, invalid) |
@@ -224,11 +225,31 @@ invalidated on change (CDC → delete, [`caching`](../caching/)). Suppression li
 every send: an in-memory bloom filter answers "definitely not suppressed" for most addresses
 without a lookup ([`probabilistic`](../probabilistic/)); positives are confirmed in the KV store.
 
+**The intake transaction, committed and sized.** "Unique key + request row + outbox row in one
+transaction" needs a store with local multi-row transactions, which Cassandra is not, at 300 k/s.
+Use **sharded SQL keyed by `hash(producer, idempotency_key)`**: the uniqueness check, the request
+row and the outbox row all live on the shard that owns the key, so every intake is a single-shard
+transaction and each shard runs its **own outbox relay** to Kafka (re-keyed by `user_id` there;
+order across producers for one user is not needed, aggregation uses timestamps). Sizing, with a
+labelled assumption of ~10 k such three-insert transactions/s per primary at target utilization
+(group commit on NVMe; benchmark yours): \text{k} / 10\text{k} = 30$ → **32 shards** (a power
+of two to split later), primary + 2 replicas = 96 nodes. Storage is short-lived: ~5 B
+requests/day × ~800 B for the three rows ≈ 4 TB/day, ~125 GB per shard, dropped by hourly
+partition after the 24 h idempotency window (the 30-day log lives in Cassandra). A 10-minute Kafka
+outage parks \text{k} \times 600 \approx 180$ M outbox rows (~110 GB, ~3.4 GB per shard),
+which the relays drain in minutes. Campaigns can skip this path (their key
+`(campaign_id, user_id)` is deterministic, so the campaign service publishes its checkpointed
+expansion straight to the bulk topic and the orchestrator's dedupe catches replays), cutting
+intake to the ~174 k/s organic peak and ~20 shards. The alternative, **Kafka-first with a
+Cassandra LWT** (`INSERT ... IF NOT EXISTS` on the key, a Paxos round of ~4 round trips, then
+produce), avoids SQL but leaves a crash window between claim and produce, so the key record needs
+a `published` flag that a retry with the same key checks and repairs.
+
 **Access patterns**
 
 | Access pattern | Rate (peak) | Served by |
 |---|---|---|
-| Intake + idempotency check | 300 k/s | Unique constraint on `(producer, key)` in the same transaction as the log row and outbox row (the authority); Redis `SET NX` in front as a fast duplicate filter |
+| Intake + idempotency check | 300 k/s | One single-shard transaction on the intake SQL shard owning `(producer, key)`: unique key + request row + outbox row (the authority); Redis `SET NX` in front as a fast duplicate filter |
 | Policy lookups (prefs, suppression, caps, devices) | ~1.2 M/s | caches; DB on miss |
 | Write attempt status | ~250 k/s | `attempts` |
 | Inbox read | ~50 k/s | `inbox` by `user_id` |
@@ -241,8 +262,8 @@ without a lookup ([`probabilistic`](../probabilistic/)); positives are confirmed
 flowchart LR
     P["Producers<br/>product services"] --> API["Notification API<br/>auth, quotas, idempotency"]
     CMP["Campaign service<br/>segment expansion"] --> API
-    API --> DB[("Notification log")]
-    API --> K1["Kafka by priority<br/>critical, high, normal, bulk"]
+    API --> DB[("Intake SQL shards<br/>key, request, outbox")]
+    DB -->|"outbox relay per shard"| K1["Kafka by priority<br/>critical, high, normal, bulk"]
     SCH["Scheduler<br/>minute buckets"] --> K1
     K1 --> ORC["Orchestrator<br/>policy engine"]
     ORC --> POL[("Prefs, suppression,<br/>caps, devices: cached")]
@@ -269,7 +290,8 @@ flowchart LR
 **Components.**
 
 - **Notification API**: authenticates the producer, enforces its quota, validates template data,
-  checks the idempotency key, writes the request (outbox) and returns 202. Intake depends on
+  checks the idempotency key, writes key, request and outbox row in one single-shard transaction
+  (section 4) and returns 202. Intake depends on
   nothing else, so producers can enqueue even when channels or providers are down.
 - **Kafka topics per priority** (critical, high, normal, bulk), partitioned by `user_id` so one
   user's notifications are processed in order (needed for aggregation and frequency caps).
@@ -327,13 +349,14 @@ sequenceDiagram
     AU->>API: POST category security, expires in 5 min
     API->>O: critical topic, no batching
     O->>SS: send OTP, attempt 1
-    SS->>A: send, timeout 2 s
-    A--xSS: timeout
-    SS->>SS: breaker for A records failure
-    SS->>B: send, attempt 2, same reference id
-    B-->>SS: accepted
-    SS-->>O: sent via B
-    Note over SS,B: if A later reports delivered too, the user got 2 codes, acceptable for OTP
+    SS->>A: send, hedge timer 300 ms, hard timeout 2 s
+    Note over SS,A: no accept within 300 ms, about 5 percent of sends
+    SS->>B: hedged send, same code, same reference id
+    B-->>SS: accepted after 400 ms
+    SS-->>O: sent via B, about 0.7 s after accept
+    A-->>SS: accepted late
+    SS->>SS: breaker for A records slow call
+    Note over SS,B: both deliver, so the user gets the same code twice, acceptable for OTP
 ```
 
 ## 6. Deep dives
@@ -423,6 +446,16 @@ age, not just depth.
   Retry only retryable errors (429, 5xx, timeouts); never retry 400/410.
 - **Circuit breaker per provider**, with **failover** for SMS (provider A → B; keep both warm with
   a small share of traffic, or failover will hit cold rate limits).
+- **Hedging, not timeout-then-failover, for the critical lane.** A 2 s timeout followed by a
+  retry on B cannot meet a 2 s p99: every slow call already spent the budget. Instead send to A
+  and, if A has not accepted within ~300 ms (assumed to be A's p95 accept latency), send the
+  same code to B as well and take the first acceptance ([`reliability`](../reliability/)
+  hedging). Then p99 ≈ 300 ms + B's accept latency, well under 1.5 s, unless both are slow. The
+  price is duplicates: ~5% of OTPs are hedged and A usually delivers its copy too, so **~5% of
+  users get the same code twice** (harmless, because the auth service generated one code), and SMS
+  spend on OTPs rises ~5% (~\$120 k/month at section 11's volume; hedging later, at A's p98,
+  cuts both to ~2% but adds that later hedge delay to every hedged send). Track the hedge rate and the duplicate-OTP rate as SLIs; once
+  A's breaker opens, sends go straight to B and the hedge rate returns to zero.
 - **Token hygiene.** Invalid tokens are a large fraction of a mature app's device table; deleting
   them on 410/UNREGISTERED keeps push sends (and their latency) proportional to real devices.
   Also expire devices not seen for ~60–90 days.
@@ -492,7 +525,7 @@ product team notify independently.
 | Failure | Detection | Mitigation | User impact |
 |---|---|---|---|
 | APNs/FCM brown-out (429/5xx) | Error rate and latency per provider | Backoff + jitter under a retry budget, breaker; expire stale items; lanes isolate critical | Social pushes delayed or dropped after expiry |
-| SMS provider outage | Timeouts, breaker opens | Fail over to provider B (kept warm) | OTPs a few seconds slower |
+| SMS provider outage | Hedge rate jumps, breaker opens | Hedges cover the first seconds; then fail over to provider B (kept warm) | OTPs ~0.5 s slower, a burst of duplicate codes |
 | Orchestrator crash | Consumer lag, group rebalance | Kafka redelivers; dedupe keys prevent duplicate sends | Seconds of delay |
 | Campaign floods the system | Bulk lane lag | Bulk has its own pool and throttle; pause campaign | None for other categories |
 | Policy cache down | Error rate | Fail **closed** for marketing (don't send without preferences), fail open only for critical/security | Marketing delayed |
@@ -532,6 +565,7 @@ delivered (where reported) → opened`. Sudden drops between stages localize pro
 | High lane latency | p99 < 10 s |
 | Outcome completeness | 100% of accepted requests reach a terminal state within `expires_at` + 1 h |
 | Duplicate rate (push, from collapse telemetry) | < 0.1% |
+| OTP hedge rate / duplicate-OTP rate | ~5% / < 6%; alert when the hedge rate doubles (provider A degrading) |
 
 Alerts: multi-window burn rates on the critical-lane latency SLO ([`observability/slo.py`](../observability/slo.py)),
 queue **age** per lane, provider error rate and breaker state, invalid-token rate, bounce and
@@ -553,11 +587,12 @@ compute **\$500/box-month**; storage node **\$1,500/month** for ~4 TB of data; o
 | Push | 5.25 B/day × \$0 | 0 |
 | Orchestrators, senders, API, scheduler | ~200 boxes × \$500 | 100,000 |
 | Kafka | ~20 brokers × \$1,000 | 20,000 |
+| Intake SQL shards (key + request + outbox) | 32 shards × 3 nodes × \$1,500 | 144,000 |
 | Redis (dedupe, caps, policy caches) | ~1.5 TB RAM × \$10/GB | 15,000 |
 | Logs + inbox (hot) | (225 + 180) TB / 4 TB ≈ 100 nodes × \$1,500 | 150,000 |
 | Archive | 225 TB × \$23/TB | 5,000 |
 
-Total ≈ **\$4.2 M/month, ~93% of it SMS and email**. Levers, in order:
+Total ≈ **\$4.3 M/month, ~90% of it SMS and email**. Levers, in order:
 (1) **channel policy**: push or in-app first, email for digests, SMS only for OTP fallback; moving
 half the OTPs to push or passkeys saves ~\$1.2 M/month; (2) **SMS fraud controls** (pumping can
 multiply SMS spend overnight); (3) **email volume**: digests and frequency caps instead of
@@ -573,7 +608,7 @@ rounding errors; don't optimize them first.
 | Data & storage | A notifications table | Idempotency keys, attempt log, devices with token cleanup, suppression lists, minute-bucket scheduler | Log retention and PII minimization designed in; per-user ordering (partition by user) chosen because caps and aggregation need a single writer |
 | Scaling | More workers | Lanes per priority, Little's-law sizing of provider connections, campaign throttles | Shows the 11-minute head-of-line arithmetic, time-zone + jitter spreading, carrier/reputation limits as the real throughput ceiling |
 | Failure handling | Retries | Backoff with jitter, DLQ, breakers, provider failover | Chooses duplicate vs loss per category at the provider boundary; staleness-aware backlog recovery (expire, LIFO, shed) instead of draining |
-| Cost / operability | Not discussed | Server counts | Shows SMS + email are ~93% of cost; channel policy and fraud controls as levers; delivery funnel as the core dashboard |
+| Cost / operability | Not discussed | Server counts | Shows SMS + email are ~90% of cost; channel policy and fraud controls as levers; delivery funnel as the core dashboard |
 | Evolution | — | Add a channel | Scoring hook for relevance/send-time, per-team cost attribution, regionalization for residency |
 
 **Principal-only insights for this problem**
@@ -651,8 +686,8 @@ rounding errors; don't optimize them first.
 
    <details><summary>Answer</summary>
 
-   Intake writes the request to the notification log with an outbox row in the same
-   transaction, returns 202, and the relay publishes when Kafka is back
+   Intake writes the request, its idempotency key and an outbox row in one transaction on the
+   intake SQL shard that owns the key (section 4), returns 202, and the relay publishes when Kafka is back
    ([`messaging/outbox.py`](../messaging/outbox.py)). Producers see no errors. After recovery,
    the orchestrator drops items past `expires_at` instead of sending them late.
 

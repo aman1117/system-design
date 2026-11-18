@@ -380,7 +380,11 @@ approximate-membership structure can go. Bloom (blue) is a constant 44% above it
 ($1/\ln 2 = 1.44$). Cuckoo (green) pays a constant ~3 bits for its $2b = 8$ comparisons and
 its 95.5% load, so it is worse than Bloom for loose filters (7.33 vs 4.79 bits at 10%) and
 better for tight ones (13.61 vs 14.38 bits at 0.1%; 24.08 vs 28.76 at 0.0001%). The lines
-cross around $p \approx 0.3\%$. The measured squares (f = 6, 8, 10, 12, 14 at 95% load) sit at
+cross around $p \approx 0.3\%$. The paper's often-quoted "cuckoo beats Bloom below 3%" assumes
+**semi-sorted buckets** (sorting each bucket's fingerprints and encoding their 4-bit prefixes
+saves one bit per item, at a cost in insert speed): $(\log_2(1/p) + 2)/0.955 < 1.44\log_2(1/p)$
+holds below $p \approx 2.5\%$. This module's plain buckets cross an order of magnitude lower.
+The measured squares (f = 6, 8, 10, 12, 14 at 95% load) sit at
 11.5%, 2.9%, 0.78%, 0.19% and 0.038% FPR, slightly *better* than the formula, because the
 bound assumes both buckets are full.
 
@@ -743,7 +747,10 @@ of 1,770 possible pairs.
 candidates. Few long bands ($b = 5, r = 20$, red) only flag pairs above ~0.9. You pick $(b, r)$
 to put the steep part of the curve at your duplicate threshold. The black dots are measured
 candidate rates for $b = 20, r = 5$ (120 MinHash pairs per point) and follow the orange curve:
-0.158 vs 0.186 at $s = 0.4$, 0.617 vs 0.644 at $s = 0.55$, 0.942 vs 0.915 at $s = 0.65$.
+0.158 vs 0.186 at $s = 0.4$, 0.617 vs 0.644 at $s = 0.55$, 0.942 vs 0.915 at $s = 0.65$. The
+largest gap is at $s = 0.5$: **0.583 measured vs 0.470 predicted**, 2.5 standard errors
+($\sqrt{0.47 \cdot 0.53/120} = 0.046$). With 12 points, one gap that size turns up about one
+run in seven; the check (`check_similarity`, 200 pairs per point) keeps every point within 4σ.
 
 **SimHash** (Charikar 2002) is the cosine cousin with an 8-byte fingerprint: each feature
 votes ±its weight on each of 64 bits according to its own hash; the fingerprint is the sign of
@@ -910,11 +917,15 @@ real-time dashboard."
 - **Context:** Caffeine, a widely used Java cache, evicts with W-TinyLFU ([`../caching/`](../caching/)).
 - **Problem:** LRU admits every key, so scans and one-off keys flush the hot set; admission
   needs the recent frequency of keys *not* in the cache, cheaply.
-- **What they did:** A Count-Min sketch with 4-bit counters estimates recent frequency; a
-  newcomer is admitted only if it looks more frequent than the eviction victim; all counters
-  are halved every $W$ updates so history decays; a Bloom-filter "doorkeeper" keeps keys seen
-  once out of the sketch. Sections 3 and 6.
-- **Trade-off:** Collisions occasionally admit the wrong key; the reset period is a knob.
+- **What they did:** Caffeine's `FrequencySketch` is a depth-4 Count-Min sketch with 4-bit
+  counters (max 15), sized to the cache's maximum entry count; a newcomer is admitted only if
+  it looks more frequent than the eviction victim; all counters are halved after a sample of
+  updates so history decays. For speed, one key's four counters sit in one 64-byte block (one
+  cache line) instead of four independent rows. The TinyLFU *paper* also puts a Bloom-filter
+  "doorkeeper" in front so keys seen once never reach the sketch; Caffeine's sketch has no
+  doorkeeper. Sections 3 and 6.
+- **Trade-off:** Collisions occasionally admit the wrong key; the reset period is a knob;
+  the cache-line layout trades some independence between rows for one memory access.
 - **Lesson for your interviews:** "Admission frequency comes from a few-bytes-per-entry
   Count-Min sketch, not a counter per key ever seen."
 - **Source:** Einziger, Friedman, Manes, "TinyLFU: A Highly Efficient Cache Admission
@@ -1105,6 +1116,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    Bloom: $1.44\log_2(1/p)$ bits. Cuckoo: about $(\log_2(1/p) + 3)/0.955$. They cross near
    $p \approx 0.3\%$: cuckoo wins below (13.6 vs 14.4 bits at 0.1%), Bloom above (4.8 vs 7.3 at 10%).
+   The paper's "below 3%" is for semi-sorted buckets, which save one bit per item (section 5).
 
    **Follow-up:** The set is static: a 10^7-URL blocklist shipped to every client at 0.1%. — Use
    an XOR or binary fuse filter: about $1.13 \log_2(1000) = 11.3$ bits per item, 14 MB, vs 18 MB
@@ -1253,10 +1265,11 @@ Answer each one out loud in under two minutes, then open the answer.
     are not additive.
 
     **Follow-up:** Now "unique users in the last 7 days, sliding, updated every minute". — Max
-    is not invertible, so you cannot subtract the expired minute. Keep a hierarchy: 6 day
-    sketches + 23 hour sketches + up to 59 minute sketches at the edges, about 90 merges per
-    query instead of 10,080; or a sliding HLL that stores timestamps per register value
-    (Chabchoub & Hébrail 2010).
+    is not invertible, so you cannot subtract the expired minute. Keep a hierarchy of aligned
+    day, hour and minute sketches and cover the window with the fewest blocks: up to 59 minute
+    and 23 hour sketches at *each* edge plus 6 whole days, so up to 59 + 23 + 6 + 23 + 59 =
+    **170 merges** per query instead of 10,080; or a sliding HLL that stores timestamps per
+    register value (Chabchoub & Hébrail 2010).
 
     </details>
 20. [Staff] Users who visited both page A and page B, from HLLs: reliable?
@@ -1347,47 +1360,118 @@ Answer each one out loud in under two minutes, then open the answer.
 
 1. **Break it (Bloom):** in `BloomFilter.add` only, change `(h1 + i * h2) % m` to `(h1 + h2) % m`.
    Predict which check fails first, the FPR one or the false-negative one, then run it.
-2. **Break it (HLL):** in `HyperLogLog.add_hash`, compute `rho` with `.bit_length()` of the
-   whole hash instead of the remaining $q$ bits. Which checks fail, and why does the merge
-   check still pass?
-3. **Break it (Space-Saving):** in `SpaceSaving.update`, start the newcomer at 1 instead of
-   `m + 1`. Which bound in `check_heavy_hitters` fails first?
+   <details><summary>Observed</summary>
+
+   Four lines fail, in this order:
+   - `no false negatives over 15,000 inserted keys` (14,983 missing): `add` now sets one bit
+     per key while `might_contain` still probes k different bits, so almost every inserted key
+     finds a clear bit. The false-negative line fails first, and hardest.
+   - `measured FPR within 4 sigma of (1 - e^(-kn/m))^k` (0.032% vs 5.027%; 0.000% vs 1.004%;
+     0.000% vs 0.100%): the FPR is *too low*, because only ~n of the m bits are set. A check
+     that only bounded the FPR from above would have passed.
+   - `union by OR == filter built from the union; fill ratio estimates n` (estimate 600 for
+     3,000): the OR still matches, but `estimated_count` inverts the fill ratio assuming k bits
+     per key, so it undercounts by ~k.
+   - `scalable Bloom: ...` (FPR 0.000%): its sub-filters are `BloomFilter`s, so it inherits the
+     false negatives.
+
+   The negative control (`BrokenBloomFilter`) still passes: it is a separate class.
+
+   </details>
+2. **Break it (HLL):** in `HyperLogLog.add_hash`, compute `rho` from the whole hash,
+   `self.q - h.bit_length() + 1`, instead of from the low $q$ bits. Only one check line catches
+   it: which one, and why do the accuracy, merge and bias checks all still pass?
+   <details><summary>Observed</summary>
+
+   Only `add_ints fast path == add; sparse mode == dense, then densifies` fails. `h` has ~64
+   significant bits and $q = 64 - p$, so `rho` is ≤ 0 for almost every item and `add` never
+   raises a register: a sketch built with `add` stays empty. But every accuracy, merge and bias
+   check builds its sketches with `add_ints`, which inlines its own (correct) `rho`. Lesson:
+   when you keep a fast path next to a slow one, the equivalence check is the *only* thing
+   guarding the path the other checks don't exercise; never delete it as redundant.
+
+   </details>
+3. **Break it (Space-Saving):** in `SpaceSaving.update`, make the newcomer start fresh: set
+   `self.error[item] = 0`, `self.count[item] = 1`, put it in bucket 1 and set
+   `self.min_count = 1` (instead of inheriting the victim's count `m`). Which bound in
+   `check_heavy_hitters` fails?
+   <details><summary>Observed</summary>
+
+   All three stream lines fail (`zipf: ...`, `uniform: ...`, `adversarial: ...`, each printing
+   `SS min_count 1`); the Misra-Gries merge line still passes. The broken part is
+   `count - err <= f <= count`: monitored items are now *under*estimated (30 of 50 monitored
+   items on Zipf, by up to 67; 12 of 50 on uniform, by up to 97), and 2,415 unmonitored Zipf
+   items have true counts above `min_count` = 1, breaking "an evicted item's count is at most
+   the minimum". Recall survived (all 6 heavy Zipf items still found) only because they are
+   very heavy: inheriting `m` is what makes Space-Saving an *over*estimate with error ≤ N/k.
+
+   </details>
 4. **Extend:** implement a *blocked* Bloom filter (all k bits in one 512-bit block) and add a
    check comparing its measured FPR to the standard filter at 8, 10 and 12 bits per item.
+   Success criteria: the standard filter stays within 4σ of the formula, and the blocked one is
+   measurably worse, more so as bits per item grow. Reference (n = 20,000, 100,000 queries,
+   block chosen by $h_1$, in-block positions by double hashing on $h_2$): standard 2.09%,
+   0.82%, 0.30%; blocked 2.59%, 1.09%, 0.59% (1.2x, 1.3x, 2x). Yours should be within ±20%.
 5. **Extend:** add a sliding-window Count-Min (a ring of 60 per-minute sketches) and a check
    that the window sum equals a sketch of the last 60 minutes of events exactly.
+   Success criteria: table equality (not approximate) after 1,000 random event times spanning
+   3 hours; a query costs O(1) by keeping a running sum and subtracting the expiring minute
+   (Count-Min is invertible, unlike HLL: say why in a comment); memory is 61 sketches.
 6. **Extend:** implement a KMV / theta sketch (keep the $k$ smallest hashes) with union and
    intersection, and compare its intersection error with HLL inclusion-exclusion for overlaps
    of 1%, 10% and 50%.
+   Success criteria: theta's error tracks $1/\sqrt{Jk}$ ($J$ = overlap / union). Reference
+   ($|A| = |B| = 10^5$, theta $k = 4{,}096$, HLL $p = 12$, RMS over 8 trials): theta 16.8%,
+   4.3%, 2.3% vs HLL 119%, 10.4%, 2.9%. The 1% row is the point: HLL's error exceeds the
+   answer.
 7. **Extend:** add HLL++-style sparse precision ($p' = 25$ while sparse) and measure the error
    for $n \le 1{,}000$ against the current sparse mode.
+   Success criteria: linear counting on $m' = 2^{25}$ predicts a relative error of
+   $\sqrt{m'(e^{t} - t - 1)}/n \approx 0.012\%$ at $n = 1{,}000$ ($t = n/m'$) vs $\approx 0.56\%$ on
+   $m = 2^{14}$; your measured RMS over 50 seeds should be within 2x of each, and the sketch must
+   still convert to the dense $p = 14$ registers exactly (check: equal to a dense-only build).
 8. **Extend:** implement the Manku et al. permuted-table index for 64-bit SimHashes and a
    check that it returns exactly the fingerprints within Hamming distance 3 of a query
    (brute force as reference).
+   Success criteria: with 4 tables keyed on the four 16-bit blocks (pigeonhole: 3 differing
+   bits leave one block intact), results equal brute force on 1,000 queries over $10^5$
+   random fingerprints with planted neighbours, and the mean candidates examined per query is
+   near $4 \cdot 10^5 / 2^{16} \approx 6$ (vs $10^5$ for brute force).
 9. **Extend:** a cuckoo filter with semi-sorted buckets or a resize-by-rebuild path, with a
    check that no inserted key is lost across a resize.
+   Success criteria: semi-sorting stores the same fingerprints in one bit less per item
+   (12.41 → ~11.4 bits per item at $f = 12$, 96.7% load) or halves the FPR at equal space
+   (0.19% → ~0.09%, as the paper reports); a rebuild into 2x the buckets from the source of
+   truth loses 0 keys and lands at ~48% load.
 10. **Design:** write a one-page design doc (use the templates in [`../principal/`](../principal/))
     for "unique viewers per video per day for 10^9 videos", with sketch choice, memory, merge
     path, accuracy SLO and the exact fallback.
     Success criteria:
-    - Memory arithmetic shown both ways (dense HLL for all 10^9 videos is ~11 TiB/day) and a
-      tiered layout (exact set → sparse → dense) sized from a stated per-video view
-      distribution, within 2x of your own arithmetic.
+    - Memory arithmetic shown both ways and a tiered layout (exact set → sparse → dense) sized
+      from a stated per-video distribution. Reference: dense HLLs ($p = 14$, 12 KiB) for all
+      $10^9$ videos are 12.3 TB (11.2 TiB) per day. If 90% of videos get ~3 viewers (exact
+      8-byte hashes: 21.6 GB), 9.9% get ~100 (sparse, ~4 bytes per register: 39.6 GB) and
+      0.1% go dense (12.3 GB), the day costs **~74 GB, ~170x less**. Your layout should land
+      within ±50% of this for the same distribution.
     - An accuracy SLO with numbers (e.g. "within 2% at p99 for videos with ≥ 1,000 views") and
       how you verify it (exact batch counts on a sampled set of videos).
     - The merge path is idempotent (register-wise max) and late events are handled.
-    - Storage cost in \$/month with the arithmetic (TiB × days retained × \$/GB-month).
+    - Storage cost in \$/month with the arithmetic. Reference at \$0.023/GB-month, 90 days
+      retained: 74 GB × 90 = 6.6 TB ≈ **\$150/month** tiered vs ~1.1 PB ≈ **\$24k/month** dense.
     - Names the trade-off you accept (no per-user deletion from an HLL) and the exact fallback
       for anything billed.
 11. **Design:** for [`../interviews/18-ad-click-aggregator.md`](../interviews/18-ad-click-aggregator.md),
     specify where each sketch lives, how rollups stay idempotent and how billing reconciles.
     Success criteria:
     - Every sketch is placed (ingest, rollup, serving) with its parameters ($p$, $w \times d$,
-      $k$) and memory per key and window.
+      $k$) and memory per key and window. Reference: a dense $p = 14$ HLL per ad per minute is
+      12 KiB × 10^6 ads × 1,440 = **17.7 TB/day**, so keep minute sketches only for the active
+      window (or sparse) and roll up to hours; a Count-Min for top ads at $\varepsilon = 10^{-4}$,
+      $\delta = 10^{-3}$ is $w = 27{,}183$, $d = 7$: ~760 KB at 4-byte counters per window.
     - Rollups are keyed by (shard, window) and overwrite; the doc says why sums (Count-Min) need
       this and maxes (HLL) do not.
     - Billing comes from the exact pipeline, with a daily reconciliation threshold derived from
-      the sketch's standard error (e.g. alert beyond 3σ).
+      the sketch's standard error (reference for $p = 14$: σ = 0.81%, alert beyond 3σ ≈ 2.4%).
     - A hash/seed/parameter migration plan (dual-write through one full window) and its rollback.
     - Scores ≥ 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 

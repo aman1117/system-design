@@ -25,8 +25,9 @@ Consequences you can compute:
     to 25 ms to command latency); TTL jitter spreads the same deletions over many seconds
 
 Simplifications: random sampling (Redis 6+ scans the expires table incrementally with a cursor,
-which visits every key once per pass), no fast cycle (Redis also runs a 1 ms "fast" cycle
-before sleeping when the slow cycle ran out of time), one database, a fixed cost per tested key.
+which visits every key once per pass), a simplified fast cycle (1 ms, run when the last slow
+cycle ran out of time or the stale estimate is above the threshold), one database, a fixed cost
+per tested key.
 
 Run:
     python caching/expiry.py
@@ -85,7 +86,11 @@ class ExpiringStore:
                 (self.timelimit_exit or self.stale_estimate >= self.threshold))
 
     def active_cycle(self, now: float, fast: bool = False) -> float:
-        """One slow (or fast) cycle; returns the microseconds it used."""
+        """One active-expiry cycle at time `now` (slow: budget_us; fast: fast_us); returns the
+        simulated microseconds used (us_per_key per sampled key). Loop: sample k random TTL
+        keys, delete the expired ones; stop when a sample is <= threshold expired or the budget
+        is spent (then set timelimit_exit). Never deletes a live key; updates stale_estimate
+        (EWMA, 0.05). README section 8 "What a TTL costs"; graded by cache_check section 10."""
         if not self.active:
             return 0.0
         budget = self.fast_us if fast else self.budget_us

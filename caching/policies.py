@@ -113,6 +113,11 @@ class LRU(Cache):
         self.head.next = node
 
     def access(self, key):
+        """Access `key`; return True on a hit. Hit: unlink its node and relink after head, O(1).
+        Miss: if full, evict tail.prev (the least recent) from list and index; insert at head.
+        Keeps self.index exact (key -> node) and the list in recency order (see order()).
+        README section 5; graded by cache_check "LRU == naive reference", "LRU linked list
+        order == recency order", the LRU invariant line and the Mattson/stack lines of 4."""
         node = self.index.get(key)
         if node is not None:            # hit: unlink and relink at the head, O(1)
             self._unlink(node)
@@ -207,6 +212,11 @@ class LFU(Cache):
         self.buckets.setdefault(f + 1, OrderedDict())[key] = True
 
     def access(self, key):
+        """Access `key`; return True on a hit. Hit: _bump it from bucket f to f + 1. Miss: if
+        full, evict the OLDEST key of buckets[min_freq] (LRU tie-break), drop empty buckets;
+        insert with count 1 and set min_freq = 1. Every step O(1); self.index maps key -> count.
+        README section 5; graded by cache_check "LFU == naive reference" and the LFU
+        "hit <=> resident, size <= capacity" invariant line."""
         if key in self.index:
             self._bump(key)
             return True
@@ -260,6 +270,12 @@ class ARC(Cache):
         self.index[key] = 2
 
     def access(self, key):
+        """Access `key`; return True on a hit (key in T1 or T2). Megiddo & Modha FAST'03 Fig. 4:
+        T1 hit -> move to T2 MRU; T2 hit -> T2 MRU; ghost hit in B1 grows p by max(|B2|/|B1|, 1),
+        in B2 shrinks it by max(|B1|/|B2|, 1), then REPLACE and insert into T2 (a miss); a
+        brand-new key trims L1 = T1+B1 to < c and L1+L2 to < 2c before entering T1. Keeps
+        |T1|+|T2| <= c and self.index (resident keys only) exact. README section 6; graded by
+        cache_check "ARC ... ARC list bounds", the scan-pollution line and Belady >= ARC."""
         c = self.capacity
         if key in self.t1:
             del self.t1[key]
@@ -453,6 +469,12 @@ class S3FIFO(Cache):
         self.freq = {}
 
     def access(self, key):
+        """Access `key`; return True on a hit. Hit: freq = min(freq + 1, 3), nothing moves.
+        Miss: _evict() until there is room; a key found in the ghost queue G goes straight to
+        main M, any other new key to small S; freq starts at 0. Keeps len(index) <= capacity
+        and index[key] in {"S", "M"} for residents. README section 6 (Yang et al., SOSP 2023);
+        graded by cache_check "S3-FIFO hit <=> resident, size <= capacity" and the
+        scan-pollution line of section 6 (S3-FIFO > LRU + 3 points)."""
         if key in self.index:
             self.freq[key] = min(self.freq[key] + 1, 3)
             return True
@@ -530,6 +552,12 @@ class Belady(Cache):
         self.heap = []
 
     def access(self, key):
+        """Access trace[self.t] (must equal `key`, else ValueError); return True on a hit.
+        On a miss with a full cache, evict the resident key whose next use is farthest away:
+        pop the max-heap of (-next_use, key), skipping stale entries (lazy deletion) whose
+        next_use no longer matches self.index[key]. Then record key's new next use. README
+        section 6; graded by cache_check section 3 ("Belady misses == exhaustive-search optimum",
+        "Belady hits >= every online policy")."""
         if self.trace[self.t] != key:
             raise ValueError("Belady must be fed exactly the trace it was built with")
         nxt = self.next_use[self.t]

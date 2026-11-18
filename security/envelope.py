@@ -76,7 +76,11 @@ def seal(key: bytes, nonce: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
 
 
 def open_(key: bytes, nonce: bytes, sealed: bytes, aad: bytes = b"") -> bytes:
-    """Verify the tag FIRST (constant time), and only then decrypt."""
+    """Inverse of seal: `sealed` = ciphertext || 32-byte tag; returns the plaintext bytes.
+    Encrypt-then-MAC: split, derive (enc_key, mac_key), verify the tag over (aad, nonce, ct) with
+    hmac.compare_digest FIRST and raise InvalidTag on any mismatch or short input; only then
+    decrypt with the keystream. Never release unauthenticated plaintext. README section 12.
+    Graded by security_check.py section 4: "open(seal(x)) == x ...", "every single-bit flip ..."."""
     if len(sealed) < TAG_BYTES:
         raise InvalidTag("too short")
     ct, tag = sealed[:-TAG_BYTES], sealed[-TAG_BYTES:]

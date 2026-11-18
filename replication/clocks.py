@@ -75,7 +75,11 @@ def vc_leq(a: dict, b: dict) -> bool:
 
 
 def vc_compare(a: dict, b: dict) -> str:
-    """'equal', 'before' (a happened before b), 'after', or 'concurrent'."""
+    """'equal', 'before' (a happened before b), 'after', or 'concurrent'.
+    Inputs: two vector clocks as {node: counter} dicts (a missing entry means 0). a is before b
+    iff a <= b entrywise and a != b; neither <= the other means concurrent. Pure, no side
+    effects. README section 9; graded by check section 1 ("vector-clock comparison ==
+    brute-force happens-before") and, via merge_versions, the sibling lines of section 6."""
     ab, ba = vc_leq(a, b), vc_leq(b, a)
     if ab and ba:
         return "equal"
@@ -107,6 +111,11 @@ class HLC:
         return (self.l, self.c)
 
     def receive(self, msg: tuple) -> tuple:
+        """Merge a received timestamp msg = (l, c) with this clock and the physical reading pt.
+        Sets l = max(l, msg.l, pt); c = the larger counter among the sources that tie on l, + 1,
+        or 0 if pt alone won (Kulkarni et al. 2014). Updates self.l, self.c, returns (l, c).
+        Invariants: result > old local and > msg timestamp; l - pt <= max clock skew.
+        README section 9; graded by check section 1 (HLC ordering, monotonicity and drift)."""
         ml, mc = msg
         pt = self.physical()
         new_l = max(self.l, ml, pt)

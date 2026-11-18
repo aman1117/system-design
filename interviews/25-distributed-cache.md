@@ -47,11 +47,11 @@ tier; hot-key protection built into the client.
 
 | Property | Target |
 |---|---|
-| Latency (≤ 1 KB values) | p50 < 300 µs, p99 < 1 ms at the client for AZ-local reads; p99 < 2 ms for reads that must cross an AZ (the tail pool in section 6.2, ~13% of gets) |
+| Latency (≤ 1 KB values) | p50 < 300 µs, p99 < 1 ms at the client for AZ-local reads; p99 < 2 ms for reads that must cross an AZ (near-pool misses on keys owned in another AZ, section 6.2, ~16% of gets) |
 | Throughput | 10 M ops/s peak (90% gets), scaling to 100 M |
 | Hit ratio | ≥ 95% for tier-1 tenants (their databases are sized for it) |
 | Availability | 99.99% for the get path; a node loss must not overload a database |
-| Consistency | Bounded staleness: a committed database write is reflected (deleted) within ~1 s in-region; a stale value never outlives its TTL; no stale-set race |
+| Consistency | Bounded staleness: a committed database write is reflected in-region within CDC lag + client L1 TTL (p99 ~1 s + 1 s ≈ 2 s), plus the gutter TTL (~10 s) for keys of a failed node; a stale value never outlives its TTL; no stale-set race |
 | Durability | None promised. Warm restarts are an optimization, not a contract |
 
 **Out of scope:** using the cache as a primary store, cross-region strong consistency, a query
@@ -132,16 +132,17 @@ read) plus a background crawler that reclaims expired items.
 **Cluster metadata** (in etcd, versioned; [`consensus/`](../consensus/)):
 
 ```text
-/cache/c_8f2a/slotmap/v918     -> 16,384 slots -> {az1: node, az2: node, az3: node} per pool
+/cache/c_8f2a/slotmap/v918     -> 16,384 slots -> owner node (exactly one, in some AZ)
+/cache/c_8f2a/near/az1/v77     -> 16,384 slots -> near-pool node in az1 (one map per AZ)
 /cache/c_8f2a/config           -> quotas, tier, eviction, max_ttl, namespace version
-/cache/nodes/{node}            -> {az, pool, state: joining|serving|draining|gutter}, lease
+/cache/nodes/{node}            -> {az, pool: owner|near|gutter, state: joining|serving|draining}, lease
 ```
 
 | Access pattern | Rate | Key / mechanism | Notes |
 |---|---|---|---|
-| Get / multi-get | 9 M/s | `hash(key) mod 16,384` → slot → node in the client's AZ | Multi-get batched per node |
+| Get / multi-get | 9 M/s | `hash(key) mod 16,384` → slot → owner if it is in the client's AZ, else the AZ's near pool first, then the owner | Multi-get batched per node |
 | Fill after miss | ~450,000/s | same slot, with lease token | Rejected if a delete intervened |
-| Invalidate after a DB commit | ~0.5 M/s | CDC → invalidation service → slot owner(s) | Versioned tombstone |
+| Invalidate after a DB commit | ~0.5 M/s | CDC → invalidation service → owner + the three near pools | Versioned tombstone in each |
 | Read slot map | on change + every 30 s | etcd watch | Epoch in every request; `MOVED` on mismatch |
 | Hot-key detection | continuous | top-k sketch in each client | [`probabilistic/`](../probabilistic/) Space-Saving |
 
@@ -156,23 +157,24 @@ but statistical balance: std/mean ≈ $1/\sqrt{v}$, 1.10x max/mean at 256 vnodes
 
 ```mermaid
 flowchart LR
-    APP["App process<br/>client lib: L1, singleflight,<br/>slot map, hot-key sketch"] --> AZL["Cache nodes in the same AZ"]
+    APP["App process<br/>client lib: L1, singleflight,<br/>slot map, hot-key sketch"] --> AZL["Owner shards in the same AZ"]
     APP -. "non-native clients" .-> PX["Proxy tier<br/>mcrouter-style"]
     PX --> AZL
     subgraph AZ1["AZ 1"]
         AZL
-        HOT1["Hot pool replica<br/>full copy of hot slots"]
+        HOT1["Near pool AZ 1<br/>hot keys, filled on read,<br/>TinyLFU admission"]
     end
     subgraph AZ2["AZ 2"]
-        TAIL2["Tail pool shards<br/>one copy, cross-AZ"]
-        HOT2["Hot pool replica"]
+        TAIL2["Owner shards<br/>one copy per key"]
+        HOT2["Near pool AZ 2"]
     end
-    APP --> HOT1
-    APP -. "tail slots owned elsewhere" .-> TAIL2
+    APP -->|"key owned in another AZ"| HOT1
+    APP -. "near miss: read owner, fill near" .-> TAIL2
     APP -. "owner down" .-> GUT["Gutter pool<br/>short TTL"]
     APP -. "miss, with lease" .-> DB[("Databases")]
     DB -- "binlog / WAL" --> INV["Invalidation service<br/>CDC tailer"]
     INV -- "versioned deletes" --> AZL
+    INV -- "versioned deletes" --> HOT1
     INV -- "versioned deletes" --> HOT2
     CP["Control plane<br/>etcd slot maps, quotas,<br/>rebalancer, autoscaler"] -. "watch" .-> APP
     CP -. "slot moves" .-> AZL
@@ -183,12 +185,13 @@ flowchart LR
   deadlines, multi-get batching per node, AZ-aware reads, and fallback to the gutter pool.
 - **Proxy tier** for clients that cannot run the library (and to cap connection counts); costs
   one extra hop (~100–200 µs).
-- **Hot pool** (slots holding the most-read keys, replicated in every AZ) and **tail pool** (one
-  copy, slots spread over AZs): the topology chosen in section 6.2.
+- **Owner shards** (one copy of every key, slots spread over the three AZs) and an AZ-local **near
+  pool** per AZ that caches the hottest *keys* owned in other AZs, filled on read with TinyLFU
+  admission: the topology chosen in section 6.2.
 - **Gutter pool:** a few spare nodes that temporarily serve the keys of failed nodes with short
   TTLs, so a failure does not dump its keys on the databases.
 - **Invalidation service:** tails each database's commit log and issues versioned deletes to
-  every copy of the affected keys; applications don't have to remember to delete.
+  every copy of the affected keys (the owner and all three near pools); applications don't have to remember to delete.
 - **Control plane:** slot maps, quotas, autoscaling, the rebalancer that migrates slots, node
   health.
 
@@ -254,23 +257,42 @@ is 7.7x.
 | **Gutter pool** | Failed node's keys go to spare nodes, short TTL (seconds) | Failures don't reach the DB; no stale return | Spare capacity; gutter itself can get hot | **Always**, for node failures |
 | Primary + replica per shard | Async replica promoted on failure (Redis) | Fast failover, warm | 2x memory; async = lost recent writes, fine for a cache | Structured data (counters, sorted sets) |
 | Full copy per AZ | Write all AZs, read local (EVCache-style) | AZ loss is invisible; no cross-AZ reads | 3x memory, writes to 3 copies | Tier-1 tenants with modest data |
-| **Hot replicated + tail single** | Hot slots copied to every AZ, the tail stored once | Most reads AZ-local; AZ loss affects only the tail | Hotness tracking, two pools | **Large tenants (our default)** |
+| **Owner once + AZ-local near pool of hot keys** | Every key has one owner; each AZ runs a small near pool that caches the hottest keys owned elsewhere, filled on read, TinyLFU admission | Most reads AZ-local; AZ loss costs only the near pools' misses | Two pools, a fan-out for deletes | **Large tenants (our default)** |
+
+**Why "replicate the hot slots" cannot work.** Slots are `hash(key) mod 16,384`, and a good hash
+spreads popular keys uniformly over them: the "hottest" 20% of slots hold ~20% of the reads, not
+80%. Hotness is a property of **keys**, so the AZ-local tier must be key-based: a look-aside **near
+pool** per AZ. A client reading a key owned in its own AZ goes to the owner; otherwise it asks its
+AZ's near pool and, on a miss, reads the owner across the zone and offers the value to the near
+pool. Admission is W-TinyLFU ([`caching/`](../caching/) section 6): a count-min sketch admits the
+key only if it is requested more often than the item it would evict, so one-hit wonders never
+churn the pool. Fills are `set_if_newer` with the owner's version, and CDC deletes go to the owner
+**and** all three near pools, so the stale-set protection of 6.3 covers every copy.
+
+**Sizing the near pool from the hit-ratio curve.** Each near pool caches only keys owned in the
+other two AZs, 2/3 of the 11 TB. Give it 20% of that: $0.2 \times 7.3 \approx 1.5$ TB = 15 nodes
+per AZ. Popularity is independent of which AZ owns a key, so the Che curve for Zipf
+$\alpha \approx 0.9$ in [`caching/`](../caching/) section 12 applies: a cache holding 20% of the
+catalogue hits **76.7%** with LRU (frequency-aware admission adds a few points; plan on 77%). Reads
+that cross a zone: $2/3 \times (1 - 0.767) \approx 15.5\%$; local: ~84.5%.
 
 **The cost of each topology** (approximate list prices: a 128 GiB memory-optimized node ~\$580/month;
  cross-AZ transfer ~\$0.01/GB each direction, so \$0.02 per GB crossing; traffic from
-section 2; assume the hottest 20% of cached bytes serve ~80% of reads, consistent with the Zipf
-$\alpha \approx 0.9$ cost table in [`caching/`](../caching/) section 12):
+section 2; deletes are ~100 B, sets carry the 1.1 KB value):
 
 | Topology | Nodes | RAM \$/month | Cross-AZ reads | Cross-AZ writes | Total \$/month | DB load on AZ loss |
 |---|---|---|---|---|---|---|
 | A. One copy, AZ-unaware | 110 | 63,800 | 2/3 x 12.8 PB x \$0.02 = 171,000 | 2/3 x 0.78 PB x \$0.02 = 10,400 | **~245,000** | 7.7x |
 | B. Full copy per AZ | 330 | 191,400 | 0 | 2 x 0.78 PB x \$0.02 = 31,200 | **~223,000** | ~1x |
-| C. Hot 20% per AZ + tail once | 110 + 2 x 22 = 154 | 89,300 | 0.2 x 2/3 x 12.8 PB x \$0.02 = 34,100 | (0.8 x 2 + 0.2 x 2/3) x 0.78 PB x \$0.02 = 27,000 (writes skew hot, like reads) | **~150,000** | ~2.3x |
+| C. Owners once + near pool per AZ | 110 + 3 x 15 = 155 | 89,900 | 0.155 x 12.8 PB x \$0.02 = 39,800 | sets to owner 10,400 + deletes to owner and 3 near pools ($\approx 2.7 \times$ 25 MB/s) 3,500 = 13,900 | **~144,000** | ~2.2x |
 
 The surprise is column four: in topology A, **cross-zone bandwidth costs 2.7x the RAM**. C is
-40% cheaper than A and keeps 80% of reads local (lower latency too). Its AZ-loss impact,
-$0.45 + 0.2 \times 9 / 3 = 1.05$ M database reads/s (2.3x), is absorbed by the gutter pool plus
-database headroom planned for it. Choose B for tenants whose databases cannot take 2.3x.
+41% cheaper than A and keeps ~85% of reads local (lower latency too). Its AZ-loss impact: the
+keys owned in the lost AZ get 3 M reads/s, and the survivors' near pools already hold the hottest
+of them, so only their 23.3% misses reach the databases:
+$0.30 + 0.233 \times 3 \approx 1.0$ M database reads/s (2.2x; 0.30 M/s is the normal 5% miss rate
+on the surviving AZs' keys). The gutter pool absorbs repeats within its TTL and database headroom
+is planned for the rest. Choose B for tenants whose databases cannot take 2.2x.
 
 **Never let a failed node come back with its old data.** While node X was out, deletes for its
 keys went to the gutter or nowhere; if X rejoins with its memory intact, it serves values that
@@ -294,8 +316,11 @@ the default.
 | Fill from the primary for recently written keys | Replica lag re-caching an old value | Load on primaries; or remote markers |
 
 **The contract to publish:** "After a database commit, readers in the same region stop seeing the
-old value within ~1 s (CDC lag p99); no reader ever re-caches a value older than one already
-invalidated; every value expires within `max_ttl`." Never cache what must be linearizable (a
+old value within CDC lag + client L1 TTL (p99 ~1 s + 1 s ≈ 2 s; the L1 holds only detected hot
+keys and is not invalidated); while a node is down, its keys served from the gutter may be stale
+for up to the gutter TTL (~10 s); no reader ever re-caches a value older than one already
+invalidated; every value expires within `max_ttl`." Each extra copy is a term in that sum: the near
+pools add nothing only because CDC deletes reach them too. Never cache what must be linearizable (a
 balance you debit, a seat you sell): cache the display copy, not the decision copy.
 
 **Cross-region.** Each region's cache is invalidated by that region's database replica stream, so
@@ -370,7 +395,7 @@ wire protocol compatible throughout: protocol compatibility is what lets you swa
 |---|---|---|---|
 | Node crash | Client errors + control-plane health | Clients route its slots to the gutter; replacement joins **empty**; slots refilled gradually | +18% DB load for its keys without gutter, ~0 with |
 | Gray failure (slow node) | Client-side latency outlier detection | Clients eject it locally (deadline 5 ms); control plane confirms and replaces | p99 spike limited to its keys |
-| AZ loss | Many nodes unreachable | Hot pool served from other AZs' copies; tail misses to gutter + DB headroom | ~2.3x DB load (topology C) |
+| AZ loss | Many nodes unreachable | Survivors' near pools already hold the hottest keys the lost AZ owned; their misses go to gutter + DB headroom | ~2.2x DB load (topology C) |
 | Node returns after partition | Epoch mismatch | Rejoin empty or with a bumped epoch | None (stale data never served) |
 | Mass expiry / flush | Hit-ratio drop | TTL jitter; namespace-version flush rolled out per slot; DB admission control | Latency, not outage |
 | Fleet-wide restart (bad deploy) | Hit ratio collapses | Never restart > a few % of nodes at once; warm from peers; deploy per pool | Prevented by process |
@@ -399,6 +424,7 @@ wire protocol compatible throughout: protocol compatibility is what lets you swa
 | Get latency at the client, per tenant and AZ, split local vs cross-AZ | p99 < 1 ms local, < 2 ms cross-AZ |
 | Error + timeout rate per tenant | < 0.01% |
 | **Hit ratio per tenant** | Alert on a drop of > 3 points in 5 min: the database is about to feel it |
+| Near-pool hit ratio per AZ (on keys owned elsewhere) | ~77% planned; a fall means more cross-AZ reads (latency and \$) and a larger AZ-loss blast |
 | Database read rate attributable to misses | Alert relative to the database's capacity plan |
 | Eviction rate and **eviction age** (how long items live before eviction) | Falling eviction age = undersized cache |
 | Invalidation lag (commit to delete) | p99 < 1 s |
@@ -416,15 +442,15 @@ Approximate list prices (labelled): 128 GiB memory-optimized instance ~\$580/mon
 
 | Item | Arithmetic | \$/month |
 |---|---|---|
-| Cache nodes, topology C | 154 x \$580 | 89,300 |
-| Cross-AZ traffic, topology C | 34,100 reads + ~27,000 writes | ~61,000 |
+| Cache nodes, topology C | 155 x \$580 | 89,900 |
+| Cross-AZ traffic, topology C | 39,800 reads + ~13,900 writes | ~53,700 |
 | Gutter pool (~2% of nodes) | 3 x \$580 | 1,700 |
 | Proxy tier for non-library clients | 40 x \$100 | 4,000 |
 | Control plane, CDC tailers | ~15 instances | ~2,000 |
-| **Total** | | **~158,000** |
+| **Total** | | **~151,000** |
 
 **Levers, in order:** (1) **topology**: AZ-unaware placement would cost ~\$245,000; (2) reserved
-instances for the steady baseline (~\$35,000/month off the RAM line); (3) memory efficiency (a
+instances for the steady baseline (~\$36,000/month off the RAM line); (3) memory efficiency (a
 better policy or compression can remove 10–20% of nodes at the same hit ratio); (4) flash for the
 tail; (5) per-tenant showback, so teams see the cost of their keys and TTLs. Compare against the
 alternative: the 450,000 reads/s that miss today would be 9 M/s without the cache, a database fleet
@@ -445,7 +471,8 @@ roughly 20x larger.
 
 1. **The database is sized for the hit ratio, so the cache's failure modes are database
    outages.** Every topology decision is "what does this do to database load when it fails?"; the
-   numbers (+18% per node, 7.7x per AZ) make the case for gutters and replicated hot pools.
+   numbers (+18% per node, 7.7x per AZ) make the case for gutters and AZ-local near pools of hot
+   keys (hotness lives in keys, not in hash slots).
 2. **Network placement can cost more than memory.** At 12.8 PB/month of reads, AZ-unaware routing
    costs ~\$171,000/month in cross-zone transfer, 2.7x the RAM. Topology is a finance decision.
 3. **Consistency belongs to the platform, not to 200 teams.** Leases, versioned deletes, CDC
@@ -529,10 +556,12 @@ roughly 20x larger.
 6. Why not just replicate everything to every AZ?
    <details><summary>Answer</summary>
 
-   It works (topology B) but triples RAM: ~\$191,000/month versus ~\$89,000 for replicating only
-   the hot 20% of bytes that serve ~80% of reads. The hybrid keeps most reads local and limits
-   AZ-loss impact to ~2.3x DB load. Choose full replication only for tenants whose databases
-   cannot absorb that.
+   It works (topology B) but triples RAM: ~\$191,000/month versus ~\$90,000 for one owner copy plus
+   a 15-node near pool per AZ that caches the hottest keys owned elsewhere (by key, with TinyLFU
+   admission; replicating "hot slots" would not work because hashing spreads hot keys over all
+   slots). The near pools hit ~77% of reads for remote-owned keys, so ~85% of reads stay local and
+   an AZ loss costs ~2.2x DB load. Choose full replication only for tenants whose databases cannot
+   absorb that.
 
    </details>
 
@@ -598,10 +627,10 @@ roughly 20x larger.
    <details><summary>What changes</summary>
 
    The published contract of 6.3 is bounded staleness (~1 s of CDC lag), and the client L1 for hot
-   keys adds up to 1 s more; both violate the requirement, which is the "decision copy" the platform
+   keys adds up to 1 s more (and the gutter TTL during failures); all violate the requirement, which is the "decision copy" the platform
    refuses to cache. If you must serve it, the decision that flips is where invalidation sits:
    synchronously on the write path, so the database commit does not return until every copy of the
-   key (three in the hot pool) has a versioned tombstone, or the cache becomes the write-through
+   key (the owner and the three near pools) has a versioned tombstone, or the cache becomes the write-through
    leader for its keys ([`consensus`](../consensus/) section 9 on linearizable reads). An
    unreachable copy now blocks writes instead of costing a miss, so write availability depends on
    every copy of the key being reachable, and the L1 must be off for the tenant, losing the 44% read

@@ -9,7 +9,8 @@ label-only indexing trade-off; distributed tracing with W3C `traceparent` propag
 critical-path analysis and head vs tail sampling; wide events with dynamic sampling; SLO
 error budgets with the Google SRE workbook's multiwindow, multi-burn-rate alerts evaluated on
 simulated months of traffic; and the statistics of A/B tests (hash assignment, sample-ratio
-mismatch, the cost of peeking, CUPED). No Prometheus, no OpenTelemetry SDK: you see every line,
+mismatch, the cost of peeking, CUPED, the delta method for ratio metrics, false-discovery-rate
+control). No Prometheus, no OpenTelemetry SDK: you see every line,
 and `observability_check.py` proves every claim.
 
 > **Prerequisite:** [`../estimation/`](../estimation/) (percentiles, tail latency, Little's law),
@@ -33,8 +34,8 @@ and `observability_check.py` proves every claim.
 | `slo.py` | Error budgets, `burn_rate_for()`, `detection_time_formula()`; 30-day minute-level timelines with diurnal traffic, deploy blips and incidents; `AlertRule` + `evaluate()` (prefix-sum windows); `score()`/`compare_strategies()`: precision, recall, detection and reset time. |
 | `events.py` | Wide events with high-cardinality fields; uniform vs **dynamic sampling** with `sample_rate` weights; `find_needle()` (which field value is over-represented among errors). |
 | `logs.py` | A logging pipeline in miniature: `scrub()` (PII redaction with Luhn validation) vs `naive_scrub()`; `FullTextIndex` (inverted index, varint postings) vs `LabelIndex` (Loki-style streams of zlib chunks); `grep()` reference; `monthly_storage_cost()`. |
-| `experiments.py` | A/B-test statistics: `assign()` (SHA-256 bucketing), `chi2_sf()`, `srm_test()`, `srm_scenario()`; `crossing_probability()` (peeking, by grid recursion), `group_sequential_constant()` (Pocock, O'Brien-Fleming), `peeking_simulation()`; `cuped_estimate()`, `required_sample_size()`, `power_simulation()`. |
-| `observability_check.py` | 47 checks in ~8 s: sketches vs exact quantiles, Gorilla round trips, counter resets, traceparent rules, critical path vs brute force, sampling, the SRE workbook table, scrubbing and index queries vs grep, SRM, peeking vs recursion vs simulation, Pocock constants, CUPED vs $1-\rho^2$, plus negative controls. |
+| `experiments.py` | A/B-test statistics: `assign()` (SHA-256 bucketing), `chi2_sf()`, `srm_test()`, `srm_scenario()`; `crossing_probability()` (peeking, by grid recursion), `group_sequential_constant()` (Pocock, O'Brien-Fleming), `peeking_simulation()`; `cuped_estimate()`, `required_sample_size()`, `power_simulation()`; `delta_method_ratio()` and `ratio_aa_experiments()` (per-page-view metrics); `benjamini_hochberg()` and `multiple_metrics_simulation()`. |
+| `observability_check.py` | 51 checks in ~11 s: sketches vs exact quantiles, Gorilla round trips, counter resets, traceparent rules, critical path vs brute force, sampling, the SRE workbook table, scrubbing and index queries vs grep, SRM, peeking vs recursion vs simulation, Pocock constants, CUPED vs $1-\rho^2$, delta method vs simulation, Benjamini-Hochberg, plus negative controls. |
 | `trace_visual.py` | One checkout request step by step: spans opening and closing with the `traceparent` each received, a Gantt chart with the critical path, and a "what if this call were 2x faster" replay. |
 | `make_figures.py` → `images/` | The 11 figures below, from the module's own code (~50 s). |
 
@@ -50,8 +51,8 @@ and `observability_check.py` proves every claim.
 5. Run `python observability/trace_visual.py` (Enter between steps; ~1 s with `--no-pause`), read
    sections 9–10, run `python observability/tracing.py` (~5 s, 20,000 traces).
 6. Read sections 11–12 with `python observability/slo.py` (~3 s) open.
-7. Read sections 13–15, then section 16 with `python observability/experiments.py` (~7 s) open.
-8. Run `python observability/observability_check.py`: everything, checked in ~8 s.
+7. Read sections 13–15, then section 16 with `python observability/experiments.py` (~9 s) open.
+8. Run `python observability/observability_check.py`: everything, checked in ~11 s.
 9. Read sections 17–19, then answer the interview questions out loud and do the exercises.
 
 Redraw the pictures with `python observability/make_figures.py` (needs matplotlib and numpy).
@@ -65,9 +66,7 @@ Run every script from the repo root; everything is seeded and standard-library o
 order: *is it real?*, *how bad?*, *where?* (service, region, build, customer) and *why?*. The first
 two are **monitoring**: predefined questions over aggregates, answered by dashboards and alerts
 (known unknowns). The last two need **observability**: asking *new* questions of the telemetry the
-system already emits, without shipping code (unknown unknowns). The term comes from control theory
-and was popularized in software around 2016–2018 by Charity Majors and colleagues at Honeycomb and
-by Cindy Sridharan's *Distributed Systems Observability*. You need both.
+system already emits, without shipping code (unknown unknowns). You need both.
 
 | Signal | What it is | Cost grows with | Great for | Bad at |
 |---|---|---|---|---|
@@ -465,17 +464,26 @@ addresses can count as personal data (under GDPR, for example), hence truncation
 
 Both answer every query exactly like `grep` (the check compares them). Our lines carry random ids
 (5.4x compression; real logs usually do better) and real engines encode postings more cleverly:
-read the ratios as orders of magnitude. The bill (`monthly_storage_cost`) for 10 TB/day
-kept 30 days (300 TB raw), with **assumed** list prices:
+read the ratios as orders of magnitude. The bill (`monthly_storage_cost`) for 10 TB/day kept 30
+days (300 TB raw). **Assumed unit prices**, the repo's canonical ones: SSD as network block storage
+at \$0.08/GB-month ([`../principal/cost_model.py`](../principal/cost_model.py)), **two copies**
+(primary + one replica) on disks kept **70% full**; object storage at \$0.023/GB-month (the
+[`../interviews/README.md`](../interviews/README.md) cheat sheet), no extra copies; compute
+(ingest, indexing, queries) is *not* in these lines, at \$35 per vCPU-month (\$140/month per 4 vCPU)
+where you add it:
 
 ```math
-\underbrace{300{,}000 \text{ GB} \times (\tfrac{1}{5.4} + 0.37) \times 2 \text{ replicas} \times \$0.08}_{\text{full-text on SSD}} \approx \$26{,}800,
+\underbrace{300{,}000 \text{ GB} \times (\tfrac{1}{5.4} + 0.37) \times \tfrac{2}{0.7} \times \$0.08}_{\text{full-text on SSD}} \approx \$38{,}300,
 \qquad
 \underbrace{\tfrac{300{,}000}{5.4} \text{ GB} \times \$0.023}_{\text{label-only, object storage}} \approx \$1{,}270 \text{ per month}
 ```
 
-About 20x apart in storage. The label-only design pays at query time: a needle over one day of one
-service (10 TB / 6 services ≈ 1.7 TB) is ~1,700 core-seconds at an assumed 1 GB/s of grep per
+About 30x apart, or \$3,830 vs \$127 a month per TB/day ingested. The toy index (0.56x raw per
+copy, no positions or doc values) flatters full text: at an assumed 1.0x raw per copy for a full
+engine the SSD line is \$68,600 (\$6,860 per TB/day, ~54x), before the indexing CPU full text also
+needs. [`../interviews/35-logging-platform.md`](../interviews/35-logging-platform.md) prices its
+designs with the same unit costs. The label-only design pays at query time: a needle over one day
+of one service (10 TB / 6 services ≈ 1.7 TB) is ~1,700 core-seconds at an assumed 1 GB/s of grep per
 core: fine during an incident, ruinous as a dashboard. Labels create streams, so they obey the
 cardinality rules of section 6 (a `user_id` label makes millions of tiny chunks).
 
@@ -809,12 +817,11 @@ remove a *class* of failure rather than "be more careful".
 ## 15. Continuous profiling, and the cost of observability
 
 **Continuous profiling.** Metrics say CPU is 80%, traces say which call is slow, neither says which
-*function* burns the CPU. A sampling profiler records stacks on the order of 100 times a second and
-aggregates them into a **flame graph** (Brendan Gregg; width = share of samples). Run continuously on
-the fleet at negligible overhead (Google-Wide Profiling, IEEE Micro 2010, sampled machines and time
-windows), it finds the fleet's most expensive functions (often serialization, compression, allocation,
-logging itself), diffs before and after a deploy, and, with a span-id label on samples, explains why
-*one* request was slow. eBPF profilers need no code changes.
+*function* burns the CPU. A sampling profiler records stacks ~100 times a second into a **flame
+graph** (Brendan Gregg; width = share of samples). Run fleet-wide at negligible overhead
+(Google-Wide Profiling, IEEE Micro 2010), it finds the most expensive functions (often
+serialization, compression, allocation, logging itself), diffs deploys, and, with a span-id label,
+explains one slow request. eBPF profilers need no code changes.
 
 **The cost of observability** for a service at 10,000 req/s ($2.59 \times 10^{10}$ requests a month),
 with **assumed** prices (vendors and self-hosting differ widely; the shape is the point):
@@ -869,10 +876,38 @@ Many experiments run on the same users at once in layers of independent salts (G
 overlapping-experiment infrastructure, Tang et al., KDD 2010); mutually exclusive changes share a
 layer.
 
+**Ratio metrics: randomize by user, analyse per page view.** Click-through per page view,
+revenue per session and latency per request all divide by something that is not the randomization
+unit. One user's page views share that user's habits, so they are not independent trials, and the
+binomial formula $R(1-R)/\sum N$ understates the noise. Write the ratio as a ratio of per-user means,
+$\hat R = \bar Y / \bar N$ (clicks and views per user, users i.i.d.), and expand to first order:
+the **delta method** (Deng, Knoblich and Lu, KDD 2018):
+
+```math
+\operatorname{var}(\hat R) \approx \frac{\sigma_Y^2 - 2R\,\sigma_{YN} + R^2\sigma_N^2}{n\,\mu_N^2}
+```
+
+`ratio_aa_experiments()`: 500 A/A tests, 1,000 users per arm, 20% engaged users (30% CTR, ~10
+views) and 80% casual (3% CTR, ~3 views), CTR 0.160:
+
+| Variance | Standard error of $\hat R$ | A/A false positives at 1.96 |
+|---|---|---|
+| Measured spread over 1,000 arms (truth) | 0.0090 | — |
+| `delta_method_ratio()` | 0.0090 | 5.8% |
+| Page views as independent trials (`naive_ratio_var`) | 0.0059 (0.65x) | **20.8%** |
+
+The delta method costs one pass over per-user sums and agrees with a user-level bootstrap (Deng et
+al. compare the two) at a fraction of its compute. **When not to:** if the page view itself is
+randomized (users then see both arms, only acceptable for invisible changes), the per-view
+binomial is right.
+
 **Exposure logging and triggering.** Log an exposure where the code paths diverge, in **both**
-arms (control logs "would have seen the new checkout"), and analyse only triggered users. If 10% of
-users reach the change, a 5% effect among them is 0.5% overall with almost the same noise:
-$n \propto 1/\delta^2$ makes the untriggered analysis need about 100 times the users.
+arms (control logs "would have seen the new checkout"), and analyse only triggered users. If a
+fraction $q = 10\%$ of users reach the change, a 5% effect among them is 0.5% overall with almost
+the same noise: $n \propto 1/\delta^2$ makes the untriggered analysis need about $1/q^2 = 100$ times
+the *analysed* users. The triggered analysis must also collect its users from all traffic, so in
+traffic or duration the gap is up to $1/q = 10$ times (less when untriggered users' metric is
+quieter than the triggered users').
 
 **Sample-ratio mismatch (SRM): the trust check.** If you configured 50/50, the counts you analyse
 must look like 50/50. A chi-square goodness-of-fit test, run before anyone reads the results:
@@ -916,7 +951,8 @@ boundary, look by look. `peeking_simulation()` runs 4,000 A/A tests (1,000 users
 curve: daily peeking for 20 days declares a winner in a quarter of experiments that changed nothing.
 The green squares are **Pocock** boundaries found by bisection on the same recursion (2.178 for 2
 looks, 2.413 for 5, 2.555 for 10, matching the published tables), which bring the rate back to ~5%.
-Right, 60 A/A paths: the red ones crossed 1.96 on some day and drifted back. For 20 planned looks
+Right, 60 A/A paths: **12 (red) crossed 1.96 on some day** (20%, near the 24.8% expected), and 10
+of them end back inside it, so a single look on day 20 would have called only 2. For 20 planned looks
 **Pocock** needs 2.67 every day (green); **O'Brien-Fleming** (blue) starts at 9.5 and ends at 2.13,
 spending almost no alpha early, so its final look stays close to a fixed-horizon test (with 5
 looks: 4.56 on day 1 down to 2.04). Pocock stops early more easily; O'Brien-Fleming loses less
@@ -965,7 +1001,10 @@ to estimate $\theta$. Over 500 simulated experiments per $\rho$ (100 users per a
 fraction of users (or days) you need for the same power: 393 users per arm without CUPED, 201 with
 it at $\rho = 0.7$ (simulated power 0.79). Bing reported about 50% variance reduction for
 queries-per-user with two weeks of pre-period data, but under 5% for revenue per user, whose
-pre/post correlation is low. Right, the trap: adjust for a covariate measured **during** the
+pre/post correlation is low. The check reruns 8,000 experiments: mean estimate 0.3007 ± 0.0037 for
+a true 0.300, 94.8% interval coverage. (Pooling both arms to estimate $\theta$ lets the effect leak
+into $\theta$, a finite-sample bias of about $-\delta/(2n)$: −0.0015 here, invisible at real
+sample sizes.) Right, the trap: adjust for a covariate measured **during** the
 experiment that the treatment itself moves (the change works by raising sessions, and you adjust
 revenue for in-experiment sessions) and the estimate collapses from the true 0.300 to −0.008. Use
 only pre-assignment covariates; a simple choice for users with no history is to set their X to the mean,
@@ -974,9 +1013,24 @@ which leaves them unadjusted.
 **Guardrails and metric hygiene.** One **overall evaluation criterion** decides; **guardrail
 metrics** (latency p99, error rate, crash rate, revenue, unsubscribes, plus the SRM check) can only
 block a launch. Tie guardrails to SLOs: a ramp that burns error budget (section 12) is stopped
-automatically. Twenty metrics at $\alpha = 5\%$ give about one false "significant" move per
-experiment, so treat secondary metrics with stricter thresholds; run whole weeks to average out the
-weekly cycle, and watch for novelty effects that fade.
+automatically. Run whole weeks to average out the weekly cycle, and watch for novelty effects
+that fade.
+
+**Many metrics: control the false discovery rate.** A scorecard of 20 metrics at $\alpha = 5\%$ is
+20 chances per experiment to "find" something. `multiple_metrics_simulation()`: 20 independent
+metrics, 4 truly moved ($z$ shifted by 3), 2,000 experiments:
+
+| Rule | P(any false win) | False discovery rate | Power |
+|---|---|---|---|
+| None: every $p < 0.05$ | 56% ($1 - 0.95^{16}$) | 16.3% | 85% |
+| Bonferroni: $p < 0.05/20$ | 3.3% | 1.4% | 49% |
+| **Benjamini-Hochberg**, $q = 5\%$ | 12.9% | **3.8%** | 62% |
+
+`benjamini_hochberg()` (1995) sorts the $m$ p-values and rejects the $k$ smallest, $k$ the largest
+rank with $p_{(k)} \le kq/m$: the expected share of false wins among declared wins is at most
+$q\,m_0/m$ (4% here) for independent or positively dependent metrics. Bonferroni bounds the
+chance of *any* false win, which a scorecard rarely needs, and pays for it in power. Use BH across
+secondary metrics and segments; keep the one pre-registered OEC at its planned $\alpha$.
 
 **Interference.** The analysis assumes one unit's outcome does not depend on another's assignment.
 Marketplaces break that (treated riders take the drivers control riders would have had), as do
@@ -997,12 +1051,10 @@ changes, and for infrastructure changes better validated by a canary with SLO gu
 - **Context:** Google's services were deep trees of RPCs owned by many teams across many machines.
 - **Problem:** Nobody could tell which service made a request slow, and hand-instrumenting every
   service was not an option.
-- **What they did:** Dapper put trace and span ids into a few ubiquitous libraries (the RPC
-  system, threading and control-flow libraries), so context propagation was transparent to
-  application code (section 9). Spans were written to local log files and collected *out of band*
-  by daemons into Bigtable, one row per trace, so tracing never sat on the request path. To keep
-  overhead low the first production version sampled uniformly, 1 in 1,024 traces (head sampling,
-  section 10), later made adaptive.
+- **What they did:** Trace and span ids in a few ubiquitous libraries (RPC, threading, control
+  flow), so propagation was transparent to application code (section 9); spans written to local
+  logs and collected *out of band* into Bigtable, so tracing never sat on the request path; the
+  first production version sampled 1 in 1,024 traces (head sampling, section 10), later adaptive.
 - **Trade-off / what it cost:** Head sampling makes rare events rare in the data too; out-of-band
   collection delays traces.
 - **Lesson for your interviews:** "Propagate context in the shared RPC library, collect out of band,
@@ -1017,11 +1069,10 @@ changes, and for infrastructure changes better validated by a canary with SLO gu
 - **Problem:** Queries over recent data were too slow for interactive debugging and automated
   analysis; most queries hit the last few hours.
 - **What they did:** Gorilla, a write-through in-memory cache of the last 26 hours in front of
-  HBase, made affordable by delta-of-delta timestamps and XOR value compression (section 7,
-  `gorilla.py`): on average 1.37 bytes per point instead of 16. The paper reports a 73x reduction
-  in query latency and 14x higher query throughput compared with the HBase-backed store. It favours
-  availability for writes and reads over strict durability (losing a little monitoring data is
-  acceptable). It was later open-sourced as Beringei.
+  HBase, made affordable by delta-of-delta timestamps and XOR values (section 7, `gorilla.py`):
+  1.37 bytes per point on average instead of 16. The paper reports 73x lower query latency and 14x
+  higher throughput than the HBase-backed store, favouring availability over strict durability.
+  Later open-sourced as Beringei.
 - **Trade-off / what it cost:** Compression is per series and sequential (decode from the block
   start); random float noise barely compresses; long-term history stays in the slower store.
 - **Lesson for your interviews:** "Monitoring data is regular in time and slow-changing in value;
@@ -1035,13 +1086,12 @@ changes, and for infrastructure changes better validated by a canary with SLO gu
   p99.9 at any aggregation (per host, service, tag, time range).
 - **Problem:** Existing sketches gave rank-error guarantees (useless on long tails, where p99 and
   p99.5 can differ by 2x), were not fully mergeable, or needed the value range in advance.
-- **What they did:** DDSketch: log-spaced buckets with $\gamma = \frac{1+\alpha}{1-\alpha}$, giving
-  relative error at most $\alpha$ for every quantile, exact merges by adding bucket counts, and a
-  bounded-size variant that collapses the lowest buckets (section 5, `sketches.DDSketch`, checked
-  against exact quantiles). Implementations are open source in several languages.
-- **Trade-off / what it cost:** Accuracy is relative, so tiny values near zero need special
-  handling; collapsing sacrifices the low quantiles; a logarithm per insert (or a cheaper
-  approximation of it).
+- **What they did:** DDSketch: log-spaced buckets with $\gamma = \frac{1+\alpha}{1-\alpha}$, relative
+  error at most $\alpha$ for every quantile, exact merges by adding counts, and a bounded variant
+  that collapses the lowest buckets (section 5, `sketches.DDSketch`). Open source in several
+  languages.
+- **Trade-off / what it cost:** Values near zero need special handling; collapsing sacrifices the
+  low quantiles; a logarithm per insert.
 - **Lesson for your interviews:** "For latency, ask for relative error and mergeability. Log buckets
   give both; average-of-percentiles gives neither."
 - **Source:** Masson, Rim and Lee, *DDSketch: A Fast and Fully-Mergeable Quantile Sketch with
@@ -1069,14 +1119,12 @@ changes, and for infrastructure changes better validated by a canary with SLO gu
 - **Context:** Uber grew to thousands of microservices across several data centers.
 - **Problem:** Requests crossed so many services that latency and failures were hard to attribute;
   the metrics pipeline outgrew its earlier Graphite-based setup.
-- **What they did:** Jaeger, a Dapper/Zipkin-style tracing system (section 9), open-sourced in 2017
-  and a graduated CNCF project since 2019. Uber later published CRISP, which computes the critical
-  path of every trace (section 9, `tracing.critical_path`) and aggregates millions of them per
-  endpoint across its roughly 40,000 endpoints, to find which downstream calls actually set
-  end-to-end latency.
-  M3, a metrics platform (M3DB storage, aggregation tier, Prometheus-compatible query), open-sourced
-  in 2018; its storage compresses with a Gorilla-derived scheme (section 7) and it downsamples for
-  long retention.
+- **What they did:** Jaeger, a Dapper/Zipkin-style tracer (section 9), open-sourced in 2017, a
+  graduated CNCF project since 2019. Later CRISP computes the critical path of every trace
+  (`tracing.critical_path`) and aggregates millions per endpoint across roughly 40,000 endpoints to
+  find which downstream calls set end-to-end latency. M3 (M3DB storage, aggregation tier,
+  Prometheus-compatible query), open-sourced in 2018, compresses with a Gorilla-derived scheme
+  (section 7) and downsamples for long retention.
 - **Trade-off / what it cost:** An in-house observability stack needs a dedicated platform team.
 - **Lesson for your interviews:** "At a few thousand services, observability is a platform with its
   own SLOs, capacity planning and cardinality controls."
@@ -1110,11 +1158,10 @@ changes, and for infrastructure changes better validated by a canary with SLO gu
   users or longer runs than teams could afford; and broken experiments (lost telemetry, skewed
   assignment) produced confident, wrong readouts.
 - **What they did:** CUPED (section 16, `experiments.cuped_estimate`): adjust each user's metric by
-  the same metric from before the experiment. The paper reports about 50% variance reduction on
-  Bing metrics such as queries per user (45%, 52% and 49% in three experiments), equivalent to
-  doubling traffic or halving duration. And automated trust checks led by SRM: a study of
-  Microsoft's experiments found a sample-ratio mismatch in about 6% of them, with a taxonomy of
-  root causes, and the platform warns experimenters when one appears.
+  the same metric from before the experiment; the paper reports about 50% variance reduction on
+  Bing queries per user (45%, 52% and 49% in three experiments), like doubling traffic. And
+  automated trust checks led by SRM: a study of Microsoft's experiments found a sample-ratio
+  mismatch in about 6% of them, with a taxonomy of root causes.
 - **Trade-off / what it cost:** CUPED needs per-user history (nothing for new users, under 5% for
   revenue per user, whose pre/post correlation is low); an SRM gate blocks readouts until someone
   finds the cause.
@@ -1130,14 +1177,12 @@ changes, and for infrastructure changes better validated by a canary with SLO gu
 - **Context:** Kinesis Data Streams in us-east-1, used internally by other AWS services, including
   CloudWatch (metrics and logs) and Cognito.
 - **Problem:** A capacity addition pushed every Kinesis front-end server over an operating-system
-  thread limit (each server kept threads per peer), so shard maps could not be built and requests
-  failed; servers had to be restarted gradually. CloudWatch degraded with it, impairing monitoring,
-  and AWS could not update the Service Health Dashboard at first because its posting tool depended
-  on Cognito, which was also impacted.
-- **What they did:** Per AWS's summary: moved to fewer, larger servers (fewer threads), added
-  fine-grained alarming on thread consumption (a USE saturation signal, section 2), planned
-  cellularization of the front-end fleet, and changed the status-communication process so it no
-  longer depended on the affected services.
+  thread limit (threads per peer), so requests failed until servers were restarted gradually.
+  CloudWatch degraded with it, and AWS could not update the Service Health Dashboard at first
+  because its posting tool depended on Cognito, also impacted.
+- **What they did:** Per AWS's summary: fewer, larger servers (fewer threads), fine-grained alarms
+  on thread consumption (a USE saturation signal, section 2), cellularization of the front-end
+  fleet, and a status-communication path independent of the affected services.
 - **Trade-off / what it cost:** Hours of impact across many services in the region.
 - **Lesson for your interviews:** "Your monitoring and your status page must not depend on the
   system they report on; alarm on resource limits (threads, file descriptors) before you hit them."
@@ -1156,7 +1201,7 @@ changes, and for infrastructure changes better validated by a canary with SLO gu
 | Alerting | fixes noisy alerts | symptom-based paging, runbooks, on-call health metrics | treats pages per shift as an org-level health metric; deletes alerts nobody acts on |
 | Cost | notices a big bill | sampling and cardinality limits | per-team observability budgets, retention tiers, unit cost per request, build vs buy |
 | Incidents | mitigates well | runs incidents as IC, writes good postmortems | turns postmortem themes into roadmap items; measures whether a class of failure disappeared |
-| Experiments | reads a p-value off the dashboard | SRM gate, fixed horizon or sequential design, CUPED, guardrails | decides which launches need an experiment at all, funds the platform, owns the metric definitions and the interference policy |
+| Experiments | reads a p-value off the dashboard | SRM gate, fixed horizon or sequential design, CUPED, delta-method SEs, FDR control, guardrails | decides which launches need an experiment at all, funds the platform, owns the metric definitions and the interference policy |
 
 Principal-level judgement:
 
@@ -1171,17 +1216,17 @@ Principal-level judgement:
   serving cost"), make it visible per team, and use sampling with weights so accuracy survives.
 - **Standardize early, migrate slowly.** A shared instrumentation library (OpenTelemetry) with
   standard names and labels is cheap in year one and very expensive in year three, when 400
-  services each have their own `latency_ms`/`duration_seconds`/`resp_time`. Put a vendor-neutral
-  collector tier in between so the backend can change without touching services.
+  services each name latency differently. A vendor-neutral collector tier lets the backend change
+  without touching services.
 - **SLOs are a social contract.** The math is easy; getting product to accept a launch freeze when
   the budget is gone is the hard part. Agree the policy before the first incident.
 - **Blast radius of telemetry.** One label with user ids can take down the shared metrics backend
   for the whole company: enforce cardinality limits per tenant (cells and quotas from
-  [`../architecture/`](../architecture/) apply to the observability platform too).
-- **Experiments are measurement too.** An experimentation platform with an SRM gate, a peeking
-  policy and CUPED turns "it went up after we shipped" into a decision with a known error rate;
-  without them it produces confident wrong answers at scale. The principal call is where *not* to
-  require one (infrastructure changes with canaries, low-traffic products, one-way decisions).
+  [`../architecture/`](../architecture/)).
+- **Experiments are measurement too.** An SRM gate, a peeking policy, CUPED and FDR control turn
+  "it went up after we shipped" into a decision with a known error rate. The principal call is
+  where *not* to require one (canaried infrastructure changes, low-traffic products, one-way
+  decisions).
 
 ## 19. Practical tips, debugging and common interview mistakes
 
@@ -1234,21 +1279,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-2. [Senior] Golden signals, RED and USE: what are they and when do you use each?
-   <details><summary>Answer</summary>
-
-   Golden signals: latency, traffic, errors, saturation (any user-facing system). RED: rate,
-   errors, duration (every service: what users feel). USE: utilization, saturation, errors (every
-   resource: where the bottleneck is). Measure the latency of successes and failures separately.
-
-   **Follow-up:** Your service is a queue consumer, not request-driven. Which method now? — RED
-   fits poorly because no user waits on a request. Use USE on the consumer (queue depth is the
-   saturation signal) plus a freshness SLI, the age of the oldest unprocessed message, which is
-   what downstream users feel.
-
-   </details>
-
-3. [Senior] Counter, gauge, histogram, summary: what is legal on each, and how are counter
+2. [Senior] Counter, gauge, histogram, summary: what is legal on each, and how are counter
    resets handled?
    <details><summary>Answer</summary>
 
@@ -1264,7 +1295,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-4. [Senior] Why can you not average p99s across hosts? How do you get the fleet p99?
+3. [Senior] Why can you not average p99s across hosts? How do you get the fleet p99?
    <details><summary>Answer</summary>
 
    A percentile depends on each part's count and shape. Mean of ten host p99s: 487 ms, true p99:
@@ -1278,7 +1309,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-5. [Senior] How does `histogram_quantile` work, what is its error, and how do you bucket a 300
+4. [Senior] How does `histogram_quantile` work, what is its error, and how do you bucket a 300
    ms SLO?
    <details><summary>Answer</summary>
 
@@ -1293,7 +1324,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-6. [Staff] Derive DDSketch's guarantee. How many buckets for 1 us to 1 h at 1%?
+5. [Staff] Derive DDSketch's guarantee. How many buckets for 1 us to 1 h at 1%?
    <details><summary>Answer</summary>
 
    $\gamma = \frac{1+\alpha}{1-\alpha}$, bucket $\lceil \log_\gamma x \rceil$, estimate
@@ -1308,21 +1339,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-7. [Staff] Compare fixed buckets, HDR, DDSketch and t-digest.
-   <details><summary>Answer</summary>
-
-   Fixed: exact merges and thresholds, error = bucket width. HDR: relative error $2^{-(p+1)}$, fast,
-   preallocates its range. DDSketch: relative error $\alpha$ everywhere, sparse, exact merge,
-   collapsible. t-digest: very accurate at extremes, compact, no hard relative bound, approximate
-   merge. Log-spaced options all reach ~1% at 100–200 buckets.
-
-   **Follow-up:** Which one backs a database's `APPROX_PERCENTILE`? — A rank-error sketch (KLL,
-   t-digest): SQL users accept rank error, values may be negative or zero, and partitions must
-   merge. DDSketch's relative guarantee matters for latency tails, less for arbitrary columns.
-
-   </details>
-
-8. [Staff] A team wants latency metrics labelled by customer (50,000 customers). Response?
+6. [Staff] A team wants latency metrics labelled by customer (50,000 customers). Response?
    <details><summary>Answer</summary>
 
    Series multiply: 14 x 50 services x 20 instances x 30 endpoints x 50,000 = $2 \times 10^{10}$; the
@@ -1336,21 +1353,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-9. [Senior] Explain Gorilla compression. Why does a one-decimal CPU gauge compress badly?
-   <details><summary>Answer</summary>
-
-   Delta-of-delta timestamps (`0` for an unchanged interval) and XOR values (`0` same, `10` reuse the
-   previous bit window, `11` new window). Ours: constant 3.1 bits/point, integer gauge 5.7, counter
-   23, one-decimal gauge 56, random 60. 40.3 has an infinite binary expansion, so consecutive values
-   differ in most mantissa bits. Emit integers or round.
-
-   **Follow-up:** How would you compress histogram series? — Each bucket is an integer counter:
-   store per-bucket deltas (often 0 or small), which delta-of-delta and XOR-style codes shrink
-   well, and store only non-empty buckets with offsets (sparse histograms).
-
-   </details>
-
-10. [Staff] Estimate RAM for 26 hours of 10 million series at 10 s, with and without Gorilla.
+7. [Staff] Estimate RAM for 26 hours of 10 million series at 10 s, with and without Gorilla.
     <details><summary>Answer</summary>
 
     $26 \times 3{,}600 / 10 = 9{,}360$ points x $10^7$ series = $9.4 \times 10^{10}$ points: 1.5 TB raw
@@ -1363,22 +1366,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-11. [Senior] Pull vs push for metrics?
-    <details><summary>Answer</summary>
-
-    Pull: the server controls load, `up` gives liveness for free, targets stay simple; needs
-    discovery and reachability, awkward for short jobs. Push: batch jobs, NAT, serverless, events;
-    the backend must absorb bursts and needs heartbeats to tell "down" from "quiet". Big systems use
-    both.
-
-    **Follow-up:** 10,000 CI jobs an hour, each running 30 s, need metrics. — Pull cannot scrape
-    a job that exits first, and a push gateway keeps the last value of every finished job
-    forever (stale series). Emit one event per job with its numbers, or push to an aggregator
-    that expires series.
-
-    </details>
-
-12. [Staff] What is dynamic sampling and why are its counts unbiased?
+8. [Staff] What is dynamic sampling and why are its counts unbiased?
     <details><summary>Answer</summary>
 
     A keep rate per key (rare keys and errors at 1, busy keys at count/target); each kept event
@@ -1392,12 +1380,13 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-13. [Staff] You ingest 10 TB of logs a day. Full-text index or label-only? Do the math.
+9. [Staff] You ingest 10 TB of logs a day. Full-text index or label-only? Do the math.
     <details><summary>Answer</summary>
 
     Full-text indexes every token (our toy: index = 37% of raw, plus compressed source, on
     replicated SSD); label-only indexes a few stream labels (6 KB for 50,000 lines) and keeps zlib
-    chunks in object storage. At 30 days and assumed prices: ~\$26,800 vs ~\$1,270 a month for
+    chunks in object storage. At 30 days, \$0.08/GB-month SSD (2 copies, 70% full) and
+    \$0.023/GB-month object storage: ~\$38,300 vs ~\$1,270 a month for
     storage. Label-only pays at query time: a needle over one service-day greps ~1.7 TB (~1,700
     core-seconds at 1 GB/s per core). Good labels plus label-only for operational logs; full-text
     for the small, search-heavy security and audit stream. Scrub PII at the agent either way
@@ -1411,7 +1400,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-14. [Senior] How does W3C trace context propagate, including through a queue?
+10. [Senior] How does W3C trace context propagate, including through a queue?
     <details><summary>Answer</summary>
 
     `traceparent: 00-<trace id>-<parent span id>-<flags>`; each service opens a span under the
@@ -1424,7 +1413,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-15. [Staff] How do you compute a trace's critical path and why does it matter?
+11. [Staff] How do you compute a trace's critical path and why does it matter?
     <details><summary>Answer</summary>
 
     Walk back from the root's end, repeatedly picking the child that finished last before the cursor
@@ -1438,7 +1427,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-16. [Staff] Head vs tail sampling, and why must the decision be propagated?
+12. [Staff] Head vs tail sampling, and why must the decision be propagated?
     <details><summary>Answer</summary>
 
     Head: cheap, consistent, blind (keeps 8.9% of errors at $p = 0.1$). Tail: buffers whole traces,
@@ -1453,7 +1442,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-17. [Senior] SLI, SLO, SLA, error budget: define them. What is 99.9% over 30 days in minutes?
+13. [Senior] SLI, SLO, SLA, error budget: define them. What is 99.9% over 30 days in minutes?
     <details><summary>Answer</summary>
 
     SLI: good / valid events, measured near the user. SLO: its target over a window. SLA: a contract
@@ -1466,7 +1455,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-18. [Staff] Derive the SRE workbook's burn rates 14.4, 6 and 1.
+14. [Staff] Derive the SRE workbook's burn rates 14.4, 6 and 1.
     <details><summary>Answer</summary>
 
     Budget consumed $= B \cdot w / \text{period}$, so $B = \text{fraction} \times 720 / w_{\text{hours}}$:
@@ -1479,7 +1468,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-19. [Staff] How fast does the 1 h 14.4x rule catch a total outage, and why is the budget spent
+15. [Staff] How fast does the 1 h 14.4x rule catch a total outage, and why is the budget spent
     at detection constant?
     <details><summary>Answer</summary>
 
@@ -1494,20 +1483,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-20. [Senior] Why add a short window to a burn-rate alert?
-    <details><summary>Answer</summary>
-
-    A 1-hour window keeps averaging in errors after the fix, so the page stays on (38–46 minutes in
-    our simulations). Also requiring the 5-minute window (1/12 of the long one) resets it within
-    minutes (3) without slowing detection.
-
-    **Follow-up:** Why 1/12 of the long window and not 1/60? — The short window must hold enough
-    events not to flap on one bad minute and still reset within minutes: 5 minutes for the
-    1-hour rule. A 1-minute window flaps at low traffic and buys little faster reset.
-
-    </details>
-
-21. [Staff] After a deploy p99 doubled; p50 and errors are flat. Investigate.
+16. [Staff] After a deploy p99 doubled; p50 and errors are flat. Investigate.
     <details><summary>Answer</summary>
 
     Confirm with merged histograms; roll back if the SLO burns. Slice by version (canary vs
@@ -1522,7 +1498,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-22. [Staff] Users report errors but dashboards are green. Why?
+17. [Staff] Users report errors but dashboards are green. Why?
     <details><summary>Answer</summary>
 
     The SLI is measured too far from users (DNS, TLS, load balancer, CDN failures never reach server
@@ -1536,7 +1512,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-23. [Senior] A low-traffic service (20 req/min at night) pages on single failures. What do you
+18. [Senior] A low-traffic service (20 req/min at night) pages on single failures. What do you
     do?
     <details><summary>Answer</summary>
 
@@ -1549,7 +1525,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-24. [Staff] You are incident commander for a SEV1. First 15 minutes?
+19. [Staff] You are incident commander for a SEV1. First 15 minutes?
     <details><summary>Answer</summary>
 
     Declare severity, one channel, assign ops lead (sole hands on production), comms lead and scribe.
@@ -1563,7 +1539,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-25. [Senior] What is a sample-ratio mismatch, how do you test for it, and what do you do when it
+20. [Senior] What is a sample-ratio mismatch, how do you test for it, and what do you do when it
     fires?
     <details><summary>Answer</summary>
 
@@ -1581,7 +1557,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-26. [Staff] Why does checking an A/B test every day inflate false positives, and what do you do
+21. [Staff] Why does checking an A/B test every day inflate false positives, and what do you do
     instead?
     <details><summary>Answer</summary>
 
@@ -1598,7 +1574,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-27. [Staff] Explain CUPED. When does it fail?
+22. [Staff] Explain CUPED. When does it fail?
     <details><summary>Answer</summary>
 
     Replace $Y$ by $Y - \theta(X - \bar{X})$ with $X$ the same metric before the experiment and
@@ -1615,7 +1591,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-28. [Principal] Design alerting for a new API with 99.9% availability and 300 ms p99 SLOs.
+23. [Staff] Design alerting for a new API with 99.9% availability and 300 ms p99 SLOs.
     <details><summary>Answer</summary>
 
     SLIs at the load balancer (non-5xx ratio; fraction under 300 ms with a bucket boundary there).
@@ -1630,7 +1606,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-29. [Principal] The observability bill grew 3x while traffic grew 1.5x. Plan?
+24. [Principal] The observability bill grew 3x while traffic grew 1.5x. Plan?
     <details><summary>Answer</summary>
 
     Make cost visible per team and signal. Usual causes: cardinality and logs. Levers: cardinality
@@ -1645,7 +1621,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-30. [Principal] Who monitors the monitoring, and how do you keep it independent?
+25. [Principal] Who monitors the monitoring, and how do you keep it independent?
     <details><summary>Answer</summary>
 
     A minimal separate stack watching ingestion lag, rule evaluation and alert delivery; a dead
@@ -1659,7 +1635,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-31. [Principal] A marketplace team wants to A/B test a new surge-pricing algorithm by
+26. [Principal] A marketplace team wants to A/B test a new surge-pricing algorithm by
     randomizing riders. What goes wrong, and how do you design the test?
     <details><summary>Answer</summary>
 
@@ -1678,7 +1654,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-32. [Principal] Leadership wants every launch gated by an A/B test. What do you build, and what
+27. [Principal] Leadership wants every launch gated by an A/B test. What do you build, and what
     do you not gate?
     <details><summary>Answer</summary>
 
@@ -1690,9 +1666,9 @@ Answer each one out loud in under two minutes, then open the answer.
     traffic for weeks, so the queue of ideas competes for users; prioritize.
 
     **Follow-up:** A year later teams slice by country until something is significant. —
-    Pre-register the OEC and its analysis, show segment results only with multiple-comparison
-    corrections, require a rerun to confirm surprising wins, and keep a long-term holdout to
-    check that the sum of the shipped wins really happened.
+    Pre-register the OEC and its analysis, show segment results only under false-discovery-rate
+    control (Benjamini-Hochberg, section 16), require a rerun to confirm surprising wins, and keep
+    a long-term holdout to check that the sum of the shipped wins really happened.
 
     </details>
 
@@ -1751,30 +1727,44 @@ Answer each one out loud in under two minutes, then open the answer.
 5. **t-digest.** Implement a merging t-digest (scale function $k_1$) in `sketches.py`, add it to
    `fig_sketch_error_vs_memory`, and add a check that its p99 error is under 1% on the lognormal
    data at 100 centroids. Is it mergeable bucket-for-bucket like DDSketch? Show it is not.
-6. **Ratio metrics and the delta method.** Randomize by user but measure click-through per page
-   view: one user's page views are correlated, so the per-page-view standard error is too small.
-   Add `delta_method_se()` to `experiments.py` (the variance of a ratio of two user-level means)
-   and a check: over 500 A/A experiments with user-level clustering, naive 95% intervals cover the
-   true difference far less than 95% of the time, delta-method intervals about 95%.
+   Success criteria: p99 and p99.9 within 1% relative error at compression 100 (≤ ~100 centroids);
+   merging two digests gives quantiles within 1% of a digest of the union but **different
+   centroids** (print one), while DDSketch's merge is exact bucket for bucket.
+6. **Bootstrap the delta method.** Add `bootstrap_ratio_se(clicks, views, resamples, rng)` that
+   resamples *users* with replacement, and a check on 20 arms of `ratio_aa_experiments()`.
+   Success criteria: user-level bootstrap SE (1,000 resamples) within ±10% of
+   `delta_method_ratio()`'s (≈ 0.0090 at 1,000 users per arm); a *page-view*-level bootstrap
+   reproduces the naive 0.0059 (negative control); CPU-time ratio ≈ the number of resamples.
 7. **Exemplars.** Attach the trace id of one observation per histogram bucket (as OpenMetrics
    exemplars do) in `metrics.Histogram`, emit them in `render()`, and check that every exemplar's
    value lies in its bucket.
+   Success criteria: 0 out-of-bucket exemplars over 10,000 observations, at most one per bucket
+   per scrape, and the "exposition: cumulative buckets monotone ..." line still passes.
 8. **Downsampling.** Write `rollup(points, step)` that turns 10-s points into 5-minute
    (min, max, sum, count) tuples, encode each field with `gorilla.encode`, and check that
    `rate()` over rollups equals `rate()` over raw data and that averages computed from sum/count
    are exact. Why must you never store only the average?
+   Success criteria: rates and sum/count averages equal raw to 1e-9 on the realistic series; 7.5x
+   fewer values (4 fields per 5 minutes vs 30 points; report the measured bits); an average of
+   averages over uneven counts is off by a printed, non-zero amount.
 9. **A tail-sampling collector.** Spans of a trace arrive out of order over up to 2 s. Write a
    collector with a bounded buffer and a decision timeout; measure memory vs timeout and the
    fraction of traces decided before their last span arrived; check that a timeout above the
    maximum span delay leaves no trace incomplete.
+   Success criteria: buffered traces ≈ rate × timeout (Little's law: 1,000/s × 2.5 s ≈ 2,500);
+   with 10 spans per trace, delays uniform on [0, 2] s and the timer started at the first span, a
+   1-s timeout leaves ~99% incomplete ($1 - (10 \cdot 0.5^9 - 9 \cdot 0.5^{10}) \approx 0.989$),
+   any timeout ≥ 2 s leaves 0.
 10. **Design (metrics platform).** Write a one-page design doc, using the templates in
     [`../principal/`](../principal/), for a metrics platform ingesting 50 million active series at
     a 10-s interval with 13 months of retention. Include the ingestion path, the TSDB layout
     (section 7), downsampling, cardinality limits, query fan-out, meta-monitoring and a cost
     estimate. Compare with [`../interviews/16-metrics-monitoring.md`](../interviews/16-metrics-monitoring.md).
     Success criteria:
-    - Ingest rate (5 million samples/s) and hot storage within 2x of a computation from section 7's
-      bits per point, shown step by step.
+    - Ingest rate and hot storage computed step by step. Reference: 50 M series / 10 s = 5 M
+      samples/s; at Gorilla's 1.37 B/point that is 592 GB/day; 30 days raw (17.8 TB) plus 12
+      months of 5-minute rollups at 7.5x fewer values (~29 TB) ≈ **47 TB** before replication.
+      Land within ±50% for the same assumptions.
     - States \$/month for storage and compute, with the arithmetic and the price assumptions.
     - Names the replication vs HA-pair trade-off and picks one with a reason.
     - Bounds the blast radius of one tenant's cardinality explosion (per-tenant limits, cells).
@@ -1786,8 +1776,11 @@ Answer each one out loud in under two minutes, then open the answer.
     signals need high cardinality (model version, tenant) and where do they go?
     Success criteria:
     - Each SLI names its measurement point and its good/valid definition.
-    - Burn-rate rules derived from your SLO period (not copied), with detection times.
-    - High-cardinality fields routed to events or traces, with the series count you avoided.
+    - Burn-rate rules derived from your SLO period (not copied), with detection times. Reference
+      for 99.9% over 30 days: the 14.4x / 1-hour rule pages after $14.4 \times 0.1\% \times 60 / e$
+      minutes, 0.86 min at an error ratio $e$ of 100% and 8.6 min at 10% (section 12).
+    - High-cardinality fields routed to events or traces, with the series count you avoided
+      (e.g. 50 model versions × 2,000 tenants × 20 latency buckets = 2 M series per metric).
     - A low-traffic tenant policy (minimum events or probes).
     - Rollback trigger for a bad model version tied to the SLO burn.
 12. **Design (experimentation platform).** A one-page design for an experimentation platform for
@@ -1798,8 +1791,9 @@ Answer each one out loud in under two minutes, then open the answer.
     - SRM gate with a threshold and the smallest loss it detects at your sample sizes
       ($\ell \approx \sqrt{43/N}$).
     - A peeking policy with numbers (fixed horizon, or named sequential boundaries).
-    - Sample size for one real metric within 2x of $16\sigma^2/\delta^2$, and the CUPED gain from
-      a stated $\rho$.
+    - Sample size for one real metric from $16\sigma^2/\delta^2$ (reference: 5% conversion, 2%
+      relative lift → 760,000 users per arm, section 16), the CUPED gain from a stated $\rho$, and
+      the BH rule for the secondary metrics.
     - Guardrails tied to SLOs, an interference policy (when to cluster or switchback), and
       \$/month for the event pipeline with the arithmetic.
 
@@ -1843,5 +1837,8 @@ Answer each one out loud in under two minutes, then open the answer.
   (1977); O'Brien, Fleming, *A Multiple Testing Procedure for Clinical Trials*, Biometrics (1979).
 - DoorDash Engineering, *Switchback Tests and Randomized Experimentation Under Network Effects at
   DoorDash* (2018).
+- Deng, Knoblich, Lu, *Applying the Delta Method in Metric Analytics: A Practical Guide with Novel
+  Ideas*, KDD (2018); Benjamini, Hochberg, *Controlling the False Discovery Rate: A Practical and
+  Powerful Approach to Multiple Testing*, JRSS B (1995).
 - Grafana Labs, *Loki documentation*: labels, streams and chunks
   ([grafana.com/docs/loki](https://grafana.com/docs/loki/latest/)).

@@ -413,11 +413,14 @@ With $M$ = 3.1 h = 11,135 s:
 |---|---|---|---|---|---|---|---|
 | Synchronous write of 4.9 TB to object store, default NCCL timeout | 60 s | 19 min | 10.4% | 10 min + 10 min | 10.8% | ~21% | ~79% |
 | Async: copy to host RAM, upload in background | 2 s | 3.5 min | 1.9% | 10 min + 10 min | 10.8% | ~13% | ~87% |
-| Async + peer-RAM copy + hot spares + 1 min hang detection | 2 s | 3.5 min | 1.9% | 3 min + 1 min | 2.2% | ~4–5% | **~95%** |
+| Async + peer-RAM copy + hot spares + 1 min hang detection | 2 s | 3.5 min | 1.9% | 2 min + 1 min | 1.6% | ~3.5% | **~96%** |
 
-On the 65 compute-days of the flagship, 79% → 95% goodput shortens the run from 82 to 68 days and
-saves 14 days × 16,384 GPUs × 24 h × \$2.50 ≈ **\$14M**. Note what the table says: after the
-checkpoint is made asynchronous, **restart and detection time dominate**, so the next dollar goes
+On the 65 compute-days of the flagship, 79% → 96% goodput shortens the run from 82 to 68 days and
+saves 14 days × 16,384 GPUs × 24 h × \$2.50 ≈ **\$14M**. (In the last row $R$ = 2 min is the
+restart budget of 6.4 *excluding* detection; that budget's ~3 min total already contains the
+1 min of detection, so count it once: $R + D$ = 3 min, not 3 + 1.) Note what the table says: after the
+checkpoint is made asynchronous (row 2), **restart and detection time dominate** (10.8% against
+1.9%), so the next dollar goes
 into hot spares and hang detection, not faster storage.
 
 | Option | How it works | Pros | Cons | When |
@@ -458,7 +461,7 @@ Failures in synchronous training come in four shapes, and only the first one is 
 | Crash (XID 79 "GPU fell off the bus", ECC double-bit, NIC down, OOM) | Process exit, XID in kernel log | Seconds |
 | Hang (a rank stuck in a collective; a dead link) | No step progress; NCCL watchdog | 1–2 min, not the default 10–30 min collective timeout |
 | Straggler (thermal throttling, a degraded NIC, a slow host) | One rank's compute or collective-wait time is an outlier | Minutes |
-| Silent data corruption (a GPU computes wrong numbers) | Loss or gradient-norm anomaly; DP replicas disagree | Hours, by design |
+| Silent data corruption (a GPU computes wrong numbers) | Per-rank gradient-norm outlier; paired replicas disagree before the reduce; loss anomaly | Hours, by design |
 
 **Detection.**
 
@@ -471,11 +474,29 @@ Failures in synchronous training come in four shapes, and only the first one is 
 - **Health signals:** DCGM diagnostics, XID/ECC counters, NVLink and InfiniBand error counters,
   link flaps, GPU temperature and clocks. A node with rising correctable errors is drained
   proactively at the next checkpoint.
-- **SDC:** DP replicas of the same parameters must be **bit-identical** (ML repo section 7 shows
-  replicas match to 0.0 because they apply identical updates). A periodic checksum of each shard,
-  compared across its 128 DP replicas, singles out the replica that diverged; deterministic
-  re-execution of a step on suspect nodes confirms it. Loss and gradient-norm spikes are the
-  cheaper, noisier signal.
+- **SDC:** DP replicas of the same parameters should be **bit-identical** (ML repo section 7 shows
+  replicas match to 0.0 because they apply identical updates), but a cross-replica checksum only
+  catches corruption that happens **after** the reduction (a flipped bit in one replica's stored
+  weights, a bad all-gather receive). A GPU that computes a wrong gradient is invisible to it:
+  under ZeRO-1 its local gradient enters the reduce-scatter **sum**, every rank receives the same
+  corrupted shard, each shard's single owner applies the update, and the all-gather hands every
+  replica identical, identically wrong weights. Catch compute SDC **before the reduce**:
+  - **Per-rank pre-reduction gradient norms:** each rank logs $\lVert g_r \rVert$ of its local
+    gradient every step (one scalar; ranks see different micro-batches, so norms differ but
+    cluster). A rank that is a repeated outlier (|z| > 6 across the 128 DP ranks of its shard) or
+    emits NaN/Inf is a suspect, and the step can be skipped before the sum is applied.
+  - **Redundant computation on two replicas:** each step, one pair of DP replicas is fed the same
+    micro-batches with deterministic kernels and compares its local gradients rank by rank, bitwise, before
+    the reduce-scatter; a mismatch names one of two nodes, and a third replica breaks the tie.
+    Rotating the pair covers all 128 replicas every 64 steps (~7 min) for one replica's worth of
+    duplicated work, ~1/128 ≈ 0.8% of the job's compute; sample 1 step in 10 for 0.08% and ~70 min coverage.
+  - **Known-answer tests:** at each fast checkpoint, every GPU runs a fixed GEMM and a fixed
+    forward/backward batch with a golden output (seconds); fleet studies of defective CPU cores
+    found many corrupt reproducibly under specific instruction patterns (Meta's *Silent Data
+    Corruptions at Scale*, 2021; Google's *Cores that don't count*, HotOS 2021), and GPU fleets are
+    screened the same way, so this catches them between real steps.
+  Loss and gradient-norm spikes of the whole job are the cheapest, noisiest signal; deterministic
+  re-execution of a step on suspect nodes confirms before quarantine.
 
 **Automatic restart is a state machine in the job controller:** abort all ranks of the current
 epoch → cordon suspects → swap in hot spares (same pod, same rail group) → bump the epoch → relaunch
@@ -548,7 +569,7 @@ global quota service (eventually consistent is fine: quotas change daily, not pe
 | GPU/node crash (XID, ECC, PSU) | Process exit, XID, heartbeat loss | Abort epoch, swap hot spare, restore from RAM | ~3–5 min pause + ≤ 4 min recompute |
 | Collective hang | Progress watchdog (60 s), flight recorder | Kill epoch; suspect nodes to diagnosis | Same as crash |
 | Straggler | Per-rank compute vs wait outliers | Evict at next fast checkpoint if slowdown × remaining time > restart cost | 2–10% slower until evicted |
-| Silent data corruption | DP-replica checksum mismatch, loss/grad-norm spikes | Quarantine node; roll back to a checkpoint before the anomaly | Lost hours if detected late |
+| Silent data corruption | Per-rank pre-reduction gradient-norm outlier, paired-replica gradient mismatch, known-answer test failure, loss spikes (DP-replica checksums catch only post-reduction corruption) | Quarantine node; roll back to a checkpoint before the anomaly | Lost hours if detected late |
 | Loss spike / NaN (not hardware) | Loss and grad-norm monitors | Roll back ~100 steps, skip the offending data batches (PaLM's recipe) | Human decision, hours |
 | Rack power or ToR switch failure | 32 nodes vanish together | Peer RAM copies in a different rack; fall back to persistent tier if needed | ≤ 30 min recompute |
 | Object store slowdown | Upload latency, backlog in host RAM | Fast tier keeps working; stretch persistent interval; alert | None unless prolonged |
@@ -634,7 +655,7 @@ object storage \$0.02 per GB-month, power \$0.08 per kWh.
 Storage and control plane are rounding errors; **the bill is GPU-hours, and the levers are the
 fraction that becomes model progress**:
 
-1. **Goodput.** 79% → 95% on the flagship is ~\$14M per run (6.3). Each point is ~\$0.7M.
+1. **Goodput.** 79% → 96% on the flagship is ~\$14M per run (6.3). Each point is ~\$0.7M.
 2. **MFU.** 40% → 44% is a 10% shorter run, ~\$7M: overlap communication, topology-aligned
    placement (6.1), fewer pipeline bubbles, kernel work.
 3. **Allocation.** Idle GPUs from reservations and fragmentation (5% ≈ \$3.4M/month): fill with
@@ -654,7 +675,7 @@ fraction that becomes model progress**:
 | Scope / requirements | Queue + workers that launch containers on GPUs | Gang scheduling, quotas, automatic restart, checkpoints | Goodput-weighted GPU-hours as the product; flagship vs long tail as separate problems with separate SLOs |
 | Data & storage | Save checkpoints to S3 | Sharded async checkpoints, atomic manifest, deterministic data order | Checkpoint tiers sized by Young/Daly; restore tested daily; data lineage for audits |
 | Scaling | Add GPUs | Topology-aware packing, block placement, hierarchical all-reduce | Placement as a function of link bandwidth per traffic class; MTBF ∝ 1/N forces in-memory recovery; power as a constraint |
-| Failure handling | Retry the job | Health checks, hot spares, hang watchdog, cordon and repair | SDC detection via DP-replica checksums; straggler eviction economics; crash-loop circuit breakers |
+| Failure handling | Retry the job | Health checks, hot spares, hang watchdog, cordon and repair | SDC detection before the reduce (per-rank gradient norms, paired redundant computation, known-answer tests), knowing why DP-replica checksums miss compute errors; straggler eviction economics; crash-loop circuit breakers |
 | Cost / operability | GPUs are expensive | MFU dashboards, utilization by team | Goodput waterfall in dollars; rent vs own; preemptible filler as a utilization lever |
 | Evolution | Upgrade GPUs | Support new hardware shapes | NVL72-class domains, multi-site training, multi-generation fleets normalized in quotas |
 
@@ -749,11 +770,15 @@ fraction that becomes model progress**:
 
    <details><summary>Answer</summary>
 
-   Data-parallel replicas apply identical updates, so their parameters should be bit-identical;
-   periodically checksum each shard and compare across its DP replicas: the odd one out names the
-   node. Back it with loss and gradient-norm anomaly detection, deterministic re-execution of a step on
-   suspect hardware, and fleet-level burn-in tests. Roll back to a checkpoint from before the first
-   anomaly, because corruption propagates through every subsequent all-reduce.
+   A cross-replica checksum of the parameters is not enough: under ZeRO-1 a GPU that computes a
+   wrong gradient feeds it into the reduce-scatter sum, so every replica receives and applies the
+   same corrupted update and the replicas stay bit-identical; the checksum only catches
+   corruption after the reduction (one replica's stored weights). Detect before the reduce:
+   per-rank pre-reduction gradient norms (an outlier rank among the 128 is a suspect), redundant
+   computation of one micro-batch on a rotating pair of replicas compared bitwise (~0.8% of
+   compute for full coverage every ~7 min), and known-answer GEMM tests at checkpoints. Confirm by
+   deterministic re-execution on the suspect node, and roll back to a checkpoint from before the
+   first anomaly, because a corrupted gradient is already in every replica's weights.
 
    </details>
 
@@ -795,9 +820,10 @@ fraction that becomes model progress**:
 
    <details><summary>Answer</summary>
 
-   Keep TP and PP inside each site and split only DP across sites with a hierarchical all-reduce: reduce
-   inside each site, exchange one site-level shard across the WAN, broadcast back. Per step each GPU's
-   gradient shard (6.3 GB here) crosses as one aggregated stream per site, which must fit the inter-site
+   Keep TP and PP inside each site and split only DP across sites. Order every DP ring by site, so
+   it crosses the WAN on only 2 edges (~1.6 TB per direction per step here), or better, use a
+   hierarchical all-reduce: reduce inside each site, exchange one site-level shard across the WAN
+   (~810 GB per direction, about half the ring's), broadcast back. Either must fit the inter-site
    bandwidth within the backward pass; if it does not, sync less often (local-SGD/DiLoCo-style outer
    steps) or compress. Checkpoints replicate across sites so a site loss costs time, not the run.
 
@@ -836,10 +862,17 @@ fraction that becomes model progress**:
 
    <details><summary>What changes</summary>
 
-   The decision that flips is the DP all-reduce: a flat ring across sites would push every replica's
-   12.6 GB per step over the WAN. With a hierarchical all-reduce, each site reduces internally and only
-   site-level shards cross: on the order of the model's gradient, 405B × 2 B = 810 GB per direction per
-   step, which takes 810 × 8 ÷ 50,000 ≈ 0.13 s at the full 50 Tb/s, inside a 6.3 s step if overlapped.
+   The decision that flips is the DP all-reduce's topology. A topology-blind ring that interleaves
+   the sites would cross the WAN on almost every edge. A **topology-aware** ring (the 128 replicas
+   ordered by site) crosses it on only **2 of its 128 edges**, each carrying 2 × 127/128 × 6.3 ≈
+   12.5 GB per step; with 128 such rings (one per TP × PP position) that is 128 × 12.5 GB ≈ 1.6 TB
+   per direction per step, 0.26 s at 50 Tb/s, and each WAN edge gets 50 Tb/s ÷ 128 ≈ 49 GB/s, the
+   same as an in-site NIC, so the ring is not slowed. A hierarchical all-reduce (reduce inside each
+   site, exchange site-level shards, broadcast back) sends about the model's gradient once,
+   405B × 2 B = 810 GB per direction, 0.13 s: **~2x less** WAN traffic than the topology-aware
+   ring, not 128x, and its cross-site phase is a few large transfers instead of 254 ring steps that
+   each wait ~0.4 ms of one-way WAN latency (~0.1 s per step).
+   Both fit inside a 6.3 s step if overlapped; what you must forbid is the topology-blind order.
    Round-trip time adds ~1 ms per 100 km, harmless for bandwidth-bound collectives but fatal for TP or
    PP, which therefore never cross sites. If the inter-site link degrades, the job falls back to less
    frequent outer synchronization (local-SGD style) instead of stalling. Checkpoints replicate across

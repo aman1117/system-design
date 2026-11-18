@@ -51,7 +51,7 @@ per key and rule.
 | Added latency | p50 < 0.5 ms, p99 < 2 ms on the allow path; ~0 on the cached-deny path |
 | Availability | The API's availability must not drop because of the limiter: 99.999% effective, by failing over to local limits |
 | Accuracy | High-volume keys: in any 1 s window, admit at most 1.1x what the published policy allows ($b + r \cdot 1$ s for a token bucket); security limits (logins, OTPs): exact |
-| Throughput | 350,000 legitimate requests/s at peak, plus 10x that in rejected abusive traffic |
+| Throughput | 350,000 legitimate requests/s at peak, plus 10x that in rejected abusive traffic, decided locally (deny cache, leases, valid-key Bloom filter: section 6.3) |
 | Rule propagation | < 10 s to every gateway; shadow mode before enforcement |
 
 **Out of scope:** DDoS mitigation at L3/L4 (handled by the network edge), billing, WAF signatures.
@@ -234,10 +234,10 @@ each by brute force, and its accuracy table (all configured as "100 per second")
 
 | Algorithm | State per key | Promise | Max in any 1-s window (bursty trace) | Use for |
 |---|---|---|---|---|
-| Token bucket / **GCRA** | one timestamp (GCRA) | average $r$, bursts up to $b$: any interval $d$ admits $\le b + rd$ | 1.79x (by design: $b + r \cdot 1$ s = 200) | **Per-key API limits** |
+| Token bucket / **GCRA** | one timestamp (GCRA) | average $r$, bursts up to $b$: any interval $d$ admits $\le b + rd$ | 1.79x measured with $b = 100$ (promise $b + r \cdot 1$ s = 200 = 2x); this doc's $b = 200$ promises 300 = **3x** | **Per-key API limits** |
 | Fixed window | counter + window id | $\le N$ per aligned window | **2.00x** on the boundary attack | Daily/monthly quotas aligned with billing |
-| Sliding log | every timestamp ($8N$ bytes) | exactly $\le N$ in any window | 1.00x | Small exact limits: 5 logins / 15 min |
-| Sliding window counter | two counters | $\le N + \text{prev} \cdot f$ | 1.06x | High-volume per-IP limits with window semantics |
+| Sliding log | every timestamp ($8N$ bytes) | exactly $\le N$ in any window | 1.00x (the only exact one) | Small exact limits: 5 logins / 15 min |
+| Sliding window counter | two counters | $\le N + \text{prev} \cdot f$ | 1.06x on this trace, but **1.99x on a ramp attack** | High-volume per-IP limits with window semantics; halve $N$ if an adversary picks the timing |
 | Leaky bucket (queue) | a FIFO | output spaced $\ge 1/r$ | (it delays, not drops) | Shaping calls *to* a fragile downstream |
 
 **Choice: GCRA for per-key limits.** It is the token bucket (`reliability_check.py` runs both on
@@ -274,9 +274,11 @@ source (since Redis 5 scripts are replicated by their effects, the only mode in 
 non-deterministic `TIME` call is safe on replicas).
 
 **Burst is a product decision, not a detail.** A customer limited to "100/s" with $b = 200$ can
-send 200 in the first instant; the token-bucket row above shows 1.79x the nominal rate in some
-1-s windows. Publish both numbers. If the protected resource cannot absorb bursts, use a small
-$b$ or a sliding window instead.
+send 200 in the first instant and 100 more during that second: $b + r \cdot 1\text{ s} = 300$, 3x
+the nominal rate in a 1-s window (the token-bucket row's 1.79x was measured with $b = 100$, whose
+promise is 2x). Publish both numbers. If the protected resource cannot absorb bursts, use a small
+$b$ or a sliding **log**; the sliding window *counter* still admits 1.99x to an attacker who ramps
+across a window boundary ([`reliability`](../reliability/) section 8).
 
 ### 6.2 Where to count: central, split, synced or leased
 
@@ -328,6 +330,17 @@ lookup instead of a ~0.5 ms round trip.
 alternatively, deny for $\max(\text{retry\_after}, 50\ \text{ms})$ and accept a small
 under-admission for a key that is already misbehaving.
 
+**Nor does it help against invalid keys.** The cheapest 10x flood sends a fresh random API key on
+every request: each key is new, so the deny cache never hits, and validating it would cost a
+key-store lookup per request (1.75 M/s per region). Put a **Bloom filter of valid API keys** on
+every gateway: $10^7$ keys at 1% false positives is $9.6 \times 10^7$ bits = **12 MB**
+([`probabilistic/bloom.py`](../probabilistic/bloom.py)), rebuilt and pushed with the config every
+few minutes (new keys are also added incrementally; revoked keys still pass the filter and are
+caught by the authoritative lookup). A key the filter rejects gets a local 401 at ~100 ns; only
+the 1% false positives reach the key store, and a short-TTL **negative cache** of those stops a
+repeated bad key from costing more than one lookup. 1.75 M/s of garbage keys becomes ~17,500
+lookups/s, plus edge per-IP limits on 401 rates.
+
 ### 6.4 Failure semantics: the limiter must not take the API down
 
 The limiter sits in front of everything, so its failure modes are the API's failure modes.
@@ -362,13 +375,24 @@ synchronous cross-region round trip per request (70–150 ms): unacceptable.
 |---|---|---|---|---|
 | Home region | All checks for a key go to its home region | Exact | +70–150 ms for remote traffic; home-region outage blocks the key | Never on the request path |
 | Static regional split | Each region enforces 1,000 / 3 | Simple, no coordination | A customer at their limit with 90% of traffic in one region gets ~43% of it (333 + 50 + 50) | Customers pinned to a region |
-| **Demand-weighted split** | Every 1 s each region publishes its per-key admitted counts (a G-counter per region, [`replication/crdt.py`](../replication/crdt.py)); each region's share is recomputed from recent demand | Converges to the right split in seconds; no request-path RTT | Overshoot during shifts $\approx$ demand change $\times$ (sync interval + RTT) | **Default for global rules** |
+| **Demand-weighted split** | Every 1 s each region publishes its per-key admitted counts (a G-counter per region, [`replication/crdt.py`](../replication/crdt.py)); each region's share is recomputed from recent demand | Converges to the right split in seconds; no request-path RTT | Under-admits for ~1 sync interval when demand shifts; overshoots only if regions borrow unused capacity from stale views | **Default for global rules** |
 | Central lease server | Regions lease capacity from a global allocator (Google's Doorman works this way) | Bounded total, explicit fairness policies | Another critical service; lease RTT on refresh | Shared global resources (a downstream with fixed capacity) |
 
-With 1-s exchanges and ~100 ms RTT, a sudden shift of 500/s of demand from one region to
-another over-admits by at most ~$500 \times 1.1 = 550$ requests once, then the split catches up.
-For most commercial limits that is invisible; for those where it isn't, the limit is regional
-by contract. **Ask whether the global limit is even a requirement:** most customers are fine with
+**What goes wrong, and in which direction.** Shares computed from one snapshot always sum to
+1,000, so a pure *shift* of demand (500/s moves from region A to region B) cannot overshoot: B is
+still on its old, small share and **under-admits** for one interval plus the RTT (~1.1 s) while A's
+share goes unused. To avoid those false 429s, implementations let a region borrow the unused slack,
+allowance = 1,000 − (others' last-seen admitted). That brings overshoot back, but only when several
+regions rise *concurrently* from stale views: region C, last seen at 333/s, goes quiet while A and
+B both surge; each computes $1{,}000 - 333 = 667$, and together they admit $2 \times 667 = 1{,}333$
+in that interval (1.33x). The **conservative headroom** fix: each region may use its own last-seen
+admitted count plus only $1/3$ of the slack, $(1{,}000 - \sum \text{last-seen}) / 3$ (here
+$0 + 222$ for A and B, $333 + 222$ for C), so even if all three regions surge at once the total
+stays ≤ 1,000; the price is a slower ramp (a surging region gains a third of the slack per
+interval, so it reaches a new share in a few seconds instead of one). For most commercial limits
+either error is invisible; where it isn't, the limit is regional by contract.
+
+**Ask whether the global limit is even a requirement:** most customers are fine with
 "1,000/s per region", which needs no cross-region coordination at all.
 
 ## 7. Scaling and evolution
@@ -398,7 +422,7 @@ points), adaptive limits driven by backend health. Each step is independent and 
 | Config distributor down | Push lag metric | Gateways keep last good rules | New rules delayed |
 | Clock jump on a gateway | n/a | Redis `TIME` used for decisions; leases expressed in Redis time | None |
 | Retry storm after 429s | Request rate per key spikes, `Retry-After` ignored | Deny cache absorbs it locally; jittered `Retry-After` | None for others |
-| Region failure | Probes | Remaining regions sized for 50% of global peak each; global rules' shares recomputed | Brief over-admission on global rules |
+| Region failure | Probes | Remaining regions sized for 50% of global peak each; global rules' shares recomputed | Brief under-admission on global rules (~1 s: the shifted demand meets the old shares) |
 
 ## 9. Security, privacy and abuse
 
@@ -503,9 +527,12 @@ far more per request than the limiter.
    <details><summary>Answer</summary>
 
    Token bucket (GCRA) when you want "average r, bursts up to b": friendly to real clients, cheap
-   (one timestamp), and the burst is explicit. Sliding window when the promise must be "never more
-   than N in any window" (security limits, fragile downstreams). Publish which one you use: their
-   worst-case 1-s admission differs (up to $b + r$ vs $N$).
+   (one timestamp), and the burst is explicit. When the promise must be "never more than N in any
+   window" (security limits, fragile downstreams), only the sliding **log** keeps it exactly
+   (8N bytes per key). The two-counter sliding window approximation is cheap and ~1.06x on normal
+   traffic, but an attacker who ramps across a boundary gets 1.99x; if you use it for adversarial
+   keys, configure N/2. Publish which one you use: their worst-case 1-s admission differs
+   ($b + r$ for the bucket, $N$ for the log, nearly $2N$ for the counter).
 
    </details>
 
@@ -593,8 +620,10 @@ far more per request than the limiter.
     <details><summary>Answer</summary>
 
     First ask whether a per-region limit is acceptable. If not, each region enforces a share,
-    recomputed every second from demand exchanged as per-region counters (G-counters). Overshoot
-    is bounded by demand shift times (sync interval + RTT). A central lease server (Doorman-style)
+    recomputed every second from demand exchanged as per-region counters (G-counters). A demand
+    shift under-admits for about one interval; overshoot needs concurrent surges from stale views
+    (two regions each borrowing the same 667 of slack: 1,333), so cap borrowing at a third of the
+    slack per region (section 6.5). A central lease server (Doorman-style)
     gives a strict upper bound at the cost of another critical dependency.
 
     </details>
@@ -610,9 +639,13 @@ far more per request than the limiter.
    open to a static split; a prepaid balance is money, so neither is allowed. Keep the balance in a
    consensus-replicated, ledger-backed store ([`17-payment-system.md`](17-payment-system.md)) and
    let gateways lease blocks of it, the token-lease row of section 6.2 with a durable source: tokens
-   are debited before they are spent, so admitted/limit ≤ 1.0 survives any crash, and unused tokens
-   are credited back when a lease expires. With 1,000-request leases a region at 175,000 req/s makes
-   ~175 durable writes/s, trivial for a Raft group ([`consensus`](../consensus/)); shrink lease
+   are debited before they are spent, so admitted/limit ≤ 1.0 survives any crash. Crediting unused
+   tokens back is the subtle part: a gateway that crashes mid-lease cannot report its remainder, so
+   at expiry the ledger counts the whole lease as spent and **reconciles later from usage events**
+   (each tagged with `lease_id`, emitted durably by the serving backend): once the usage stream has
+   passed the lease's expiry plus its maximum lag, credit back lease − counted usage. The customer
+   is briefly under-served by at most one outstanding lease, never over-served. With 1,000-request
+   leases a region at 175,000 req/s makes ~175 durable writes/s, trivial for a Raft group ([`consensus`](../consensus/)); shrink lease
    sizes as a balance nears zero so 69 gateways do not strand the last 69,000 requests. When the
    ledger is unreachable and leases run out, this rule fails closed: it is a billing boundary, while
    the GCRA fairness limits in front of it still fail open.
@@ -625,14 +658,16 @@ far more per request than the limiter.
    <details><summary>What changes</summary>
 
    A per-region copy of the limit triples the budget to 15 guesses, and the demand-weighted split of
-   section 6.5 lets an attacker who moves between regions overshoot by demand x (sync interval +
-   RTT), which for a limit of 5 is the whole limit. Here the home-region row that section 6.5
-   rejects for the request path becomes the answer: each account has a home region, its exact
+   section 6.5 lets an attacker who surges in two regions at once overshoot from stale views (both
+   borrow the same slack), which for a limit of 5 can be the whole limit again. Here the home-region
+   row that section 6.5 rejects for the request path becomes the answer: each account has a home region, its exact
    sliding-log check runs there, and a login from elsewhere pays one cross-region round trip (70–150
    ms). That is affordable because logins are a tiny share of traffic and already spend ~100 ms or
-   more on password hashing, unlike API calls. If the home region is unreachable the rule fails
-   closed or drops to a conservative local limit of 1 attempt per region, the per-rule failure
-   semantics of section 6.4 ([`reliability`](../reliability/) section 9).
+   more on password hashing, unlike API calls. If the home region is unreachable the rule **fails
+   closed** for password attempts (or allows only a stronger factor such as a passkey or an emailed
+   link): a "1 attempt per region" fallback looks safe but, after 4 attempts counted at home, three
+   regions add 3 more, 7 > 5 worldwide. That is the per-rule failure semantics of section 6.4
+   ([`reliability`](../reliability/) section 9).
 
    </details>
 

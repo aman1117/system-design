@@ -367,7 +367,14 @@ results is engagement, recency, author quality and the viewer's network.
 (BM25 × $2^{-\text{age}/6\text{h}}$ × log engagement); the blender has $16 \times 50 = 800$
 candidates; a gradient-boosted light ranker (~2 µs per candidate → 1.6 ms per query) keeps 100;
 a neural heavy ranker (~50 µs each → 5 ms) orders them. At 16,800 queries/s × 30% Top:
-$5{,}040 \times 6.6 \text{ ms} \approx 33$ CPU-seconds per second, ~35 cores plus headroom.
+$5{,}040 \times 6.6 \text{ ms} \approx 33$ vCPU-seconds per second of model math. **Sizing the
+fleet from that number:** assume feature assembly and RPC (de)serialization roughly double it
+(~66 vCPU busy at peak); keep each node ≤ 70% busy even after losing one of three zones, so the
+heavy ranker's queueing tail stays small:
+$66 / 0.7 \times 3/2 \approx 141$ vCPU → **9 nodes of 16 vCPU** (3 per zone; ~46% busy normally,
+~69% with a zone down). The ranker fleet is small next to the shards; it grows ~1.7x (all 28,000
+queries/s instead of the 16,800 cache misses) if Top is personalized and cache hits must be
+reranked too (Variant 4).
 Features that change quickly (engagement counts) come from the shards' forward arrays, which
 a stream of `Engagement` events overwrites in place; slow features (author reputation) come
 from a feature store snapshot. Ranking changes ship behind offline metrics (NDCG on labelled
@@ -456,11 +463,11 @@ Approximate on-demand list prices; reserved capacity lowers compute 30–40%.
 |---|---|---|
 | Real-time tier | 96 × \$1.00/h (16 vCPU, 128 GB) × 730 | ~70,000 |
 | Archive tier | 2 replicas × 55 nodes × \$0.69/h (8 vCPU, ~1.9 TB NVMe) × 730 | ~55,400 |
-| Rankers | ~16 × \$0.68/h × 730 | ~7,900 |
+| Rankers (6.4: ~66 vCPU busy at peak, zone-loss headroom) | 9 × \$0.68/h (16 vCPU) × 730 | ~4,500 |
 | Frontend, blender, results cache | ~16 nodes | ~6,000 |
 | Ingesters + Kafka | ~6 nodes + small cluster | ~6,000 |
 | Archive builder (daily batch) + segment storage (60 TB × \$0.023/GB) | | ~4,400 |
-| **Total** | | **~\$150,000** |
+| **Total** | | **~\$146,000** |
 
 The real-time tier is the biggest line, and its size is set by **query fan-out**, not data: 96
 nodes hold 700 GB. Levers: raise the results-cache hit rate (each 10 points of hit rate removes

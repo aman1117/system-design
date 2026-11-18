@@ -1,4 +1,4 @@
-# Projects: ship one real distributed system every 4–6 weeks
+# Projects: ship real distributed systems, one at a time
 
 The module folders teach one mechanism each, inside a deterministic simulation. This folder is
 where those mechanisms leave the simulator: **real processes, real sockets, real disks, real
@@ -41,8 +41,11 @@ that found my stale-read bug, and the fix".
 
 ## 1. The rules
 
-- **One project every 4–6 weeks.** Fixed scope, fixed date. Cut features, never the checker, the
-  load test or the fault injection.
+- **One project at a time, with a fixed scope and date.** Budget honestly: a project here is
+  40–120 hours (the Raft store with its nemesis and linearizability harness is at the top of that
+  range). At +4 hours a week alongside the root README's 24-week plan that is one project every
+  10–15 weeks; full-time, one every 1–3 weeks. Cut features, never the checker, the load test or
+  the fault injection.
 - **Design doc first, with SLOs.** Numbers, not adjectives: "p99 GET ≤ 10 ms at 5,000 req/s on
   3 nodes; no acknowledged write lost with one node down; recovery within 5 s". Use
   [`../estimation/`](../estimation/) to size it and [`../principal/`](../principal/) to review it.

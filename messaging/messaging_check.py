@@ -19,6 +19,8 @@ also runs a deliberately broken variant (a negative control) to prove the test h
   8. dual write vs transactional outbox (poll and CDC) under crash injection; inbox dedupe
   9. Kafka transactions: read-process-write is exactly-once under crashes; zombies fenced
  10. consumer lag model == closed form
+ 11. offset tracker: commit point == lowest un-acked offset (brute force); a worker pool on one
+     partition loses nothing under crashes; committing the highest acked offset loses (control)
 
 Run:
     python messaging/messaging_check.py
@@ -35,7 +37,8 @@ from log_broker import (OffsetOutOfRange, PartitionLog, ReplicatedPartition, mur
                         partition_for, simulate_failures, simulate_retries)
 from outbox import simulate as simulate_outbox
 from transactions import TxnLog, run_pipeline, zombie_scenario
-from work_queue import WorkQueue, simulate_backlog, simulate_workers
+from work_queue import (OffsetTracker, WorkQueue, simulate_backlog, simulate_parallel_partition,
+                        simulate_workers)
 
 RESULTS = []
 
@@ -381,6 +384,48 @@ def check_lag():
     report("consumers beyond the partition count add nothing", lag12[-1] == lag16[-1] == 0)
 
 
+def check_offset_tracker():
+    print("\n11. Offset tracker: parallel processing of one partition")
+    rng = random.Random(11)
+    exact, bounded, trials, acks = True, True, 0, 0
+    for _ in range(300):
+        start, n = rng.randrange(0, 1000), rng.randrange(1, 60)
+        order = list(range(start, start + n))
+        rng.shuffle(order)
+        order += rng.sample(order, n // 3) + [start - 1 - rng.randrange(5)]  # dups + stale
+        tracker, done = OffsetTracker(start), set()
+        for off in order:
+            got = tracker.ack(off)
+            done.add(off)
+            brute = start
+            while brute in done:
+                brute += 1
+            exact &= got == brute == tracker.committed
+            bounded &= tracker.acked == {o for o in done if o >= brute}
+            acks += 1
+        trials += 1
+    report("commit point == lowest un-acked offset (brute force), any ack order", exact,
+           f"{trials} random orders, {acks:,} acks incl. duplicates and stale acks")
+    report("acked set holds only offsets above the commit point", bounded)
+    safe = [simulate_parallel_partition(p_crash=0.02, seed=s) for s in range(20)]
+    naive = [simulate_parallel_partition(p_crash=0.02, commit_rule="highest_acked", seed=s)
+             for s in range(20)]
+    report("commit lowest incomplete: crashes lose nothing, per-key order holds",
+           all(r["lost"] == 0 and r["order_ok"] for r in safe),
+           f"20 runs x 400 records, {sum(r['crashes'] for r in safe)} crashes, "
+           f"{sum(r['duplicates'] for r in safe):,} duplicates")
+    report("replay after a crash is bounded by the fetch window (32)",
+           max(r["max_replay"] for r in safe) < 32,
+           f"largest replay {max(r['max_replay'] for r in safe)} records")
+    report("negative control: committing the highest acked offset loses records",
+           sum(r["lost"] for r in naive) > 0,
+           f"{sum(r['lost'] for r in naive):,} records never processed in 20 runs")
+    t1 = simulate_parallel_partition(n_workers=1, p_crash=0.0)["time"]
+    t8 = simulate_parallel_partition(n_workers=8, p_crash=0.0)["time"]
+    report("8 workers on one partition beat one consumer by > 4x", t1 / t8 > 4,
+           f"{t1:.0f} vs {t8:.0f} time units, {t1 / t8:.1f}x")
+
+
 def main():
     t0 = time.time()
     check_partitioning()
@@ -393,6 +438,7 @@ def main():
     check_outbox()
     check_transactions()
     check_lag()
+    check_offset_tracker()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Messaging check", "PASSED" if ok else "FAILED")

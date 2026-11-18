@@ -399,7 +399,7 @@ utilization under ~50–70% by partitioning hot symbols onto their own threads.
 | fsync per message | Durable before match | Tens of µs and more per message (batching helps) | Nothing | Lower-volume venues |
 | **Synchronous replication of sequenced input to a hot standby in memory** (+ batched disk) | Sequencer waits for the standby's ack before releasing to matching | One in-DC round trip, ~5–15 µs with kernel bypass | Nothing unless both machines fail together | **Default within the primary site** |
 | Raft-replicated sequencer, 3 nodes in-DC (e.g. Aeron Cluster style) | Majority ack per batch | RTT to majority + persistence; µs-scale in one DC | Nothing with a majority alive | When automatic leader election must be built in |
-| Cross-region synchronous | Quorum spans regions | Tens of ms (the [`consensus`](../consensus/) table: US east to Europe ~75 ms RTT) | Nothing | **Never on the trading path** |
+| Cross-region synchronous | Quorum spans regions | Tens of ms (the [`consensus`](../consensus/) table: US east to Europe ~80 ms RTT) | Nothing | **Never on the trading path** |
 | Async replication to a DR site | Journal shipped continuously | 0 on the path | The last milliseconds | **DR** |
 
 The commit-latency formula from [`consensus/quorum_latency.py`](../consensus/quorum_latency.py)

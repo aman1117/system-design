@@ -5,6 +5,8 @@ handle of the latest receive, change the visibility (to extend a lease, or to ba
 retry), a receive count per message and a dead-letter queue (DLQ) after `max_receives`. Plus two
 simulations on a discrete clock: workers that crash or meet poison messages, and the
 "insurmountable backlog" that a short outage leaves behind when capacity has little headroom.
+Finally `OffsetTracker` and `simulate_parallel_partition()`: queue semantics on a log, i.e. a
+worker pool processing one partition out of order while the commit point stays safe.
 
 The key idea: a queue cannot know whether a worker finished, so it never trusts a receive; it
 lends the message out for a while. If the worker does not delete it in time (crash, slow, bug),
@@ -65,6 +67,11 @@ class WorkQueue:
 
     def receive(self, now: float, max_messages: int = 1,
                 visibility_timeout: Optional[float] = None) -> List[Received]:
+        """Lend up to `max_messages` visible messages (visible_at <= now), earliest visible_at
+        first (ties by msg_id). Each one gets receive_count + 1, a fresh receipt (so older
+        receipts can no longer delete it) and visible_at = now + timeout: it is hidden, NOT
+        removed. A message already received `max_receives` times goes to the DLQ instead.
+        Graded by messaging_check.py section 7 (README section 3)."""
         timeout = self.visibility_timeout if visibility_timeout is None else visibility_timeout
         ready = sorted((m for m in self.messages.values() if m.visible_at <= now),
                        key=lambda m: (m.visible_at, m.msg_id))
@@ -117,6 +124,112 @@ def backoff(receive_count: int, base: float = 1.0, cap: float = 60.0,
     """Exponential backoff with full jitter for a failed attempt (set via change_visibility)."""
     ceiling = min(cap, base * 2 ** (receive_count - 1))
     return rng.uniform(0, ceiling) if rng else ceiling
+
+
+# --------------------------------------------------------------------------------------------
+# Queue semantics on a log: parallel, out-of-order processing of ONE partition
+# --------------------------------------------------------------------------------------------
+
+class OffsetTracker:
+    """A log partition has one commit point (an integer), but a worker pool finishes records out
+    of order. The tracker keeps the set of acked offsets *above* the committed offset; the commit
+    point is the lowest offset not yet acked, so a crash never skips unfinished work and replays
+    at most the in-flight window. Confluent's parallel consumer and Kafka share groups (KIP-932)
+    keep the same bookkeeping."""
+
+    def __init__(self, start: int = 0):
+        self.committed = start            # every offset below this has been acked
+        self.acked: set = set()           # acked offsets >= committed (the "acked ranges")
+
+    def ack(self, offset: int) -> int:
+        """Record that `offset` is fully processed (any order, duplicates allowed) and return
+        the new commit point: the lowest offset >= the old one that is NOT acked. Invariants:
+        committed never moves past an unacked offset, and `acked` holds only offsets above
+        `committed` (memory = the out-of-order window). Graded by messaging_check.py
+        section 11 against a brute-force minimum (README section 13)."""
+        if offset < self.committed:
+            return self.committed         # a replayed record finished again: nothing to do
+        self.acked.add(offset)
+        while self.committed in self.acked:
+            self.acked.discard(self.committed)
+            self.committed += 1
+        return self.committed
+
+
+def per_key_first_order_ok(applied: List[int], keys: List[int]) -> bool:
+    """True if, per key, the FIRST application of each offset happens in offset order."""
+    seen: set = set()
+    last: Dict[int, int] = {}
+    for off in applied:
+        if off in seen:
+            continue
+        seen.add(off)
+        k = keys[off]
+        if off < last.get(k, -1):
+            return False
+        last[k] = off
+    return True
+
+
+def simulate_parallel_partition(n_records: int = 400, n_keys: int = 16, n_workers: int = 8,
+                                window: int = 32, p_crash: float = 0.02,
+                                commit_rule: str = "lowest_incomplete",
+                                seed: int = 0) -> Dict[str, object]:
+    """One partition consumed by a pool of `n_workers`, at most one record in flight per key
+    (so per-key order holds) and at most `window` records fetched past the commit point. Work
+    takes Exp(1) time units. After each completion the effect is applied (it survives a crash)
+    and the offset is committed; with probability p_crash the consumer then crashes, losing its
+    in-flight work, and restarts from the committed offset.
+
+    commit_rule "lowest_incomplete" commits OffsetTracker.committed; the broken "highest_acked"
+    commits (largest finished offset + 1), as a naive pool would. Returns the applied offsets in
+    order, losses, duplicates, crashes, the largest replay per crash and the simulated time."""
+    rng = random.Random(seed)
+    keys = [rng.randrange(n_keys) for _ in range(n_records)]
+    applied: List[int] = []
+    committed, crashes, max_replay, clock = 0, 0, 0, 0.0
+    while committed < n_records and crashes < 10_000:
+        tracker = OffsetTracker(committed)
+        next_fetch, highest = committed, committed - 1
+        pending: List[int] = []                       # fetched, not started (offset order)
+        running: List[Tuple[float, int]] = []
+        busy_keys: set = set()
+        now, crashed = 0.0, False
+        while True:
+            while next_fetch < n_records and next_fetch - tracker.committed < window:
+                pending.append(next_fetch)
+                next_fetch += 1
+            for off in list(pending):                 # earliest record of each idle key
+                if len(running) >= n_workers:
+                    break
+                if keys[off] in busy_keys:
+                    continue
+                busy_keys.add(keys[off])
+                pending.remove(off)
+                heapq.heappush(running, (now + rng.expovariate(1.0), off))
+            if not running:
+                break
+            now, off = heapq.heappop(running)
+            busy_keys.discard(keys[off])
+            applied.append(off)                       # the side effect happens here
+            tracker.ack(off)
+            highest = max(highest, off)
+            committed = tracker.committed if commit_rule == "lowest_incomplete" else highest + 1
+            if rng.random() < p_crash:
+                crashes += 1
+                crashed = True
+                break
+        clock += now
+        if crashed:
+            replay = sum(1 for o in set(applied) if o >= committed)
+            max_replay = max(max_replay, replay)
+        else:
+            break
+    done = set(applied)
+    return {"applied": applied, "keys": keys, "lost": n_records - len(done),
+            "duplicates": len(applied) - len(done), "crashes": crashes,
+            "max_replay": max_replay, "time": clock,
+            "order_ok": per_key_first_order_ok(applied, keys)}
 
 
 # --------------------------------------------------------------------------------------------
@@ -258,6 +371,21 @@ def main() -> None:
         res = simulate_backlog(headroom=h)
         print(f"  headroom {h:4.0%}: drained after {res['drain_time']} s, "
               f"{res['within_sla']:.0%} served within 30 s")
+
+    print("\nOne partition, 400 records, 16 keys, a pool with one record in flight per key:")
+    t1 = simulate_parallel_partition(n_workers=1, p_crash=0.0)["time"]
+    for w in (4, 8, 16):
+        tw = simulate_parallel_partition(n_workers=w, p_crash=0.0)["time"]
+        print(f"  {w:2d} workers, window 32: {tw:6.1f} time units vs {t1:.1f} sequential "
+              f"({t1 / tw:.1f}x)")
+    tr = OffsetTracker(100)
+    print("  OffsetTracker(100): ack 102 ->", tr.ack(102), " ack 101 ->", tr.ack(101),
+          " ack 100 ->", tr.ack(100), " (acked set now", sorted(tr.acked), ")")
+    for rule in ("lowest_incomplete", "highest_acked"):
+        r = simulate_parallel_partition(p_crash=0.02, commit_rule=rule, seed=3)
+        print(f"  2% crash after each record, commit {rule:17s}: {r['crashes']} crashes, "
+              f"lost {r['lost']}, duplicates {r['duplicates']}, largest replay "
+              f"{r['max_replay']}")
 
 
 if __name__ == "__main__":

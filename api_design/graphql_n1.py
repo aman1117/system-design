@@ -222,13 +222,23 @@ def max_nodes(query: Dict, limit: int = 500_000, max_first: int = 100,
 
 
 def count_nodes(result) -> int:
-    """Objects actually returned (dicts below the root)."""
+    """Objects actually returned below the root: every dict, whether it is a list element
+    (a user, a post, a comment) or a single-object field value (an author), counts 1."""
     if isinstance(result, list):
-        return sum(count_nodes(r) for r in result)
+        return sum((1 if isinstance(r, dict) else 0) + count_nodes(r) for r in result)
     if isinstance(result, dict):
-        return sum(1 + count_nodes(v) if isinstance(v, dict) else count_nodes(v)
-                   for v in result.values())
+        return sum((1 if isinstance(v, dict) else 0) + count_nodes(v) for v in result.values())
     return 0
+
+
+def count_direct(result: Dict) -> Tuple[int, int, int, int]:
+    """(users, posts, comments, authors) counted level by level from a page_query result: the
+    independent reference that count_nodes is checked against."""
+    users = result["users"]
+    posts = [p for u in users for p in u.get("posts", [])]
+    comments = [c for p in posts for c in p.get("comments", [])]
+    authors = [c["author"] for c in comments if c.get("author") is not None]
+    return len(users), len(posts), len(comments), len(authors)
 
 
 def page_query(users: int, posts: int, comments: int) -> Dict:

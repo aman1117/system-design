@@ -430,7 +430,7 @@ def fig_peeking():
     rng = random.Random(11)
     draw = binomial_sampler(1000, 0.05)
     days = np.arange(1, 21)
-    shown = 0
+    crossed_n = back_n = 0
     for _ in range(60):
         ct = cc = 0
         path = []
@@ -441,11 +441,13 @@ def fig_peeking():
             p = (ct + cc) / (2 * n)
             path.append((ct - cc) / n / math.sqrt(p * (1 - p) * 2 / n))
         crossed = any(abs(z) > 1.959964 for z in path)
-        if crossed and abs(path[-1]) < 1.959964 and shown < 4:
-            b.plot(days, path, color="tab:red", lw=1.4)
-            shown += 1
+        if crossed:
+            crossed_n += 1
+            back_n += abs(path[-1]) < 1.959964
+            b.plot(days, path, color="tab:red", lw=1.2)
         else:
             b.plot(days, path, color="tab:gray", lw=0.5, alpha=0.5)
+    print(f"    peeking paths: {crossed_n}/60 crossed 1.96 on some day, {back_n} end inside")
     c20 = group_sequential_constant("pocock", 20)
     obf20 = boundaries("obrien-fleming", 20, group_sequential_constant("obrien-fleming", 20))
     for sign in (1, -1):
@@ -459,7 +461,8 @@ def fig_peeking():
     b.set_xticks([1, 5, 10, 15, 20])
     b.set_xlabel("day of the A/A test (1,000 users per arm per day)")
     b.set_ylabel("z statistic (treatment - control)")
-    b.set_title("60 A/A tests: red ones were 'significant' on some day,\nyet end inside 1.96")
+    b.set_title(f"60 A/A tests: {crossed_n} (red) were 'significant' on some day,\n"
+                f"{back_n} of them end back inside 1.96")
     b.legend(fontsize=8, loc="lower right")
     b.grid(alpha=0.3)
     save(fig, "peeking.png")

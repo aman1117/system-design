@@ -643,7 +643,7 @@ are never read again):
 |---|---|---|---|
 | 5 keys/s expire, ~5,125 keys | 2.47% (formula 2.50%) | negligible | each stale key is found at rate $hz \cdot k / N$, so stale $= E / (hz \cdot k)$; a never-read key lingers ~$N / 200$ = 26 s |
 | 2,000 keys/s, slow cycle only | 30.7% | 0.65% | a cycle stops at the first sample with ≤ 2 of 20 expired; that balances $E/hz = 200$ deletions per cycle only at ~31% stale |
-| 2,000 keys/s, slow + fast cycles | 14.4% | 1.38% | CPU $pprox E \cdot c / 	ext{stale} = 2{,}000 	imes 1\,\mu s / 0.144$ |
+| 2,000 keys/s, slow + fast cycles | 14.4% | 1.38% | CPU $\approx E \cdot c / \text{stale} = 2{,}000 \times 1\,\mu s / 0.144$ |
 | 2,000 keys/s, lazy only | 80% after 300 s and rising | 0 | 598,200 keys resident for ~120,000 live ones |
 
 So **budget 10–20% of TTL'd memory for keys that are already dead** at high expiry rates, and do
@@ -1181,7 +1181,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Two writers can update the DB in one order and the cache in the other; the cache stays wrong until the TTL. Deletes commute. With 1 reader + 2 writers, set-on-write ends stale in 68/210 interleavings vs 24/210 for delete; leases take it to 0.
 
-    **Follow-up:** The delete is lost on the network after the database write; now what? — The entry is stale until its TTL. Drive deletes from the commit log (CDC) with retries until acknowledged, and keep a TTL as the backstop.
+    **Follow-up:** Deletes now come from the commit log (CDC) with retries until acknowledged; can an entry still end up stale, and for how long? — Yes: a reader that missed *before* the write can still `set` the old value *after* the CDC delete lands (the stale-set race of question 14), and nothing deletes it again. Without leases or versioned sets it stays stale until its TTL, so the TTL is the real staleness bound; with them, staleness is bounded by the CDC lag (alert on its p99).
 
     </details>
 
@@ -1262,7 +1262,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Misses went 3% → 6%: database reads doubled. Check key or serialization changes (a cold namespace), TTL changes, a new L1 changing the L2's mix, a scan job, evictions and memory, hot shards. Roll back first if the database is near capacity.
 
-    **Follow-up:** Nothing in the cache code changed, yet hits dropped; non-obvious culprits? — A serialization or schema version inside the key (a cold namespace), bigger values (fewer fit, more evictions), a changed client hashing scheme remapping keys across shards, or a library default TTL change.
+    **Follow-up:** You roll back, yet the hit ratio stays at 94% for hours; why, and how long until it recovers? — The bad deploy filled memory with entries nobody will read again (a new key format) and evicted the hot set; rolling back does not restore it. Recovery is a re-warm: the dead entries must age out and the hot set refill at the miss rate, so with 50 million hot keys and 6,000 misses/s it takes on the order of $5 \times 10^7 / 6{,}000 \approx 2.3$ hours (less for the hottest keys, which come back first). Protect the database meanwhile (admission control, coalescing) or flush the dead namespace explicitly to speed it up.
 
     </details>
 
@@ -1318,57 +1318,89 @@ Answer each one out loud in under two minutes, then open the answer.
    hit. Predict which checks fail.
    <details><summary>Observed</summary>
 
-   LRU becomes FIFO: the naive-reference, list-order, inclusion and Mattson checks fail, and even
-   the Belady's-anomaly control fails because "LRU" now shows the anomaly too (9 → 10 misses).
+   LRU becomes FIFO and five lines fail: "LRU == naive reference" (102 mismatches), "LRU linked
+   list order == recency order", "LRU(C) contents subset of LRU(C+1)", "Mattson one-pass curve
+   == LRU simulated", and even the Belady's-anomaly negative control, because "LRU" now shows the
+   anomaly too (9 → 10 misses). The LRU "hit <=> resident" invariant still passes: a wrong
+   policy can be perfectly self-consistent, which is why the naive reference exists.
 
    </details>
-2. **Break the lease.** In `races.py` `writer_steps`, remove `w.lease = None` from `delete`.
+2. **Break the lease.** In `races.py` `writer_steps`, delete the two lines
+   `if protocol == "lease": w.lease = None` from `delete`.
    Predict the stale count for `lease` with 1 reader + 1 writer, then run the check.
    <details><summary>Observed</summary>
 
-   1 of 10 interleavings ends stale again, the same as plain cache-aside: a lease that survives the
-   delete lets the late `set` through.
+   Only "lease: zero stale outcomes in every
+   interleaving" fails: 1 of 10 interleavings ends stale with 1 reader + 1 writer (the same as
+   plain cache-aside), 70 of 560 with 2R+1W, 24 of 210 with 1R+2W, 3,404 of 25,200 with 2R+2W. A
+   lease that survives the delete lets the late `set` through.
 
    </details>
 3. **Break XFetch.** In `stampede.py` replace `-e.delta * beta * math.log(1.0 - rng.random())` with
    the constant `e.delta * beta`. What happens to calls per refresh and lead time? Which checks fail?
    <details><summary>Observed</summary>
 
-   Every request in the last $\delta\beta$ = 0.2 s triggers: the lead collapses to 0.2 s and calls
-   per refresh jump to ~100, a stampede moved 0.2 s earlier; both XFetch checks fail. The
+   Every request in the last $\delta\beta$ = 0.2 s triggers. Exactly the two XFetch lines fail:
+   the first early-recompute lead collapses to 0.20 s (formula 1.04 s) and calls per refresh jump
+   to 99.99 (vs $e^{1/\beta}$ = 2.72) with 123 blocking misses: a stampede moved 0.2 s earlier. The
    randomness *is* the mechanism.
 
    </details>
 4. **Add 2Q** (Johnson & Shasha, VLDB 1994): A1in FIFO, A1out ghosts, Am LRU. Add it to the
    invariant and scan-resistance checks; it should beat LRU by > 3 points on `scan_polluted`.
+   *Success:* 0 invariant violations over 24,000 accesses, and on `scan_polluted(5000, 1.0,
+   40_000, seed=7)` at capacity 300 a hit ratio ≥ 38.6% (LRU 35.6%; ARC 43.0%, W-TinyLFU 43.3%,
+   S3-FIFO 43.4% for comparison).
 5. **Add a doorkeeper to W-TinyLFU**: a Bloom filter that absorbs each key's first occurrence.
-   Measure hit ratio on Zipf 0.8 with half the sketch width.
+   Measure hit ratio on Zipf 0.8 with half the sketch width. *Success:* on `zipf_trace(20000,
+   0.8, 200_000, seed=1)` the reference is 37.6% at capacity 500 and 54.6% at 2,000 with the full
+   sketch, 37.5% and 54.3% with half its width and no doorkeeper (LRU: 26.1% and 44.6%); with the
+   doorkeeper and half width, match the full-width numbers within 0.3 points.
 6. **Size-aware caching**: give keys lognormal sizes and a byte budget; compare LRU with a
-   GDSF-style frequency/size priority on byte hit ratio vs object hit ratio.
+   GDSF-style frequency/size priority on byte hit ratio vs object hit ratio. *Success:* reference
+   from a 40-line throwaway run (20,000 keys, Zipf 0.8, sizes lognormal with median 4 KB and
+   $\sigma$ = 1.2, budget 5% of all bytes, 200,000 requests): LRU 34.1% of objects and 33.9% of
+   bytes; GDSF (priority = clock + frequency / size) 51.7% and 40.5%. Reproduce within 2 points,
+   then make sizes correlate with popularity and show when GDSF's byte hit ratio falls below LRU's.
 7. **Segcache-style TTL buckets.** Replace sampling in `expiry.py` with time buckets: keys go to
    the bucket of their expiry second and a background task drops whole expired buckets. Compare
    expired-but-resident memory and CPU with `ExpiringStore` at 2,000 expiries/s, and add a check
-   that no live key is ever dropped.
+   that no live key is ever dropped. *Success:* `ExpiringStore` at 2,000 writes/s with TTLs
+   uniform in 20–60 s holds ~94,000 keys of which 14.6% are expired (with fast cycles); 1-second
+   buckets must hold at most one bucket of expired keys (~2,000, ≤ 2.5%), spend CPU only on keys
+   actually deleted, and drop 0 live keys over 20,000 random operations.
 8. **Self-amplifying stampede**: make backend service time grow with the number of in-flight calls
    in `stampede.simulate`; show `none` collapses and `singleflight` doesn't. Add a check.
+   *Success:* with service time = 0.2 s × (1 + in-flight / 100), `none` must exceed its linear
+   prediction $1 + \lambda\delta$ = 401 calls per expiry (2,000 req/s, $\delta$ = 0.2 s) and keep
+   growing expiry after expiry, while `singleflight` stays at exactly 1 call per expiry with its
+   max wait under 2× the compute time.
 9. **Hot-key detection**: replace `hot = set(range(hot_k))` in `hot_keys.py` with a count-min
    sketch + top-k heap refreshed every second; measure detection delay and max/mean load.
+   *Success:* with the section-11 defaults, replicating the oracle top-10 keys gives max/mean
+   1.46 (baseline 3.03); the detected set must reach ≤ 1.55 within 2 refreshes of a change in the
+   hot set, with the sketch under 64 KB.
 10. **Design: a flash-sale product page** at 500k req/s for 10 minutes that must never oversell.
     One-page doc with the `../principal/` templates: what to cache (the page, not the stock), TTLs,
     stampede and hot-key protection, what reads the source of truth. Compare with
     [`../interviews/14-ticket-booking.md`](../interviews/14-ticket-booking.md).
     Success criteria:
     - names what is cached and what is never cached (stock and payment read the source of truth);
-    - per-key load of the hottest page with and without an L1 and coalescing, within 2× of
-      section 11's model;
-    - a stampede and expiry plan (SWR or leases, TTL jitter) with the backend calls per expiry;
+    - per-key load of the hottest page with and without an L1 and coalescing (reference: without
+      them the owning shard gets all 500,000 req/s, well beyond a single-threaded Redis shard
+      (on the order of 100,000 simple GETs/s); with a 1-s L1 on ~100 app servers it gets
+      ≤ 100 req/s, section 11);
+    - a stampede and expiry plan (SWR or leases, TTL jitter) with the backend calls per expiry
+      (reference: 1 with singleflight or SWR vs $1 + \lambda\delta$ without, section 9);
     - \$/month of the cache tier for the sale window, with the arithmetic;
     - blast radius and fallback if the cache tier fails mid-sale.
 11. **Design: move 30 teams from private Redis instances to a shared cache platform**: namespaces,
     per-tenant quotas, eviction isolation, client defaults (coalescing, jitter, timeouts), CDC
     invalidation, cost showback, cut-over (dual-read, warm, switch).
     Success criteria:
-    - quantifies today's waste (sum of per-team peaks vs pooled peak) and the \$/month saved;
+    - quantifies today's waste (sum of per-team peaks vs pooled peak) and the \$/month saved
+      (reference: if each team sizes for mean + $k\sigma$ = 2× its mean and the peaks are
+      independent, the pool needs $30 + \sqrt{30} \approx 35.5$ team-means instead of 60, ~41% less);
     - names the trade-off between isolation (noisy neighbours, eviction) and pooling;
     - per-tenant SLOs and the alerts that enforce them;
     - a migration order with a rollback plan per team;

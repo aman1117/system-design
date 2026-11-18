@@ -102,12 +102,22 @@ $O(N^2)$ only if everyone receives everyone, which layout and layer selection pr
 - Ingress: 16.7M × 60% × (2.15 + 0.03) Mbps = **21.8 Tbps**.
 - Egress: 16.7M × ~1.5 Mbps average downlink (mix of gallery, speaker view, audio-only, mobile)
   = **25 Tbps**.
-- Packets: 25 Tbps ÷ (1,100 B × 8) = **2.8G packets/s** out. Every packet is individually
+- Packets, video: 25 Tbps ÷ (1,100 B × 8) = **2.8G packets/s** out (slightly high, since the
+  25 Tbps also carries audio bytes).
+- Packets, audio: every participant receives the top 3 speakers' audio (6.4) at 50 packets/s
+  (20 ms Opus frames): 16.7M × 3 × 50 = **+2.5G packets/s** before DTX, as many packets as all the
+  video for ~10% of the bytes. With Opus DTX (`"dtx": true`, section 3) a silent stream sends
+  ~2.5 packets/s, so with ~1 of the 3 actually talking it is 16.7M × (50 + 2 × 2.5) ≈ 0.9G.
+- Total: **~5.3G packets/s** before DTX, **~3.7G** with it. Every packet is individually
   encrypted per receiver (SRTP keys are per hop), so **packets/s, not bits/s, sizes the CPU**.
 
-**SFU box (assumption to load-test).** 32 cores, 2 × 25 GbE. Plan at **20 Gbps egress** (2.3M
-packets/s, at ~4–5 µs of CPU per forwarded packet including SRTP and syscalls ≈ 10–12 cores, plus
-ingress). At the fleet-average 1.5 Mbps per downlink, one 5-person meeting is ~7.5 Mbps of egress →
+**SFU box (assumption to load-test).** 32 cores, 2 × 25 GbE. Plan at **20 Gbps egress**, 1/1,250
+of the fleet, so ~3.0M packets/s with DTX (3.7G ÷ 1,250) and ~4.3M without. At ~4–5 µs of CPU per
+forwarded packet including SRTP and syscalls that is 12–15 cores with DTX (17–21 without), plus
+~3–4 cores to decrypt ~2M ingress packets/s once each: **~15–19 of 32 cores** with DTX, inside a
+70% target (22 cores); without DTX ~20–25 cores, so the 20 Gbps point holds only with DTX on and a
+per-box cap of ~3M egress packets/s, and placement balances packets/s as well as bits. At the
+fleet-average 1.5 Mbps per downlink, one 5-person meeting is ~7.5 Mbps of egress →
 ~2,600 meetings or ~13,000 participants per box.
 
 - Boxes at peak: 25 Tbps ÷ 20 Gbps = **1,250**; with ~30 regions each sized for its own peak, N+1
@@ -338,8 +348,9 @@ directly, P2P removes ~10% of SFU egress.
 **SFU capacity is packets, crypto and memory.** Per forwarded packet the SFU decrypts once on ingress
 (SRTP), then for each subscriber rewrites headers (SSRC, sequence numbers and timestamps when it
 switches layers), encrypts with that subscriber's key and sends: ~4–5 µs of CPU per output packet with
-batched syscalls (assumption; kernel-bypass or GSO lowers it). The 20 Gbps planning point uses ~2.3M
-packets/s; an audio-heavy box saturates on packets first (Discord's ~141k packets/s per server at
+batched syscalls (assumption; kernel-bypass or GSO lowers it). The 20 Gbps planning point is ~3.0M
+egress packets/s with audio DTX (~4.3M without, section 2), so audio, not video, decides whether the
+box fits; an audio-heavy box saturates on packets first (Discord's ~141k packets/s per server at
 ~0.26 Gbps). Per-subscriber state (BWE, NACK history of the last ~1 s of packets, layer selector) is
 a few hundred KB, so 13,000 participants ≈ a few GB of RAM: memory is not the limit.
 
@@ -417,7 +428,14 @@ Microsoft documents the same shape for Teams: media over UDP 3478–3481 to its 
 processors, with TCP 443 as a last-resort fallback that degrades quality. Dedicated TURN relays are
 needed mainly for P2P 1:1 calls.
 
-**Relay cost.** If 10% of participants needed a separate relay (an assumption; it varies by market and
+**Relay cost.** A relayed participant's relay forwards its upload to the SFU **and** everything it
+downloads from the SFU, so relay egress per relayed participant is (1 + (n − 1)) streams, the
+formula of `turn_cost_per_month` in [`networking/rtc.py`](../networking/rtc.py) (an "up + down =
+2 streams" model undercounts by n/2, a quarter of the truth in an 8-person call; networking
+section 15 prices it at \$9k–\$36k/month per million meeting-minutes a day for 4-person 1 Mb/s
+calls at 5–20% relayed). Here the upload is the 2.18 Mbps simulcast +
+audio and the n − 1 downloaded streams sum to the 1.5 Mbps average downlink. If 10% of
+participants needed a separate relay (an assumption; it varies by market and
 by how many networks block UDP), relayed traffic would be 16.7M × 10% × (2.18 + 1.5) Mbps = 6.1 Tbps
 at peak. On cloud egress at an assumed \$0.05/GB: ~2 Tbps average × 2.63 × 10⁶ s ÷ 8 = 670 PB/month
 ≈ **\$34M/month**; on your own edge at an assumed \$0.50 per Mbps-month: 6.1 Tbps ≈ \$3M. With the
@@ -457,8 +475,9 @@ of an 80 ms one, and the long haul uses your backbone instead of the public inte
   every 500 ms (120 batches × 1,000 = 120k messages) and send counts, not full lists, to attendees
   of huge meetings.
 - **Webinars:** panelists publish; attendees only subscribe. 100k attendees × 1.5 Mbps = 150 Gbps:
-  an SFU tree of ~8–10 edge boxes in total at 20 Gbps each (spread over the attendees'
-  regions), or LL-HLS through a CDN when 2–10 s of delay is acceptable
+  an SFU tree whose edge layer is 150 ÷ 20 = 7.5 boxes at full load, **~11 edge boxes in total**
+  at the 70% target (150 ÷ 14 Gbps), spread 2–4 per region over the attendees' 3–4 regions (the
+  30% headroom absorbs one box's loss), or LL-HLS through a CDN when 2–10 s of delay is acceptable
   ([`10-video-streaming.md`](10-video-streaming.md)). "Promote to panelist" moves
   one attendee from the subscribe-only path to a publishing leg.
 
@@ -610,7 +629,7 @@ CPU \$0.02 per core-hour; cloud egress list price ≈ \$0.05 per GB at very high
 | Recording compositing | 2M/day × 40 min ÷ 1,440 = 55.6k concurrent × 2 cores × \$0.02 × 730 | ≈ \$1.6M |
 | Recording storage | 18 PB (30-day average retention) × \$0.02/GB | ≈ \$0.36M |
 | Signaling, controllers, API, directory, telemetry | ~600 servers | ≈ \$0.7M |
-| TURN for P2P fallback | ~1% of traffic | ≈ \$0.2M |
+| TURN for P2P fallback | ~1% of traffic ≈ 0.25 Tbps of relay egress (each relayed 1:1 leg = 1 + (n − 1) = 2 streams) × \$0.50 per Mbps ≈ \$0.13M, plus relay servers | ≈ \$0.2M |
 | **Total** | | **≈ \$17.8M** |
 
 Per unit: 8 × 10⁹ × 30 = 2.4 × 10¹¹ participant-minutes/month → **≈ \$0.07 per 1,000
@@ -820,8 +839,9 @@ the network edge and peering is the architecture, not an optimization.
 
    <details><summary>What changes</summary>
 
-   100k × 1.5 Mbps = 150 Gbps of egress: an SFU tree (origin → regional relays → ~10 edge boxes per
-   region) can meet 2 s easily, while LL-HLS through a CDN is cheaper but typically sits at 2–5 s,
+   100k × 1.5 Mbps = 150 Gbps of egress: an SFU tree (origin → regional relays → ~11 edge boxes
+   in total at the 70% target, 2–4 per region, as in 6.4) can meet 2 s easily,
+   while LL-HLS through a CDN is cheaper but typically sits at 2–5 s,
    so the latency requirement flips the choice toward the SFU tree for the main stream, with HLS as
    overflow. Viewers subscribe to one composite-free stream (the active presenter) at a layer chosen
    per viewer, so the per-viewer allocator still runs but with one track. The new bottleneck is the

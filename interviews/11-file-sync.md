@@ -126,7 +126,7 @@ Responses:
       "saved_as": "/Plans/q3 (Aman's conflicted copy 2026-11-18).xlsx", "rev": "r_9032" }
 ```
 
-- `PUT /v1/blocks/sha256:a90f...` with ≤ 4 MiB of (compressed) bytes → `201`. The server
+- `PUT /v1/blocks/sha256:a90f...` with ≤ 16 MiB of (compressed) bytes → `201`. The server
   recomputes the hash and rejects mismatches. Re-uploading is a no-op.
 - **Idempotency subtlety:** the client retries the commit after `412 need_blocks` with the *same*
   `Idempotency-Key` (it is the same logical operation). That only works if the server records the
@@ -188,13 +188,14 @@ CREATE TABLE mounts (user_id BIGINT, ns_id BIGINT, mount_path VARCHAR(4096), rol
 blocklists  key blocklist_hash -> ordered [block hashes]           (KV, content-addressed)
 blocks      key block_hash     -> cell, volume, size, refcount, last_touched   (sharded by hash)
 versions    key file_id#rev    -> blocklist_hash, size, created_at (expire after 30 days)
+ns_blocks   key ns_id#block_hash -> ref count in this namespace     (reverse index, in the ns shard)
 ```
 
 | Access pattern | Peak rate | Key | Store |
 |---|---|---|---|
 | Commit (check parent rev, append journal, update latest) | 52k/s | `ns_id` (one shard, one txn) | Sharded SQL |
 | List changes since cursor | ~100k/s | `(ns_id, journal_id > c)` range | Sharded SQL / replicas |
-| Which blocks are missing | ~150k hashes/s | `block_hash` | Block index (sharded KV) |
+| Which blocks are missing (for this user) | ~150k hashes/s | `(ns_id, block_hash)` | `ns_blocks` reverse index in the namespace's shard (section 6.4) |
 | Read/write block bytes | ~1 Gbit/s × hundreds | `block_hash` | Block store |
 | Resolve a user's namespaces | per connect | `user_id` | `mounts` |
 | Version history / restore | low | `file_id#rev` | KV |
@@ -292,7 +293,7 @@ insertions into 512 KiB: fixed 12.2%, FastCDC 93.0%.
 | Content-defined chunking (FastCDC) | Cut where a rolling hash matches; blocks content-addressed | Insertions change ~1 block; dedup across versions and files | Variable sizes; index entry per block | Default for sync and backup |
 
 **Choice:** FastCDC with the average chunk size **scaled to the file**: ~size ÷ 16, clamped to
-[64 KiB, 4 MiB] (min = average ÷ 4, max = 4 × average, capped at 4 MiB); files under 64 KiB are
+[64 KiB, 4 MiB], with min = average ÷ 4 and max = 4 × average (so up to **16 MiB**); files under 64 KiB are
 one block. Each block compressed (Brotli/zstd) before upload. Why scale? `chunking.py`'s 93–99%
 reuse holds when a file has ~100 chunks. A fixed ~1 MiB average would give a 2 MB spreadsheet two
 chunks, so any edit re-uploads ~50% of it and the 15% assumption of section 2 breaks; at
@@ -300,7 +301,10 @@ chunks, so any edit re-uploads ~50% of it and the 15% assumption of section 2 br
 file). Why not tiny chunks everywhere: index size and per-block overhead. Per PB, 8 KiB blocks
 need ~1.2 × 10¹¹ index entries (~6 TB); 1 MiB blocks, ~10⁹ (~48 GB); our 3.5 EB is ~170 TB of
 index at a bytes-weighted ~1 MiB, ~21 PB at 8 KiB. Large files (where the bytes are) get 4 MiB
-blocks: a 1-byte change in a 1 GB file uploads ~4 MiB, fine on any modern link.
+average blocks, and the max must stay 4x the average: capping it at 4 MiB too would make nearly
+every cut a forced max-size cut, i.e. fixed-size blocks, and one insertion would shift every
+later block again. A 1-byte change in a 1 GB file uploads one chunk, ~4 MiB on average (the chunk
+hit by an edit is size-biased toward larger ones, at most 16 MiB), fine on any modern link.
 **Don't** chunk already-encrypted or per-file-compressed formats expecting dedup: a small edit
 rewrites everything after it (zip-based office files still benefit partly; media files do not).
 
@@ -340,9 +344,11 @@ not two files. A folder move of 100k files: with path-keyed rows it is 100k jour
 (chunked into transactions); a parent-pointer model makes it O(1) but makes path lookups a
 traversal. Path-keyed with batched moves is simpler and keeps `changes` streaming trivial.
 
-**Hot namespaces.** A 50k-member company folder gets hundreds of commits/s on one shard. Mitigate:
-batch commits (`commit_batch` of many files in one transaction), split very large shared folders
-into sub-namespaces, serve `changes` from replicas (followers lag by ms; the cursor makes stale
+**Hot namespaces.** A 50k-member company folder commits only {,}000 \times 15 / 86{,}400 \times 3
+\approx 26$/s at peak, easy for one shard; the load is the **fan-out**: each commit is a hint to
+~100k devices, ~2.6M hints/s, and each hint triggers a `changes` read. Mitigate: coalesce hints to
+at most one per device per second (≤ 100k/s), batch commits (`commit_batch` of many files in one
+transaction), split very large shared folders into sub-namespaces, serve `changes` from replicas (followers lag by ms; the cursor makes stale
 reads safe: the client just sees fewer entries and asks again).
 
 ### 6.3 Notifications to 100M connected devices
@@ -382,8 +388,19 @@ after a proof of ownership: answering challenges about the bytes). This is not h
 Mulazzani et al. (USENIX Security 2011) showed that Dropbox's client protocol of the time linked
 a chunk to any account that presented its SHA-256, so knowing a file's hashes was enough to
 download it from someone else's storage; Dropbox changed the protocol after disclosure. The
-scoped check costs a per-namespace view of block references (the blocklists already give it);
-the storage layer still stores one copy.
+scoped check needs a per-namespace view of block references (sized below); the storage layer
+still stores one copy.
+
+**The structure behind "is this hash in the user's own namespaces?"** Blocklists map files to
+blocks; the check needs the reverse. Keep a **reverse index** `ns_blocks`, keyed `(ns_id, block_hash)`, in each
+namespace's metadata shard, inserted by the commit transaction and removed by GC: with ~1
+referencing namespace per stored block it is ~3.3 × 10¹² entries × ~40 B ≈ **130 TB** before
+replicas (the size of the block index), and a user's check is a batched point lookup in each of
+their (usually 1–3) namespaces on shards the commit touches anyway. In front of it, optional
+per-namespace **Bloom filters** (~6,600 blocks per user × 9.6 bits at 1% ≈ 8 KB, ~4 TB in total,
+[`probabilistic`](../probabilistic/)) answer the common "not present" without a lookup; a
+"maybe" is always confirmed in the index, because a false "already have it" would lose the
+block.
 
 - **Garbage collection race.** A block is unreferenced (refcount 0) just as a new commit wants to
   reuse it. `object_store.py` reproduces it and fixes it with a grace period: GC deletes only blocks
@@ -622,7 +639,7 @@ its data from S3 to its own Magic Pocket system around 2015–2016.
 9. A 50 GB file upload over a flaky connection?
    <details><summary>Answer</summary>
 
-   It is ~12,000 blocks of 4 MiB (the clamp of section 6.1) uploaded independently and in
+   It is ~12,000 blocks averaging 4 MiB (the clamp of section 6.1; at most 16 MiB) uploaded independently and in
    parallel; each is idempotent by hash, so after a disconnect the client asks which hashes are
    missing and continues. The commit references the blocklist only at the end. Throttle on
    metered networks.

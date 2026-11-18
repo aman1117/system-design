@@ -29,9 +29,9 @@ Markov-chain math behind "11 nines". No S3 SDK, no ISA-L, no zfec: you see every
 | `gf256.py` | GF(256): log/exp tables over the primitive polynomial `0x11d`, `mul`/`div`/`inv`/`power`, the reference `mul_slow`, matrices (`mat_mul`, Gauss-Jordan `mat_inv`, `rank`, `vandermonde`, `cauchy`), whole-shard `mul_bytes` via `bytes.translate`. |
 | `reed_solomon.py` | `LinearCode` (encode = generator × data, decode = invert k surviving rows, `recoverable` = rank test), `ReedSolomon(k, m, kind)` (Cauchy, systematic Vandermonde, the non-MDS *naive* one), `LRC(k, l, r)` with `local_repair`, `split`/`join`, `recoverable_fraction`. |
 | `chunking.py` | `fixed_chunks`, `gear_chunks` (Gear rolling hash), `fastcdc_chunks` (cut-point skipping, normalized chunking), `rabin_chunks` (48-byte window), a text corpus, `edit` and `dedup_stats`. |
-| `durability.py` | `Scheme`, exact `mttdl` of the failure/repair Markov chain (rational arithmetic), closed-form `mttdl_approx`, `annual_loss`/`nines`, Monte-Carlo `simulate_mttdl`, `mttr_hours`, and `simultaneous_loss_prob` (random vs copyset placement). |
-| `object_store.py` | `DataNode` (can `fail()` or `corrupt()`), `ChunkStore` (SHA-256 content addressing, RS(4,2) shards placed by rendezvous hashing, CRC32 per shard, end-to-end verify, `scrub`, `repair`, refcounts, grace-period `gc`), `ObjectStore` (buckets, flat keys, `put_object` = `stage` + `commit`, range `get_object`, `list_objects` with delimiter, versioning, `If-None-Match`, multipart upload, presigned URLs, lifecycle), and the S3 tier price table `TIERS`. |
-| `blob_check.py` | 34 checks in ~7 s: GF(256) exhaustively, RS any-k-of-n exhaustively for RS(4,2)/RS(6,3) and all 1,001 patterns of RS(10,4), LRC's 86%, CDC resynchronisation, dedup/refcount/GC against mark-and-sweep, multipart, node loss, bit rot, the GC race, presigned URLs, Markov vs closed form vs Monte Carlo; negative controls for naive RS, fixed chunking and GC without a grace period. |
+| `durability.py` | `Scheme`, exact `mttdl` of the failure/repair Markov chain (rational arithmetic), closed-form `mttdl_approx`, `annual_loss`/`nines`, Monte-Carlo `simulate_mttdl`, `mttr_hours`, `simultaneous_loss_prob` (random vs copyset placement), and zone placement: `az_cap`, `az_extra_failures` vs `brute_az_extra_failures`, `cross_az_repair_reads`, `degraded_read_amplification`, `cross_az_read_fraction`. |
+| `object_store.py` | `DataNode` (can `fail()`, have an `outage()` or `corrupt()`), `ChunkStore` (SHA-256 content addressing, RS(4,2) shards placed by rendezvous hashing, optional `zones` with a per-AZ shard cap, `zone_outage`, cross-AZ repair accounting and `read_data_shard` for degraded range reads, CRC32 per shard, end-to-end verify, `scrub`, `repair`, refcounts, grace-period `gc`), `ObjectStore` (buckets, flat keys, `put_object` = `stage` + `commit`, range `get_object`, `list_objects` with delimiter, versioning, `If-None-Match`, multipart upload, presigned URLs, lifecycle), and the S3 tier price table `TIERS`. |
+| `blob_check.py` | 40 checks in ~7 s: GF(256) exhaustively, RS any-k-of-n exhaustively for RS(4,2)/RS(6,3) and all 1,001 patterns of RS(10,4), LRC's 86%, CDC resynchronisation, dedup/refcount/GC against mark-and-sweep, multipart, node loss, bit rot, the GC race, presigned URLs, Markov vs closed form vs Monte Carlo, AZ-aware placement, AZ-loss margin vs brute force, cross-AZ repair and degraded reads; negative controls for naive RS, fixed chunking, GC without a grace period and zone-blind placement. |
 | `rs_visual.py` | Terminal walkthrough: 23 bytes into 4 data shards, the 6x4 generator, one parity byte by hand, two nodes die, invert the 4x4 survivor matrix, rebuild byte by byte, a third loss fails cleanly. |
 | `make_figures.py` → `images/` | Draws the 8 figures in this README from the code above (~40 s). |
 
@@ -277,6 +277,69 @@ and 10 million stripes, some stripe loses all its replicas with probability 0.99
 2 partners can rebuild a dead node, so repair is slower; real systems tune a "scatter width" in
 between (Cidon et al., USENIX ATC 2013). The Markov chain sees none of this.
 
+**Availability zones: placement, repair and degraded reads.** An AZ (a building or campus
+with its own power and network) is the correlated failure you *plan* for: S3 Standard is
+documented to store data across at least three AZs. With replication it is easy (one replica
+per AZ). With an erasure-coded stripe you must spread the $n$ shards so that no AZ holds more
+than $m$ of them; evenly spread, an AZ holds $\lceil n/z \rceil$, so
+
+```math
+\text{survive an AZ loss plus } d \text{ more failures} \iff m \ge \left\lceil \frac{k+m}{z} \right\rceil + d
+\quad\Longrightarrow\quad \frac{n}{k} \ge \frac{z}{z-1} \;\text{ for } d = 0
+```
+
+1.5x is the floor with three AZs, 1.33x with four. RS(6,3) over 3 AZs (3 shards each) survives
+an AZ, but with **zero margin**: during the outage the stripe is effectively RS(6,0), and one
+more disk failure loses data. RS(10,4) at 1.4x cannot be spread over 3 AZs at all (5 shards in
+some AZ > 4).
+
+```mermaid
+flowchart LR
+    subgraph AZ1["AZ 1"]
+        A["d0 d1 p0"]
+    end
+    subgraph AZ2["AZ 2"]
+        B["d2 d3 p1"]
+    end
+    subgraph AZ3["AZ 3"]
+        C["d4 d5 p2"]
+    end
+    R["Rebuild d0 in AZ 1:<br/>2 local helpers + 4 cross-AZ"] --> A
+    B -->|"2 shards"| R
+    C -->|"2 shards"| R
+```
+
+`ChunkStore(zones=3)` keeps the per-AZ cap in `place` and `repair`, and `python
+blob_storage/durability.py` prints the costs (3 AZs, evenly spread):
+
+| Scheme | Overhead | Per AZ | After an AZ loss | Cross-AZ shard reads per repaired shard | Range read during AZ outage | Healthy GET bytes from other AZs |
+|---|---|---|---|---|---|---|
+| 3x replication | 3.00x | 1 | survives +1 more | 1 | 1.00x | 0% (local replica) |
+| RS(4,2) | 1.50x | 2 | +0 | 3 | 2.00x | 67% |
+| RS(6,3) | 1.50x | 3 | +0 | 4 | 2.67x | 67% |
+| RS(10,4) | 1.40x | 5 | **loses data** | | 4.00x | 67% |
+| RS(6,6) | 2.00x | 4 | +2 | 3 | 2.67x | 67% |
+
+Three costs follow, each measured by `blob_check.py` section 6:
+
+- **Repair crosses AZs.** A replacement shard must stay in the dead shard's AZ (the others are
+  at the cap), which has only $n/z - 1$ surviving helpers, so $k - (n/z - 1)$ of the $k$ reads
+  cross AZs: 4 of 6 for RS(6,3) (measured: 168,000 of 252,000 helper bytes). A dead 20 TB disk
+  costs 80 TB of cross-AZ reads, \$1,600 at \$0.02/GB; at 2% AFR a 10,000-disk fleet loses 200
+  disks a year, ~\$320k/year, before counting the bandwidth it steals from users.
+- **Every GET crosses AZs.** The $k$ data shards are spread over all AZs, so a healthy full read
+  fetches $1 - 1/z$ = 67% of its bytes from other AZs (replication reads the local copy): reading
+  1 PB a month moves ~670 TB cross-AZ, ~\$13k/month if you pay for it. Same-region object stores
+  do not bill you for it, but someone pays for the links.
+- **Degraded reads during an AZ outage.** A range read inside a data shard that sits in the dead
+  AZ must decode from $k$ survivors: on average $1 + (k-1)/z$ shard reads, 2.67x for RS(6,3)
+  (measured exactly by `read_data_shard`), with the latency of the slowest of $k$.
+
+The negative control places the same RS(6,3) chunks by zone-blind rendezvous hashing: some
+chunks get 4 shards in one AZ and 10-16 of 60 chunks become unreadable in each AZ outage.
+Facebook's f4 (section 16) took the other route for whole-datacenter loss: RS(10,4) inside a
+datacenter plus an XOR of two datacenters' volumes stored in a third.
+
 **When not to chase nines.** Past ~12 nines per stripe the model's error bars (correlated
 failures, bugs, operators) dominate. Spend the next dollar on failure domains, a second region,
 versioning or object lock, and tested restores, not on a 5th parity shard.
@@ -395,7 +458,9 @@ lost RS shard by reading $k$ shards: **$k$ bytes over the network per byte rebui
 RS(17,3), 6.75 on average for LRC(12,2,2). Right, with 100 helpers reading 50 MB/s each, a
 20 TB disk takes 1.1 h to rebuild with replication, 11.1 h with RS(10,4) and 18.9 h with
 RS(17,3): a longer vulnerability window (section 3), repair traffic competing with users, and
-slow *degraded reads* (a read of a shard on a dead node decodes from $k$ others).
+slow *degraded reads* (a read of a shard on a dead node decodes from $k$ others). Spread over
+availability zones, most of those $k$ reads also cross AZs (section 3: 4 of 6 for RS(6,3) over
+three AZs).
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -1301,7 +1366,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-21. [Principal] Which S3 tier for data of which 10% is read each month?
+21. [Staff] Which S3 tier for data of which 10% is read each month?
     <details><summary>Answer</summary>
 
     Per TB-month: Standard \$23, IA \$13.50, Glacier Instant Retrieval \$7.00, Flexible
@@ -1332,7 +1397,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-23. [Principal] Why can random placement lose data almost surely when 1% of nodes fail at once?
+23. [Staff] Why can random placement lose data almost surely when 1% of nodes fail at once?
     <details><summary>Answer</summary>
 
     With 10 million random 3-node stripes on 1,000 nodes, almost every triple holds some stripe,
@@ -1380,6 +1445,28 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
+26. [Staff] You must survive the loss of one of three availability zones with erasure coding.
+    Which codes work, and what does it cost compared with 3x replication?
+    <details><summary>Answer</summary>
+
+    Spread evenly, an AZ holds $\lceil n/3 \rceil$ shards, so you need $m \ge \lceil n/3 \rceil$,
+    i.e. overhead $\ge 1.5$x: RS(6,3) or RS(10,5) work, RS(10,4) does not (5 shards in some AZ).
+    The costs (section 3): zero margin during the outage (RS(6,3) is down to exactly $k$ shards);
+    repair reads 4 of its 6 helpers across AZs (a 20 TB disk = 80 TB cross-AZ, ~\$1,600 at
+    \$0.02/GB); 67% of every healthy GET's bytes come from other AZs; range reads that hit the dead
+    AZ decode from 6 shards, 2.67x on average. 3x replication pays 2x the disk instead, but reads
+    and repairs locally and still has a spare replica during an AZ outage.
+
+    **Follow-up:** Product wants "an AZ outage plus one disk failure" at the lowest overhead with
+    three AZs. Pick the code and compute it. — You need $m \ge \lceil (k+m)/3 \rceil + 1$, which
+    allows $k \le 2m - 3$: RS(3,3) at 2.0x, RS(5,4) at 1.8x, RS(7,5) at 1.71x, RS(9,6) at 1.67x.
+    Overhead approaches 1.5x only as stripes widen (more helpers per repair, more shards per
+    read), so many designs keep RS(6,3) and accept zero margin for the outage's duration, use a
+    fourth AZ (RS(8,4) over 4 AZs survives an AZ plus a disk at 1.5x, +1 in the brute-force
+    check), or replicate the hottest data.
+
+    </details>
+
 ## 20. Exercises
 
 1. **Break the field.** In `gf256.py`, change `POLY = 0x11D` to `0x11B` (the AES polynomial:
@@ -1388,8 +1475,12 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   The table multiply disagrees with `mul_slow` on 62,220 of 65,536 pairs, 2 has only 51 distinct
-   powers, and section 2 crashes with `DecodeError`.
+   All four section-1 lines fail: "log/exp table multiply == shift-and-XOR multiply" (62,220
+   of 65,536 pairs disagree), "every non-zero byte has an inverse ... 2 generates all 255" (2
+   has only 51 distinct powers), "a*(b+c) == a*b + a*c ..." (52,020 failures: the tables no
+   longer describe a field) and "M * inv(M) == I" (0 of the random matrices invert correctly).
+   Section 2 then crashes with `DecodeError` (the first RS(4,2) decode finds the survivors
+   "rank < 4"), so nothing after it runs.
 
    </details>
 
@@ -1410,9 +1501,14 @@ Answer each one out loud in under two minutes, then open the answer.
 
    <details><summary>Observed</summary>
 
-   (a) The bit-rot check crashes with `IOError` from the end-to-end SHA-256: layer 3 caught what
-   layer 2 missed. (b) The closed-form check fails (relative error ~23) and all three Monte-Carlo
-   checks fail with $|z| > 19$.
+   (a) Every check up to the bit-rot check passes; that check crashes with `IOError` ("failed
+   end-to-end verification") from `ChunkStore.get`: rotten shards are no longer erasures, decode
+   uses them, and the SHA-256 (layer 3) catches what the CRC (layer 2) no longer does. (b) Four
+   lines fail: "closed-form ... within 1% of exact" (relative error 23) and the three
+   "Monte-Carlo MTTDL == Markov" lines (3x replication, RS(4,2), LRC-like; $z$ = +24.4, +19.4,
+   +26.1): the simulation still repairs in parallel, the chain no longer does. The 2-replica
+   closed form still matches, because with one lost shard serial and parallel repair are the
+   same.
 
    </details>
 
@@ -1423,19 +1519,37 @@ Answer each one out loud in under two minutes, then open the answer.
 5. **Pack small objects.** Add a Haystack-style `Volume` (append-only bytes, in-memory index,
    delete flags, `compact()`) for chunks under 4 KB, erasure-coding whole volumes. Measure
    shards per object; check that compaction keeps every live object and reclaims exactly the
-   deleted bytes.
-6. **Copyset placement.** Add `placement="copyset"` to `ChunkStore.place`, fail 1% of 200 nodes
-   at once, compare the measured loss rate with `simultaneous_loss_prob`, and measure the effect
-   on repair parallelism.
+   deleted bytes. Reference: today a 1 KB object is its own RS(4,2) chunk, 6 shards and 6 index
+   entries; in a 1 MiB volume of 1 KB objects it is 6 shards per ~1,000 objects (0.006 per
+   object). Success: those numbers within 10%, byte-equal reads of every live object after
+   compaction, reclaimed bytes == the sum of deleted object sizes.
+6. **Copyset placement.** Add `placement="copyset"` to `ChunkStore.place` (198 nodes cut into 33
+   fixed groups of 6, each RS(4,2) chunk on one group), kill 3 random nodes at once (1.5%), and
+   measure P(some chunk loses 3 of its 6 shards) over many trials with 2,000 chunks. Reference
+   (the formula, $\binom{6}{3}/\binom{198}{3} = 20/1{,}274{,}196$ per chunk): random placement
+   $1 - (1 - 1.57 \times 10^{-5})^{2000} \approx 3.1\%$; copysets $33 \times 20 / 1{,}274{,}196
+   \approx 0.05\%$. Success: both measured within 3 standard errors; then count the distinct
+   helper nodes that rebuild one dead node (~197 random vs 5 copyset) and state the repair-time
+   ratio this implies.
 7. **Degraded-read latency.** Give each node a lognormal latency, simulate GETs while one node is
    down, and plot p50/p99 for 3x replication, RS(12,4) and LRC(12,2,2). Add hedging (request
-   $k+1$ shards, use the first $k$) and measure the p99 gain.
+   $k+1$ shards, use the first $k$) and measure the p99 gain. Reference (lognormal per-shard
+   latency, median 10 ms, $\sigma = 0.5$; 50,000 seeded GETs): one read p50/p99 = 10/32 ms; the
+   slowest of 12 = 22/48 ms (the formula: the $0.99^{1/12}$ quantile, 48 ms); 12 of 13 hedged =
+   18/31 ms; slowest of 6 (an LRC local repair) = 18/43 ms. Success: your p99s within 5% of
+   these, and hedging cutting RS(12,4)'s p99 by at least 30%.
 8. **Delta sync client.** Write `sync.py`: send FastCDC digests, upload only the ones the server
    lacks, commit a manifest. Measure bytes uploaded for 20 random edits to a 10 MB file, fixed vs
-   CDC; check that the server's object equals the client's file.
+   CDC; check that the server's object equals the client's file. Reference (20 insertions,
+   8 KiB average chunks, one sync after each): CDC re-uploads ~2 chunks per edit, ≤ ~330 KB in
+   total (~3% of one file); fixed 8 KiB blocks re-upload everything after each insertion,
+   ~5 MB per edit on average (~100 MB total). Success: CDC below 5% of the file in total, fixed
+   ~50% per edit on average, and the server copy byte-equal after every round.
 9. **Resumable upload.** Implement a tus-style protocol (`create`, `HEAD` returns the committed
    offset, `PATCH` appends at an offset) over `ObjectStore`, inject random disconnects, and check
-   that the final object always equals the source.
+   that the final object always equals the source. Success: 200 seeded disconnect schedules all
+   end byte-equal; bytes re-sent ≤ one in-flight `PATCH` per disconnect; a `PATCH` at a stale
+   offset is rejected (409) rather than appended twice.
 10. **Design: photo storage for a billion users.** One-page design doc (use the templates in
     [`../principal/`](../principal/)): upload path with presigned multipart, metadata schema,
     hot/warm/cold tiers with replication → LRC → archive, CDN, deletion SLA, durability and cost
@@ -1443,8 +1557,11 @@ Answer each one out loud in under two minutes, then open the answer.
     [`../interviews/27-instagram.md`](../interviews/27-instagram.md).
 
     Success criteria:
-    - Raw storage per tier with the arithmetic (logical PB x overhead) and the monthly bill in \$,
-      within 2x of a recomputation from section 13's prices.
+    - Raw storage per tier with the arithmetic (logical PB x overhead) and the monthly bill in \$.
+      Reference (assumptions: 100M uploads/day x ~2.5 MB with resized copies = 250 TB/day): hot
+      30 days ≈ 7.5 PB logical x 3 = 22.5 PB raw; warm for a year ≈ 90 PB x 1.33 (LRC) = 120 PB
+      raw; at the S3 Standard list price of section 13 (\$23/TB-month) the logical 97.5 PB would
+      be ~\$2.2M/month, the number an in-house store is measured against.
     - A durability number per tier derived from AFR, MTTR and the code (section 3), plus the
       correlated failure you are most worried about and its mitigation.
     - The upload path never proxies bytes through API servers (presigned multipart) and names its
@@ -1457,8 +1574,13 @@ Answer each one out loud in under two minutes, then open the answer.
     tenant deletion. Estimate the dedup index size and the monthly bill for 10 PB logical.
 
     Success criteria:
-    - Dedup index size from chunk size and entry size, with the arithmetic, within 2x.
-    - Monthly \$ for 10 PB logical after an assumed dedup ratio, stated explicitly.
+    - Dedup index size from chunk size and entry size, with the arithmetic. Reference: at a 5:1
+      dedup ratio 10 PB logical is 2 PB unique; at 8 KiB average chunks that is ~$2.4 \times
+      10^{11}$ chunks x ~48 B (SHA-256 + location) ≈ 12 TB of index: an on-disk, sharded index
+      with a Bloom filter or sampling in front (section 8), not RAM.
+    - Monthly \$ for 10 PB logical after an assumed dedup ratio, stated explicitly. Reference:
+      2 PB in S3 Standard-IA at section 13's \$12.50/TB-month ≈ \$25k/month before requests and
+      retrievals.
     - Restore SLO (TB/hour) with the bottleneck named (network, decode, request rate) and how you
       test it.
     - Ransomware story: object lock mode and retention, and who can shorten it (nobody in

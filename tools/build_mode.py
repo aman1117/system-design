@@ -8,18 +8,22 @@ into mine/<module>/ and replaces the bodies of its core functions with
 invariants and negative controls that prove the reference implementation right.
 
 Run:
-    python tools/build_mode.py list                         every module's build targets
+    python tools/build_mode.py list [module]                every module's build targets
     python tools/build_mode.py start consensus              blank all of consensus's targets
-    python tools/build_mode.py start caching policies.py:LRUCache.get   blank just one function
-    python tools/build_mode.py check consensus              grade mine/consensus/
-    python tools/build_mode.py hint consensus               print the reference body of each target
+    python tools/build_mode.py start caching policies.py:LRU.access   blank just one function
+    python tools/build_mode.py check consensus              progress + grade mine/consensus/
+    python tools/build_mode.py hint caching policies.py:LRU.access    reference body of ONE target
     python tools/build_mode.py verify [module ...]          maintainers: prove every target is graded
                                                             (blanking it makes the check fail)
 
-Work in mine/ is yours: commit it to your fork. `start` refuses to overwrite an existing
-mine/<module>/ unless you pass --force.
+Each target's docstring is its contract: inputs, outputs, invariants, and which check grades it.
+A stub raises NotImplementedError, so with several stubs the check stops at the first one it
+reaches: to be graded one function at a time, `start` with a single target. `check` lists which
+targets you have implemented. Work in mine/ is yours: commit it to your fork. `start` refuses to
+overwrite an existing mine/<module>/ unless you pass --force (which deletes your work there).
 """
 import ast
+import json
 import os
 import shutil
 import subprocess
@@ -177,6 +181,35 @@ def run_checks(folder):
     return ok, outputs
 
 
+MANIFEST = ".build_mode.json"
+
+
+def validate_specs(module, specs):
+    """Fail before touching anything if a spec names a missing file or function."""
+    for spec in specs:
+        fname, sep, q = spec.partition(":")
+        path = os.path.join(ROOT, module, fname)
+        if not sep or not os.path.isfile(path):
+            raise SystemExit(f"bad target '{spec}': expected <file.py>:<function or Class.method>; "
+                             f"see `python tools/build_mode.py list {module}`")
+        with open(path, encoding="utf-8") as f:
+            if find_function(ast.parse(f.read()), q) is None:
+                raise SystemExit(f"bad target '{spec}': {fname} has no function {q}; "
+                                 f"see `python tools/build_mode.py list {module}`")
+
+
+def stubbed(folder, spec):
+    """True while the learner's copy of a target still raises the build-mode stub."""
+    fname, _, q = spec.partition(":")
+    with open(os.path.join(folder, fname), encoding="utf-8") as f:
+        src = f.read()
+    func = find_function(ast.parse(src), q)
+    if func is None:
+        return True
+    body = "".join(src.splitlines(keepends=True)[func.lineno - 1:func.end_lineno])
+    return f"build mode: implement {q} " in body
+
+
 def cmd_list(modules):
     for m in modules or sorted(TARGETS):
         print(f"{m}:")
@@ -187,44 +220,80 @@ def cmd_list(modules):
 def cmd_start(module, specs, force):
     if module not in TARGETS:
         raise SystemExit(f"unknown module {module}; choose from {', '.join(sorted(TARGETS))}")
+    specs = specs or TARGETS[module]
+    validate_specs(module, specs)
     dest = os.path.join(MINE, module)
     if os.path.exists(dest) and not force:
-        raise SystemExit(f"{os.path.relpath(dest, ROOT)} exists; pass --force to start over")
+        raise SystemExit(f"{os.path.relpath(dest, ROOT)} exists; pass --force to start over "
+                         f"(this deletes your work in it)")
     if os.path.exists(dest):
         shutil.rmtree(dest)
     copy_module(module, dest)
-    targets = parse_targets(module, specs or TARGETS[module])
+    targets = parse_targets(module, specs)
     for fname, quals in targets.items():
         blank(os.path.join(dest, fname), quals, module)
-    print(f"mine/{module}/ ready. Implement these, then run "
+    with open(os.path.join(dest, MANIFEST), "w", encoding="utf-8") as f:
+        json.dump({"module": module, "targets": list(specs)}, f, indent=2)
+    print(f"mine/{module}/ ready. Implement these (the docstring is the contract), then run "
           f"`python tools/build_mode.py check {module}`:")
-    for fname, quals in targets.items():
-        for q in quals:
-            print(f"    mine/{module}/{fname}  {q}")
+    for spec in specs:
+        fname, _, q = spec.partition(":")
+        print(f"    mine/{module}/{fname}  {q}")
+    if len(specs) > 1:
+        print("Tip: a stub raises NotImplementedError, so the check stops at the first one it "
+              "reaches. To grade one function at a time, start with a single target.")
 
 
 def cmd_check(module):
     folder = os.path.join(MINE, module)
-    if not os.path.isdir(folder):
-        raise SystemExit(f"run `python tools/build_mode.py start {module}` first")
+    manifest = os.path.join(folder, MANIFEST)
+    if not os.path.isfile(manifest):
+        raise SystemExit(f"no build in progress for {module}: run "
+                         f"`python tools/build_mode.py start {module}` first")
+    with open(manifest, encoding="utf-8") as f:
+        specs = json.load(f)["targets"]
+    todo = [s for s in specs if stubbed(folder, s)]
+    print(f"Targets implemented: {len(specs) - len(todo)}/{len(specs)}")
+    for s in specs:
+        print(f"    {'[ ]' if s in todo else '[x]'} {s}")
     ok, outputs = run_checks(folder)
     for fname, code, out in outputs:
         print(out)
-    print(f"Your {module}: {'PASSED, every check holds for your implementation' if ok else 'FAILED'}")
-    return ok
+    if ok and not todo:
+        print(f"Your {module}: PASSED, every check holds for your implementation")
+    elif todo:
+        print(f"Your {module}: not done, {len(todo)} target(s) still stubbed")
+    else:
+        print(f"Your {module}: FAILED: read the FAIL lines above; each names the property "
+              f"your code breaks")
+    return ok and not todo
 
 
-def cmd_hint(module):
-    for fname, quals in parse_targets(module, TARGETS[module]).items():
-        for q in quals:
-            print(f"# {module}/{fname}  {q}")
-            print(reference_body(module, fname, q))
+def cmd_hint(module, specs):
+    """Print the reference body of ONE target (or the ones named), not the whole module."""
+    if not specs:
+        raise SystemExit(f"name the target you are stuck on, e.g. `python tools/build_mode.py "
+                         f"hint {module} {TARGETS[module][0]}`")
+    validate_specs(module, specs)
+    for spec in specs:
+        fname, _, q = spec.partition(":")
+        print(f"# {module}/{fname}  {q}")
+        print(reference_body(module, fname, q))
 
 
 def cmd_verify(modules):
-    """Every target must be graded: the untouched copy passes, each blanked target fails."""
+    """Every target must be graded: the untouched copy passes, each blanked target fails.
+    Every target must also state its contract (a docstring), since that is all a learner sees."""
     all_ok = True
     for m in modules or sorted(TARGETS):
+        for spec in TARGETS[m]:
+            fname, _, q = spec.partition(":")
+            with open(os.path.join(ROOT, m, fname), encoding="utf-8") as f:
+                func = find_function(ast.parse(f.read()), q)
+            doc = ast.get_docstring(func) if func else None
+            if func is None or not doc or len(doc.strip().splitlines()) < 2:
+                all_ok = False
+                print(f"    FAIL {m}/{spec}: missing, or no contract docstring of >= 2 lines")
         with tempfile.TemporaryDirectory() as tmp:
             base = os.path.join(tmp, "base")
             copy_module(m, base)
@@ -258,7 +327,7 @@ def main():
     elif cmd == "check":
         return cmd_check(rest[0])
     elif cmd == "hint":
-        cmd_hint(rest[0])
+        cmd_hint(rest[0], rest[1:])
     elif cmd == "verify":
         return cmd_verify(rest)
     return True

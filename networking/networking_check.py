@@ -21,7 +21,8 @@ deliberately bad designs must FAIL the same tests they are compared with (negati
  10. real-time media: mesh/SFU/MCU and cascaded-SFU bandwidth == flow enumeration; simulcast
      picks the best fitting layer (forwarding 720p to all overloads: control); jitter-buffer late
      fraction == exp(-D/mean), adaptive beats fixed; delay-based congestion control keeps the
-     queue short (loss-based fills the buffer: control)
+     queue short (loss-based fills the buffer: control); TURN relay egress == the SFU flows that
+     cross the relay, (1 + (n - 1)) streams per relayed participant
 
 Run:
     python networking/networking_check.py
@@ -358,6 +359,18 @@ def check_rtc():
     report("negative control: loss-based AIMD fills a deep buffer (bufferbloat)",
            lo["p95_ms"] > 500, f"utilization {lo['util']:.0%}, queueing delay p50 "
            f"{lo['p50_ms']:.0f} ms, p95 {lo['p95_ms']:,.0f} ms")
+    bad, worst_naive = 0, 1.0
+    for n in range(2, 31):
+        brute = rtc.turn_relayed_kbps_from_flows(n, 1000)
+        cost = rtc.turn_cost_per_month(1e6, n, 1000, 0.1, 0.05)
+        expect = 1e6 * 30 * n * 0.1 * brute * 60 / 8 / 1e6 * 0.05
+        bad += abs(cost - expect) > 1e-6 * expect
+        worst_naive = min(worst_naive, 2 * 1000 / brute)
+    c5, c20 = (rtc.turn_cost_per_month(1e6, 4, 1000, f, 0.05) for f in (0.05, 0.2))
+    report("TURN relay egress == (1 + (n-1)) streams == every SFU flow through the relay; "
+           "'up + down = 2 streams' undercounts", bad == 0 and worst_naive < 0.1,
+           f"n = 2..30, {bad} mismatches; 2-stream model is {worst_naive:.2f}x the truth at n=30; "
+           f"1 M meeting-min/day, 4 people, 1 Mb/s: ${c5:,.0f} at 5% relayed, ${c20:,.0f} at 20%")
 
 
 def main():

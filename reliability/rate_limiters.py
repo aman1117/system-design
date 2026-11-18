@@ -40,6 +40,11 @@ class TokenBucket:
         self.last = None
 
     def allow(self, now, cost=1):
+        """Refill by (now - last) * rate, capped at `burst`, then take `cost` tokens if there are
+        that many: return True (admitted) or False (tokens unchanged). `now` never decreases.
+        Invariant: admitted cost in any [t_i, t_j] <= burst + rate * (t_j - t_i), and the
+        decisions equal GCRA's exactly. Graded by reliability_check.py sections 1-2 (README
+        section 8)."""
         if self.last is not None:
             self.tokens = min(self.burst, self.tokens + (now - self.last) * self.rate)
         self.last = now
@@ -81,6 +86,11 @@ class GCRA:
         self.tat = None
 
     def allow(self, now, cost=1):
+        """One number of state: tat = max(tat, now) + cost * interval would be the new theoretical
+        arrival time; admit (and store it) only if new_tat - now <= burst * interval, else
+        return False and leave tat unchanged. Must make exactly the token bucket's decisions
+        (checked with exact Fractions). Graded by reliability_check.py section 1 (README
+        section 8)."""
         tat = now if self.tat is None else max(self.tat, now)
         new_tat = tat + cost * self.interval
         if new_tat - now <= self.limit:
@@ -160,6 +170,10 @@ class SlidingWindowCounter:
         self.current, self.curr, self.prev = None, 0, 0
 
     def estimate(self, now):
+        """Weighted count of the sliding window ending at `now`: prev * (1 - f) + curr, where f
+        is the elapsed fraction of the current aligned window. Rolls the counters when `now`
+        enters a new window (prev = curr only if the windows are adjacent, else 0). Error bound
+        checked by reliability_check.py section 5, incl. ~2N on a ramp (README section 8)."""
         w = int(now // self.window)
         if w != self.current:
             self.prev = self.curr if self.current == w - 1 else 0

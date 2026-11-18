@@ -529,7 +529,10 @@ A **lease** starts when the leader *sent* a heartbeat a majority then acked, and
 minimum election timeout. It only means something if nobody else can be elected meanwhile, so in
 lease mode servers ignore RequestVote within a minimum election timeout of hearing from a leader,
 and a restarted server waits that long before voting (`_on_request_vote`, `restart`). Leases need
-bounded *drift*, not synchronized clocks: 200 ppm over 1,000 ms is 0.2 ms. A paused VM or a
+bounded *drift*, not synchronized clocks: 200 ppm over 1,000 ms is 0.2 ms. The dangerous
+direction is a leader clock running **slow** (or followers' running fast): the leader's lease then
+outlives the followers' refusal window, so the 0.9 factor tolerates a relative rate difference of
+up to $1/0.9 \approx 1.11$. A paused VM or a
 clock *jump* breaks them, which is why etcd keeps ReadIndex as its default. In the fuzz, a third
 of the seeds use ReadIndex and a third leases: zero violations.
 
@@ -602,22 +605,22 @@ Past it you shard into more groups.
 
 **Geography.** Light in fiber covers about 200 km/ms: about 1 ms of RTT per 100 km of path, plus
 detours. `quorum_latency.py` uses illustrative round numbers (zones 1 ms, US east–central 25,
-east–west 65, US east–Europe 75, US east–Tokyo 160, Europe–Tokyo 220 ms) plus 0.5 ms fsync:
+east–west 65, US east–Europe 80, US east–Tokyo 160, Europe–Tokyo 220 ms) plus 0.5 ms fsync:
 
 | Placement | Best leader | Commit, best leader | Commit, worst leader | Farthest client |
 |---|---|---|---|---|
 | 3 zones, 1 region | us-east | 1.5 ms | 1.5 ms | 2.7 ms |
-| 5: 3 zones + 2 regions | us-east-b | 1.5 ms | 76.5 ms | 77.5 ms |
+| 5: 3 zones + 2 regions | us-east-b | 1.5 ms | 81.5 ms | 82.5 ms |
 | 3 US regions | us-central | 25.5 ms | 40.5 ms | 65.5 ms |
-| 3 continents | eu-west | 75.5 ms | 160.5 ms | 295.5 ms |
+| 3 continents | eu-west | 80.5 ms | 160.5 ms | 300.5 ms |
 | 5 regions, global | us-central | 40.5 ms | 130.5 ms | 170.5 ms |
 
 ![Cross-region commit latency](images/geo_latency.png)
 
 **What to look at:** (1) leader placement matters as much as replica placement: on three continents
-the middle (Europe) commits in 75.5 ms, Tokyo in 160.5 ms, so systems pin leaders near writers
+Europe or US east (80 ms from each other) commits in 80.5 ms, Tokyo in 160.5 ms, so systems pin leaders near writers
 (CockroachDB lease preferences, Spanner's default leader region). (2) Five global regions beat three
-continents (40.5 vs 75.5 ms): the leader needs only its two nearest. (3) "3 zones + 2 regions"
+continents (40.5 vs 80.5 ms): the leader needs only its two nearest. (3) "3 zones + 2 regions"
 commits in 1.5 ms because the majority is local, but then losing that region loses the majority:
 **you trade region survival for latency**, and no placement gives both.
 
@@ -1136,23 +1139,34 @@ Answer each one out loud in under two minutes, then open the answer.
    and overwrite it. So leaders commit by counting only current-term entries; older ones commit
    indirectly beneath them. The broken rule applies two commands at index 2 in `figure8_scenario`.
 
-   **Follow-up:** Then how does an older-term entry ever become committed? — When the leader
-   commits an entry of its own term at a higher index, everything before it is committed too,
-   because Log Matching makes the prefixes identical on that majority. The no-op of question 10
-   provides that current-term entry at once.
+   **Follow-up:** Prove that once the new leader's no-op (term $T$, index $j$) commits, an
+   older-term entry at index $i < j$ can never be overwritten, although nobody counted its
+   replicas. — The no-op is on a majority $M$; by Log Matching every server in $M$ holds the same
+   prefix up to $j$, so the same entry at $i$. Any later leader needs a vote from some server in
+   $M$, and the election restriction makes its log at least as up-to-date as that voter's (last
+   term $\ge T$); by induction over terms (Leader Completeness) it holds index $j$ with term $T$,
+   and Log Matching again forces the identical entry at $i$. Counting replicas of $i$ directly
+   gives no such guarantee: a server whose last term is newer than $i$'s but lacks $i$ can still
+   win (Figure 8). The proof leans on a current-term entry, which is why the no-op exists.
 
    </details>
-10. [Senior] Why does a new leader append a no-op?
+10. [Staff] Why does a new leader append a no-op?
     <details><summary>Answer</summary>
 
-    Earlier-term entries commit only beneath a current-term entry; the no-op commits them in one
-    round trip and tells the leader the real commit index, which it needs before serving
-    linearizable reads.
+    Because of Figure 8 (question 9): earlier-term entries commit only beneath a current-term
+    entry. The no-op commits them in one round trip without waiting for a client write, and tells
+    the leader the real commit index, which it needs before serving linearizable reads (its
+    `commitIndex` may lag the point the previous leader reached, so it could miss an acknowledged
+    write).
 
-    **Follow-up:** Can the new leader serve reads before its no-op commits? — Not linearizable
-    ones: its `commitIndex` may lag the real commit point left by the previous leader, so it
-    could miss a write that was already acknowledged. That is the `_committed_in_term()` guard;
-    exercise 3 removes it.
+    **Follow-up:** The new leader already holds a lease (a majority acknowledged it, and voters
+    refuse elections for an election timeout). Can it serve a lease read before its no-op
+    commits? — No. The lease proves no *other* leader can commit; it says nothing about what is
+    already committed. The previous leader may have committed and acknowledged index $k$, while
+    the new leader's `commitIndex` is still below $k$ and it has not applied it, so a local read
+    misses an acknowledged write. Lease reads need both conditions: a valid lease **and** a
+    committed entry of the current term. In `raft.py` the `_committed_in_term()` guard runs
+    before the lease check in `_read`; exercise 3 removes it.
 
     </details>
 11. [Senior] What must be persisted, and what breaks if `votedFor` is not?
@@ -1187,21 +1201,27 @@ Answer each one out loud in under two minutes, then open the answer.
     holds; needs bounded drift and voters that refuse elections during the lease. Plain local reads
     are unsafe (7/100 fuzz runs here).
 
-    **Follow-up:** The leader's clock runs 2× faster than the drift you assumed. Which read mode
-    breaks? — Lease reads: the old leader still believes its lease is valid after followers have
-    elected a successor, and serves stale data. ReadIndex and log reads use no clocks and stay
-    correct, which is why leases are the optimization, not the default.
+    **Follow-up:** Your lease is 0.9 × the minimum election timeout (a 10% drift margin). Which
+    clock drifting in which direction breaks it, and which read mode fails? — The lease is timed
+    on the leader's clock, the vote refusal on the followers' clocks; it is safe while
+    $0.9\,E / r_{\text{leader}} \le E / r_{\text{follower}}$ (rates relative to real time), i.e.
+    $r_{\text{follower}} / r_{\text{leader}} \le 1.11$. A leader clock running **slow** (say 20%
+    slow: its lease lasts $0.9/0.8 = 1.125\,E$ of real time) or follower clocks running **fast**
+    lets followers elect a successor that commits writes while the old leader still serves lease
+    reads: stale data. A leader clock running fast only ends the lease early (more ReadIndex
+    fallbacks). ReadIndex and log reads use no clocks and stay correct, which is why leases are
+    the optimization, not the default.
 
     </details>
 14. [Staff] Estimate commit latency for replicas in us-east (leader), us-west and Europe (RTTs 65 and
-    75 ms, fsync 0.5 ms), and for a client in Europe.
+    80 ms, fsync 0.5 ms), and for a client in Europe.
     <details><summary>Answer</summary>
 
-    Majority 2: $65 + 0.5 = 65.5$ ms. The European client adds its ~75 ms round trip to the leader:
-    about 140 ms. Levers: leader placement, home-region data.
+    Majority 2: $65 + 0.5 = 65.5$ ms. The European client adds its ~80 ms round trip to the leader:
+    about 145 ms. Levers: leader placement, home-region data.
 
     **Follow-up:** Europe now produces half the writes. Do you move the leader? — Moving it just
-    shifts the 75 ms penalty to US clients. Shard by home region instead: one Raft group per
+    shifts the 80 ms penalty to US clients. Shard by home region instead: one Raft group per
     region's data, each with its leader near its writers and a majority that still spans
     regions, plus follower reads for reads that tolerate bounded staleness.
 
@@ -1258,7 +1278,7 @@ Answer each one out loud in under two minutes, then open the answer.
     service that checks tokens before writing.
 
     </details>
-19. [Principal] Is Redlock safe? When is a Redis lock fine?
+19. [Staff] Is Redlock safe? When is a Redis lock fine?
     <details><summary>Answer</summary>
 
     Kleppmann: no fencing, and safety needs bounded pauses, delays and drift; antirez argued those
@@ -1349,7 +1369,7 @@ Answer each one out loud in under two minutes, then open the answer.
     When writes commute or have one owner, staleness is tolerable, and cross-region latency or
     availability matter more (feeds, presence, mergeable carts). Use causal or read-your-writes,
     CRDTs or per-key owners; keep linearizability for uniqueness, money and leadership. Global
-    consensus costs a majority round trip per write (40–75 ms across continents here).
+    consensus costs a majority round trip per write (40–80 ms across continents here).
 
     **Follow-up:** Product wants usernames globally unique and sign-up available during a region
     outage. Reconcile. — Uniqueness needs coordination, so put the username registry in one
@@ -1367,37 +1387,89 @@ Answer each one out loud in under two minutes, then open the answer.
    up-to-date.
    <details><summary>Observed</summary>
 
-   Four checks fail: Leader Completeness (49 violations), State Machine Safety (157 violations),
-   convergence after healing, and linearizability of client histories (2 violations). A server
-   with many old-term entries wins an election and overwrites a committed entry of a newer term.
+   Four lines fail: "Leader Completeness" (49 violations), "State Machine Safety" (157
+   violations), "replicas converge to identical state machines after healing" (299/300 runs) and
+   "client histories through Raft are linearizable" (2 violations). A server with many old-term
+   entries wins an election and overwrites a committed entry of a newer term. Election Safety and
+   Log Matching still hold: one leader per term and identical prefixes are not what broke.
 
    </details>
 2. **Break AppendEntries idempotence.** In `_on_append_entries`, truncate at `m.prev_index + 1`
-   unconditionally (before the loop). Which property fails? Then try it with
-   `duplicate=0, long_delay=0` in the fuzzer and explain the difference.
+   unconditionally (before the loop: `del self.log[max(0, m.prev_index - self.snap_index):]`).
+   Which property fails? Then try it with `duplicate=0.0, long_delay=0.0` in `fuzz_run` and
+   explain the difference.
    <details><summary>Observed</summary>
 
-   Five checks fail, including State Machine Safety with 5,678 violations and Leader
-   Completeness with 278: a delayed or duplicated AppendEntries for an older prefix now cuts off
-   entries the follower already acknowledged, some of them committed.
+   Four lines fail: "Leader Completeness" (280 violations), "State Machine Safety" (608
+   violations, 10,130 entries committed), "replicas converge ..." (169/300 runs) and "client
+   histories through Raft are linearizable" (11 violations, 130 operations never answered). A
+   delayed or duplicated AppendEntries for an older prefix now cuts off entries the follower
+   already acknowledged, some of them committed. With
+   `duplicate=0.0, long_delay=0.0` the same four lines fail, but far less (17, 56, 252/300 and
+   1): the uniform 1–12 ms delays still reorder a heartbeat behind a newer AppendEntries, so
+   removing duplicates and stragglers only makes the bug rarer. Idempotence must not depend on
+   the network's manners.
 
    </details>
-3. **Break ReadIndex.** Remove the `_committed_in_term()` guard in `_read`; raise seeds and clients
-   until the checker finds a violation, and explain the printed history.
+3. **Break the read guard.** Remove the `_committed_in_term()` guard (the four lines starting
+   `if not self._committed_in_term():`) in `_read`. Predict which line fails, and in which read
+   mode. Then print `check_history(r["history"]).explanation` for every failing fuzz seed (loop
+   over `fuzz_config` and `fuzz_run` as `check_raft_fuzz` does) and explain one history.
+   <details><summary>Observed</summary>
+
+   Only "client histories through Raft are linearizable" fails (3 violations; 14,453 ops). All
+   three are seeds in **lease** mode on 3 servers: seed 59 prints `key y: no valid next
+   operation among: c1 get(y) = None [540, 757]` (seeds 197 and 239 are alike). A put of y had
+   already been acknowledged before 540 ms, yet a newly elected leader answered None: it served
+   the read before committing its no-op (from its lease, or with a stale read index), so its
+   state machine did not yet hold everything the previous leader had committed. The seeds in
+   ReadIndex mode stayed clean only because the heartbeat round that confirms leadership usually
+   also commits the no-op before the read is served: luck, not a guarantee (question 10's
+   follow-up).
+
+   </details>
 4. **Pipelining.** Allow $k$ AppendEntries in flight per follower; measure `drain_throughput` at
    batch 16 for $k = 1, 2, 4, 8$ against $\min(kB/(\text{RTT}+\text{fsync}), \text{cap})$.
+   Success criteria (reference, RTT 0.5 ms, fsync 1 ms, 3 servers): formula 10,667, 21,333,
+   42,667 and 85,333 commits/s for $k$ = 1, 2, 4, 8 (cap 625k/s); today's $k = 1$ measures
+   10,432/s. Each measured point within 10% of the formula, and a check that a follower never
+   applies entries out of order when pipelined RPCs arrive reordered.
 5. **Membership changes.** Add single-server `AddServer`/`RemoveServer` log entries with a learner
    phase, fuzz them, then reproduce the 2015 bug by changing membership before the new leader
    commits an entry of its term.
+   Success criteria: 0 safety violations over the check's 300 fuzz seeds with random adds and
+   removes; a scripted scenario that reproduces the bug (two leaders in one term, or a committed
+   entry lost) when the "commit an entry of your term first" rule is switched off, and 0
+   violations with it on: the same pattern as the Figure 8 negative control.
 6. **PreVote and CheckQuorum.** Implement both, add an asymmetric-partition fault (cut one link),
    and measure term churn and write unavailability with and without them.
+   Success criteria (reference): in plain Raft each election timeout of the cut follower (mean
+   225 ms for 150–300 ms) that fires while it cannot hear the leader bumps the term and deposes
+   that leader, so you see at least one leader change, and one every few hundred ms while the
+   old leader keeps winning; with PreVote and CheckQuorum, 0 term bumps and 0 leader changes for
+   the whole cut. Report both over 100 seeds with a 10 s cut.
 7. **Leases under drift.** Give each node a clock running at $1 \pm \delta$; find the smallest safe
    `lease_fraction` as $\delta$ grows and show the checker catching a too-small margin.
+   Success criteria (reference): with the leader at $1 - \delta$ and followers at $1 + \delta$,
+   the lease is safe iff `lease_fraction` $\le (1-\delta)/(1+\delta)$: 0.905 at $\delta$ = 0.05,
+   0.818 at 0.1, 0.667 at 0.2. Your fuzz shows 0 violations at the bound and at least one
+   linearizability violation well above it (e.g. 1.0 at $\delta$ = 0.2); if 300 random seeds
+   find none, script the worst case (slowest leader, fastest followers, partition at once).
 8. **Paxos Commit.** Replace the 2PC coordinator with a 3-node Raft group from `raft.py` and redraw
    `two_pc_lock_hold.png`.
+   Success criteria (reference: with the 2PC coordinator down 1,000 ms, prepared participants
+   hold locks 1,008 ms, check section 7): after the coordinator group's leader crashes, locks are
+   held for about one election (150–300 ms timeouts plus a commit), median under 400 ms, with 0
+   mixed outcomes over 1,500 transactions.
 9. **Faster checking.** Measure `states_explored` on 2,000-op histories from `random_history`, add one
    optimization (Lowe's just-in-time linearization, or pruning impossible reads), and keep 100%
    agreement with `brute_force`.
+   Success criteria (reference, measured here): 2,000-op linearizable histories with 5
+   processes take ~2,670 states and ~1 s each (with the recursion limit raised); at the default
+   limit (1,000 frames) the recursive `search` raises RecursionError on them, so first make the
+   search iterative.
+   The state count is already ~1.3 per op; most of the time goes to the O(n) horizon scan at
+   each state. Target ≥ 5× less time on those histories with 1500/1500 agreement.
 10. **Design.** With the [`../principal/`](../principal/) template, write a one-page design for a
     cron scheduler (thousands of jobs, exactly one runner per tick, survive a zone loss) that uses
     consensus only for leadership and fencing; compare with
@@ -1406,8 +1478,10 @@ Answer each one out loud in under two minutes, then open the answer.
     Success criteria:
     - Shows why each tick runs at most once: a fencing token checked by the job store, plus
       idempotent dispatch per (job, tick).
-    - Failover time within 2× of (election timeout + one commit) with your numbers, and how many
-      ticks can be late during it.
+    - Failover time with your numbers and how many ticks can be late during it. Reference: with
+      etcd's defaults (100 ms heartbeat, 1,000 ms election timeout) a new coordination leader
+      takes ~1–2 s; if job ownership is a lease with a 10 s TTL, the scheduler fails over in
+      ~10–12 s, so at most one tick of a 1-minute job is late and none is run twice.
     - Survives a zone loss with the voter placement stated (e.g. 3 or 5 voters over 3 zones).
     - Names what consensus is *not* used for (job payloads, history) and where those live.
     - States the blast radius if the coordination cluster is down and the fallback behaviour.
@@ -1416,10 +1490,15 @@ Answer each one out loud in under two minutes, then open the answer.
     and say where you refuse writes during a partition.
 
     Success criteria:
-    - Write p50 per region within 2× of the `quorum_latency.py` estimate for your placement.
+    - Write p50 per region from `quorum_latency.py` for your placement. Reference (fsync 0.5 ms):
+      3 US regions 25.5 ms with the leader in us-central, 3 continents 80.5 ms, 5 regions
+      40.5 ms; a client in the farthest region adds its round trip to the leader (65.5, 300.5
+      and 170.5 ms in the "farthest client" column).
     - Names the trade-off per data type (stock counts linearizable, catalog and prices stale-ok).
     - Says which side refuses writes in a partition and what the user sees there.
     - Costs the replicas: VMs × \$/month plus cross-region transfer for the write rate you assume.
+      Reference: 5 voters at ~\$140/month = \$700/month; 1,000 writes/s × 500 bytes × 4
+      followers = 2 MB/s ≈ 5.2 TB/month ≈ \$104/month at \$0.02/GB.
     - Scores >= 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
 ## 21. Resources

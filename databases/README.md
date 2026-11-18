@@ -8,8 +8,9 @@ strict two-phase-locking engine with deadlock detection, a brute-force serializa
 that judges every interleaving, and contention and connection-pool simulators. No PostgreSQL, no
 MySQL, no ORM: you see every line, and every cell of the isolation tables below is *measured*.
 
-> **Prerequisite:** [`../storage_engines/`](../storage_engines/) (pages, B+trees, the WAL) and
-> Little's law from [`../estimation/`](../estimation/) (section 11).
+> **Prerequisite:** [`../storage_engines/`](../storage_engines/) (pages, B+trees, the WAL),
+> Little's law and Erlang C from [`../estimation/`](../estimation/) (sections 5 and 7).
+>
 > **Used by:** [`../interviews/14-ticket-booking.md`](../interviews/14-ticket-booking.md),
 > [`../interviews/17-payment-system.md`](../interviews/17-payment-system.md),
 > [`../interviews/26-hotel-reservation.md`](../interviews/26-hotel-reservation.md),
@@ -872,7 +873,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Dirty read: reading uncommitted data that is later rolled back. Non-repeatable read: the same row read twice gives two values. Phantom: a predicate query returns new rows. Lost update: two read-modify-writes, one overwrites the other. Read skew: reading parts of the data before and after another transaction's commit (x + y = 110). Write skew: both read an overlapping set, write disjoint rows, the invariant breaks (0 doctors on call).
 
-    **Follow-up:** Which of these can still happen under snapshot isolation? — Write skew (and the read-only anomaly). Dirty reads, non-repeatable reads, read phantoms and, with first-updater-wins, lost updates cannot.
+    **Follow-up:** Give a snapshot-isolation history in which only a *read-only* transaction observes an anomaly, and explain why SSI catches it. — Fekete et al. (2004), the `read_only` row of section 5: checking X = 0, savings Y = 0. The withdrawal T2 reads X = 0, Y = 0; the deposit T1 sets Y = 20 and commits; the report T3 reads X = 0, Y = 20 and commits; T2 then charges an overdraft fee (X = −11) because its snapshot had Y = 0. Without T3 the history is serializable (T2 before T1); T3 saw T1 but not T2, so it demands T1 → T3 → T2 while T2 must precede T1: a cycle. SSI sees two consecutive rw-antidependencies, T3 → T2 (T3 read X, T2 overwrote it) and T2 → T1 (T2 read Y, T1 overwrote it), so T2 is a pivot and is aborted at commit (`anomalies.py` aborts exactly T2). The lesson: SI anomalies are not only about writers' invariants; a report can publish a state no serial order produces.
 
     </details>
 
@@ -935,7 +936,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     An atomic `UPDATE ... SET balance = balance - 100 WHERE id = ? AND balance >= 100` with a row-count check; `SELECT ... FOR UPDATE`; a version column compare-and-set retried on 0 rows; PostgreSQL REPEATABLE READ/SERIALIZABLE with a retry loop. Back it with `CHECK (balance >= 0)`.
 
-    **Follow-up:** Which of the four still works after you shard the database? — The atomic conditional `UPDATE` and the version compare-and-set, because each touches one row on one shard. `FOR UPDATE` and SERIALIZABLE protect only rows inside one shard's transaction; across shards you need a saga or two-phase commit.
+    **Follow-up:** A transfer debits an account on shard A and credits one on shard B; which of the four still prevents the overdraft, and what is now missing? — All four still protect the debit, because each guards one row inside one shard's local transaction: the conditional `UPDATE`, the version compare-and-set, a single-row `FOR UPDATE` and SERIALIZABLE all work on shard A alone. What none of them gives is atomicity across shards: the debit can commit while the credit on B fails. You need two-phase commit (or a distributed SQL database doing it for you), or a saga: debit into a clearing/escrow row with an idempotency key, credit B, and compensate the debit if the credit fails, with reconciliation that the clearing account nets to zero.
 
     </details>
 
@@ -944,7 +945,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     A PostgreSQL connection is a forked process with its own memory and per-connection bookkeeping. Busy connections = throughput × transaction time (2,000/s × 5 ms = 10); Erlang C adds headroom: 19 connections give P(wait) < 1%, so 5,000 app threads behind transaction-mode PgBouncer need ~19 server connections.
 
-    **Follow-up:** Traffic doubles; do you double the pool? — Not by default: busy connections = throughput × transaction time, and beyond the database's cores more connections add contention, not throughput. Recompute with Erlang C, and first look at shortening transactions.
+    **Follow-up:** Traffic doubles to 4,000/s and, under the extra load, transactions slow from 5 to 10 ms; how big a pool now, and is that the right fix? — By Erlang C, 40 busy connections need ~57 for P(wait) < 1% (32 if transactions had stayed at 5 ms, 19 today). But if the slowdown comes from database contention (CPU, locks, I/O), more connections run more transactions at once and lengthen every one of them: a feedback loop. Keep the pool near what the database can execute in parallel (a small multiple of its cores), let the pooler queue the excess with a timeout, and fix the slow queries; Little's law tells you the busy count, not that the database can serve it.
 
     </details>
 
@@ -980,7 +981,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Read the deadlock report (PostgreSQL logs both statements; InnoDB `SHOW ENGINE INNODB STATUS`). Usual causes: rows locked in different orders, a new read-then-update (upgrade), gap locks on inserts in MySQL. Fix with a consistent lock order, `FOR UPDATE` before modifying, smaller transactions, and a retry wrapper.
 
-    **Follow-up:** In MySQL the deadlocks involve only `INSERT`s; how is that possible? — Duplicate-key checks and gap or next-key locks: concurrent inserts of the same key take shared locks, then wait for each other's exclusive ones (the MySQL manual's three-session insert example). Use upserts, a consistent order, or READ COMMITTED to drop most gap locks.
+    **Follow-up:** In MySQL the deadlocks involve only `INSERT`s; how is that possible? — Duplicate-key checks: when an insert hits a duplicate key, InnoDB takes a *shared* lock on the index record. In the MySQL manual's three-session example, session 1 inserts a key, sessions 2 and 3 insert the same key and each gets an S lock while waiting; session 1 rolls back, and both now need an X lock that the other's S lock blocks: a deadlock. Lowering the isolation level does not remove this one (the S lock comes from the duplicate check, not from gap locking). Use `INSERT ... ON DUPLICATE KEY UPDATE` (which takes an exclusive lock on a duplicate instead of a shared one), insert in a consistent order, keep the transactions short, and retry on error 1213.
 
     </details>
 
@@ -1039,56 +1040,85 @@ Answer each one out loud in under two minutes, then open the answer.
    which columns and checks fail, and does SSI still catch everything?
    <details><summary>Observed</summary>
 
-   The SI column reports 8 anomalies (even `UPDATE x = x + 1` loses updates), "SI keeps every
-   committed increment" fails (1,770 increments, final sum 1,178), "READ COMMITTED: more anomalies
-   than SNAPSHOT" fails (SI now breaks 166 of 250 histories), and, subtly, SSI still catches the
-   scripted lost update (rw edges) but allows 20 non-serializable random histories: blind
-   write-write conflicts are not rw-antidependencies.
+   Four lines fail. "SI allows exactly the documented anomalies" (8/13 instead of 4: lost_update,
+   atomic_increment, write_skew, phantom_skew, read_only, skew_for_update, booking_lock_row,
+   booking_bump_row: even `UPDATE x = x + 1` and the `FOR UPDATE` fixes break, because a lock no
+   longer implies a conflict check); "SERIALIZABLE (SSI): every history serializable" (20 of 250
+   random histories not serializable); "READ COMMITTED: more anomalies than SNAPSHOT" (SI now
+   breaks 166 of 250 vs RC's 135); "SI keeps every committed increment" (1,770 increments, final
+   sum 1,178). Subtly, SSI's scripted column still passes (rw edges catch the lost update), but
+   blind write-write conflicts in random histories are not rw-antidependencies.
 
    </details>
 2. **Break predicate tracking.** In `MVCCStore._note_write`, drop the `range_readers` union.
    Predict what the SSI column and the random histories do.
    <details><summary>Observed</summary>
 
-   The SSI column lets the double booking through and 5 of 250 random histories (those with
-   scans) become non-serializable: the same bug as `TwoPLStore(range_locks=False)`.
+   Two lines fail: "SSI allows exactly the documented anomalies" (2/13: phantom_skew and
+   booking_lock_row, the double booking) and "SERIALIZABLE (SSI): every history serializable"
+   (5 of 250 random histories, those with scans). The predicate-tracking negative control still
+   passes (it already turns tracking off). The same bug as `TwoPLStore(range_locks=False)`.
 
    </details>
 3. **Break victim selection.** In `scheduler.run`, `drain`, change `max(...)` to `min(...)` so the
    oldest transaction in a cycle dies. Predict which checks fail, and explain why.
    <details><summary>Observed</summary>
 
-   Only "deadlock broken by aborting the youngest" fails: correctness survives, fairness does not
-   (long transactions can starve).
+   Only "deadlock broken by aborting the youngest; the others commit" fails; the other 33 lines,
+   including every serializability check, pass: correctness survives, fairness does not (the
+   oldest, longest transaction is the one that keeps dying, so long transactions can starve).
 
    </details>
 4. **Cahill's refinement.** Abort a pivot only if its T_out committed first. Goal: fewer than the
-   31 false-positive histories with still 0 anomalies; add a check that prints both.
+   31 false-positive histories with still 0 anomalies; add a check that prints both. *Success:*
+   "SERIALIZABLE (SSI): every history serializable" still 0 of 250, false-positive histories
+   < 31 and total SSI aborts < 314 of 864 (SI alone aborts 216, the floor).
 5. **Optimistic concurrency control.** Add `OCCStore` (Kung & Robinson backward validation: buffer
    writes; at commit abort if a transaction committed since your start wrote a key you read). Add it
    to `anomalies.ENGINES` and `contention.py`; predict its row and where its throughput falls
-   between SI and 2PL.
+   between SI and 2PL. *Success:* 0/13 anomalies in its row and 0 non-serializable histories of
+   250; at 20 hot rows its commits per 1k ticks land between 2PL's 747 and SI's 1,077, with 0
+   time blocked (it never waits, it aborts).
 6. **Deadlock prevention.** Implement wait-die and wound-wait in `TwoPLStore` (timestamps =
    `tx.seq`); compare deadlocks, aborts and throughput at 20 hot rows with detection, and check that
-   no wait-for cycle ever forms.
+   no wait-for cycle ever forms. *Success:* `find_cycle` finds no cycle after any step, both in
+   250 random histories and in the 20-hot-row contention run (where detection sees 290
+   deadlocks); every history still serializable; report commits per 1k ticks next to
+   detection's 747 and blocked time next to its 37%.
 7. **InnoDB gap locks.** Give the `MYSQL REPEATABLE READ` engine a `("scan_for_update", lo, hi)`
    that takes a range lock. Add an anomaly row "double booking with `FOR UPDATE` over the range":
-   `wait` for InnoDB, still `ANOMALY` for PostgreSQL-style SI.
+   `wait` for InnoDB, still `ANOMALY` for PostgreSQL-style SI. *Success:* the new row reads
+   exactly that, and the 13 existing rows still match `documented()`.
 8. **PostgreSQL READ COMMITTED re-check.** Add `("update_if", key, min_value, delta)` that, like
    `UPDATE ... WHERE balance >= 100`, re-evaluates its condition on the newest version after waiting.
    Show with an anomaly row that the Flexcoin overdraft race disappears at READ COMMITTED.
+   *Success:* the overdraft row is `ok` or `wait` at RC (never `ANOMALY`), and rewriting the
+   contention increment as `update_if` takes RC from 459 of 1,770 increments lost (26%) to 0.
 9. **Partial and hash indexes.** Add both to `query_plan.py`; measure size and lookup cost against a
    full B-tree for a `status = 0` queue query, with a correctness check against the full scan.
+   *Success:* 0 mismatches over 100 random queries; with 1% of 20,000 rows at `status = 0`, the
+   partial index holds 200 entries instead of 20,000 (height 1 vs 2 at fan-out 200) and reads ≥ 1
+   fewer index page per query, while heap pages are unchanged (Cardenas, section 2); the hash
+   index serves `status = 0` with one bucket page but cannot serve `status < 2` or an `ORDER BY`.
 10. **Bursty pools.** Add a 1-second burst at 2× the arrival rate to `pooling.py`; find the smallest
     pool keeping p99 wait under 5 ms and compare with the steady-state answer (19). Add a check.
+    *Success:* Erlang C brackets the answer: at 2,000/s × 5 ms, 14 connections already keep the
+    steady-state p99 wait under 5 ms (19 is the P(wait) < 1% answer) and 24 do at a sustained
+    4,000/s; with 19 the burst is overloaded ($\rho$ = 20/19). Your simulated answer must fall in
+    [20, 24]; `simulate_pool` at a sustained 4,000/s gives p99 2.1 ms with 25 connections and
+    448 ms with 19, a useful sanity check.
 11. **Design: flash-sale inventory.** One-page design doc (templates in
     [`../principal/`](../principal/)) for 50,000 tickets sold in 10 minutes to 2 million users:
     seat model, reservation statement, isolation level, hold expiry, waiting room, primary failure
     mid-sale. Quote numbers from sections 10–11.
     Success criteria:
-    - peak reservation writes/s derived from the sale shape, within 2× of a defended estimate;
+    - peak reservation writes/s derived from the sale shape (reference: 2 million users × ~1.5
+      attempts in the first minute ≈ 50,000 requests/s at the edge; a waiting room admitting
+      ~1,000 users/s caps reservation statements at ~1,000–2,000/s, of which at most 50,000
+      succeed in total, 83/s on average);
     - the exact reservation statement and why it cannot oversell at the chosen isolation level;
-    - connection-pool size from Little's law / Erlang C (section 11), with the arithmetic;
+    - connection-pool size from Little's law / Erlang C (section 11), with the arithmetic
+      (reference: 2,000 statements/s × 5 ms = 10 busy connections, 19 for P(wait) < 1%);
     - what happens to in-flight holds if the primary fails mid-sale (RPO, RTO, rollback plan);
     - names the trade-off between hold length, abandonment and fairness.
 12. **Design: from one PostgreSQL to shards.** A 6 TB primary at 75% CPU for a B2B SaaS: write the
@@ -1096,7 +1126,9 @@ Answer each one out loud in under two minutes, then open the answer.
     counts, double-write migration with verification and rollback, cross-tenant features) and
     compare it with moving to distributed SQL.
     Success criteria:
-    - a CPU runway in months from the growth rate, with the arithmetic;
+    - a CPU runway in months from the growth rate, with the arithmetic (reference: at 4% a month,
+      75% → 100% in $\ln(1/0.75)/\ln 1.04 \approx 7.3$ months; one instance size up adds
+      $\ln 2/\ln 1.04 \approx 17.7$);
     - the shard key and the share of queries that stay single-shard;
     - \$/month before and after for both options (sharded PostgreSQL vs distributed SQL);
     - blast radius of one shard failing, and the rollback plan at every migration step;

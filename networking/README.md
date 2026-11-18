@@ -36,8 +36,8 @@ nginx, no Envoy, no WebRTC stack: you see every line, and a check proves each on
 | `request_timeline.py` | RTT accounting of one request, `timeline(protocol, rtt, ...)`, for TLS 1.2/1.3, 0-RTT, QUIC, warm connections; `slow_start_rounds`; `hol_trial`: HOL blocking under loss, TCP vs QUIC. |
 | `cdn.py` | TTL-cache hit ratio `λT/(1+λT)` (CDN and DNS), `origin_rate_analytic`, `simulate_cdn` (Zipf objects, P PoPs, optional origin shield). |
 | `ws_fanout.py` | Real-time tier: `servers_needed` (memory, fds, fan-out CPU, N+2), `Cluster` (connection servers + topic pub/sub), `fanout_experiment`, `reconnect_storm` (lockstep vs jittered). |
-| `rtc.py` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month`. |
-| `networking_check.py` | 38 checks in ~5 s against theory, brute force and invariants, with six **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control). |
+| `rtc.py` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month` (relay egress (1 + (n − 1)) streams per relayed participant) checked against `turn_relayed_kbps_from_flows`. |
+| `networking_check.py` | 39 checks in ~5 s against theory, brute force and invariants, with six **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control). |
 | `request_visual.py` | Terminal walkthrough of typing a URL: DNS, TCP, TLS 1.3, slow start, where 670 ms went, other protocols, then Maglev and P2C inside the data center. |
 | `make_figures.py` → `images/` | Draws the eleven figures below from the module's own simulations (~35 s). |
 
@@ -224,6 +224,7 @@ users notice.
 | TLS 1.2 full | 2 | ClientHello → ServerHello+cert → key exchange → Finished |
 | TLS 1.2 resumed (session ID / ticket) | 1 | reuse the previous master secret |
 | TLS 1.3 full (RFC 8446, 2018) | 1 | the client *guesses* the key-exchange group and sends its key share in the ClientHello; everything after ServerHello is encrypted |
+| TLS 1.3, wrong key-share guess | 2 | the server answers with a **HelloRetryRequest** naming a group it supports; the client sends a second ClientHello: +1 RTT (clients guess X25519 because nearly every server takes it) |
 | TLS 1.3 0-RTT resumption | 0 | the request rides in the first flight as "early data" under a key from the previous session |
 | QUIC (TLS 1.3 inside) | 1 for transport + crypto together, 0 on resumption | the transport handshake *is* the TLS handshake |
 
@@ -240,6 +241,13 @@ it cannot stop the second threat: a client that retries after a network error. S
 0-RTT for idempotent requests (`GET` of a page, not `POST /payments`; HTTP's `Early-Data` header
 and `425 Too Early` let a backend refuse), and say so in an interview; idempotency is designed
 in [`../api_design/`](../api_design/).
+
+**0-RTT's second catch: no forward secrecy for early data.** It is encrypted only under a key
+derived from the resumption PSK, not a fresh (EC)DHE exchange (RFC 8446 section 2.3), so whoever
+later steals the server's ticket-encryption key (often shared across a fleet, rotated every few
+hours or days) can decrypt every recorded 0-RTT flight. The rest of the connection is
+forward-secret with `psk_dhe_ke`, not with `psk_ke`. Rotate ticket keys and keep secrets out of
+0-RTT requests.
 
 **Where to terminate TLS.** At the edge (CDN or L7 balancer) for latency and so the proxy can see
 HTTP; re-encrypt to the backend if the network between is not trusted (zero-trust: mTLS between
@@ -858,9 +866,12 @@ probes candidate pairs and keeps the best that works; when both sides sit behind
 firewalls that block it, media goes through TURN (RFC 8656), over UDP or, as a last resort, TCP or
 TLS on port 443. TURN relays every byte, so it is an egress bill: public measurements from
 2016–2017 put relayed sessions around 20% for peer-to-peer calls and far lower when one side is
-an SFU on a public IP, and enterprise networks relay more; measure your own. At 1 M
-meeting-minutes a day, 4 participants and 1 Mb/s, `turn_cost_per_month` gives \$4,500/month at
-5% relayed and \$18,000 at 20% (at an assumed \$0.05/GB).
+an SFU on a public IP, and enterprise networks relay more; measure your own. In an SFU call a
+relayed participant's TURN server forwards its upload **and** the $n-1$ streams it downloads:
+relay egress is $(1 + (n-1)) \times b$ per relayed participant, not "up + down" (half the truth
+at 4 people, 1/15 at 30; the check enumerates the flows). At 1 M meeting-minutes a day, 4
+participants and 1 Mb/s, `turn_cost_per_month` gives \$9,000/month at 5% relayed and \$36,000 at
+20% (at an assumed \$0.05/GB).
 
 **Topologies: who sends what to whom.** With $n$ participants each sending $b$:
 
@@ -942,6 +953,21 @@ A fixed buffer needs 44 ms for the adaptive buffer's 5.6% (the check): adapting 
 only during the noisy period. WebRTC's audio jitter buffer (NetEQ) does a refined version,
 changing the delay by stretching or compressing audio.
 
+**Loss recovery: protect, repair, refresh.** Concealment hides a lost 20 ms audio frame; it
+cannot hide a lost video packet, because later frames are predicted from it. WebRTC combines
+five tools, chosen by what the RTT leaves time for:
+
+| Tool | How it works | Costs | Use when |
+|---|---|---|---|
+| **Opus in-band FEC** (RFC 6716) | each audio packet also carries a low-bitrate copy of the *previous* frame; a single lost packet is rebuilt from the next one | a few kb/s and a lower-quality frame; useless against burst loss | audio by default (negotiated as `useinbandfec=1`); the encoder spends bits on it only when loss is reported |
+| **RED** (RFC 2198) | each packet repeats the last one or two encoded frames in full | ~2–3× the audio bitrate (audio is small) | lossy links, survives bursts of 1–2 packets |
+| **NACK + RTX** (RFC 4585, RFC 4588) | the receiver NACKs a missing sequence number; the sender retransmits on a separate RTX stream so stats stay clean | one RTT per repair, so only if RTT + repair still fits the playout delay (tens of ms) | video on short-RTT paths; the SFU can answer NACKs from its own packet cache |
+| **FEC for video** (ULPFEC, FlexFEC) | XOR parity packets over groups of media packets | a constant overhead, tens of percent when protection is high | long RTT where NACK is too slow |
+| **PLI / FIR** (RFC 4585, RFC 5104) | when a frame can't be repaired, ask the sender for a new keyframe | a keyframe is several times a delta frame: a bitrate spike for every receiver of that layer | last resort; an SFU must rate-limit and coalesce PLIs from many receivers |
+
+The SFU repairs best: it retransmits from its cache over the receiver's short leg and coalesces
+PLIs per layer instead of forwarding hundreds (a keyframe storm).
+
 **Congestion control: back off on delay, not on loss.** A bottleneck with a deep buffer (a home
 router holding a second of traffic) is fatal for calls if the sender only reacts to loss: it
 fills the buffer before it ever sees a drop. Google Congestion Control (GCC, described in
@@ -968,6 +994,16 @@ at 8%/s from 0.8 to 2.5 Mb/s (our toy has only the multiplicative increase). Rig
 of the loss-based sender's extra 14 points of utilization: seconds of queueing delay, far beyond
 the 150 ms conversation threshold. Interactive media gives up a little throughput to keep the
 queue empty.
+
+**What libwebrtc runs today.** The 2016 draft mainly describes a *receiver-side* estimator that
+reports a rate in **REMB** messages; that design is legacy. Current libwebrtc does **send-side
+estimation**: each RTP packet carries a transport-wide sequence number (`transport-cc`), the
+receiver only reports arrival times (TWCC feedback; RFC 8888 is the standardized equivalent), and
+the sender fits a **trendline** (linear regression) to the accumulated delay variation instead
+of the draft's Kalman filter, takes the lower of the delay- and loss-based estimates, and probes
+with padding bursts to find capacity faster. In an SFU each receiver leg has its own send-side
+estimate (the `budget_kbps` that `best_layer` uses), so a slow receiver gets a lower layer
+instead of throttling the publisher.
 
 **When not to use WebRTC:** one-to-many broadcast to thousands of viewers with a few seconds of
 acceptable delay (segment-based HLS/DASH through a CDN, section 12, is far cheaper), recorded
@@ -1539,7 +1575,80 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-25. [Principal] One team changes DNS, CDN and LB config for the whole company. Risk and remedy?
+25. [Senior] Why does real-time media run over UDP rather than TCP, and when does it fall back to
+    TCP?
+    <details><summary>Answer</summary>
+
+    A frame that arrives after its playout time is useless, and TCP delivers in order: one loss
+    stalls every later packet for at least an RTT (a retransmission timeout if the loss is at the
+    tail), and loss-based congestion control fills deep buffers (section 15: p95 queueing 2.4 s).
+    Over UDP (RTP/SRTP) the receiver conceals, NACKs only when the RTT leaves time, and the sender
+    backs off on delay. When UDP is blocked, ICE falls back to TCP or TURN over TLS on 443: it
+    works, but every loss becomes a stall.
+
+    **Follow-up:** 3% of users are on TURN over TLS with 2% Wi-Fi loss. What do they experience,
+    and what do you do? — At 50 audio packets/s, a stall of ≥ 1 RTT roughly every second: the
+    jitter buffer grows or audio glitches. Terminate TCP as close as possible (short RTT, short
+    stalls), lower bitrate and layers on TCP legs, try UDP 443 first, and track TCP-leg share and
+    quality as an SLI.
+
+    </details>
+
+26. [Staff] 10% of participants in 8-person SFU meetings need a TURN relay. What does that cost,
+    and how do you cut it?
+    <details><summary>Answer</summary>
+
+    The relay forwards the participant's upload *and* its 7 downloads: $(1 + (n-1)) \times b$ = 8
+    Mb/s at 1 Mb/s per stream, 3.6 GB per relayed participant-hour, \$0.18 at an assumed
+    \$0.05/GB, ~\$0.14 per meeting-hour at 10% relayed (`turn_cost_per_month`; "up + down" claims
+    a quarter of that). Cut it by making the SFU the relay (public IP, ICE-TCP/TLS on 443): the
+    client always dials out and there is no extra hop to pay for. Keep standalone TURN, co-located
+    with SFUs, for peer-to-peer 1:1 calls
+    ([`../interviews/32-video-conferencing.md`](../interviews/32-video-conferencing.md) 6.3).
+
+    **Follow-up:** Finance wants the relay share per country. What do you measure, and what would
+    change the design? — ICE outcome per session (host, srflx, relay-UDP, relay-TCP) by country,
+    ASN and customer, joined with bytes. If a few enterprise networks dominate, publish UDP ports
+    and IP ranges for their firewalls; if relay-TCP dominates a region, put SFU edges there.
+
+    </details>
+
+27. [Staff] Size a jitter buffer: jitter is exponential with a 10 ms mean and you want at most 1%
+    of packets late. Then the user's Wi-Fi gets busy.
+    <details><summary>Answer</summary>
+
+    $P(\text{late}) = e^{-D/m}$, so $D = m \ln 100 = 46$ ms. A fixed worst-case buffer wastes delay
+    when the network is calm: on `rtc.py`'s trace (mean jitter 5 → 25 → 5 ms) a fixed buffer needs
+    44 ms for 5.6% late, an adaptive one (p95 of the last 5 s) gets 5.6% at a 36 ms mean. Change
+    the delay during silence or by time-stretching (NetEQ) so nobody hears it.
+
+    **Follow-up:** The one-way budget is 150 ms; propagation takes 70 ms and capture to render 40
+    ms. Jitter rises to a 25 ms mean. What do you trade? — 40 ms of buffer is $e^{-40/25}$ = 20%
+    late. Accept ~20% concealment (Opus FEC and RED help with isolated losses) or grow to ~115 ms
+    for 1% and blow the budget. Measure mouth-to-ear delay *and* concealment rate, never one alone.
+
+    </details>
+
+28. [Staff] Simulcast or SVC for an SFU? And what changes if calls must be end-to-end encrypted
+    (SFrame)?
+    <details><summary>Answer</summary>
+
+    Simulcast: 2–3 independent encodes (2,150 vs 1,500 kb/s here, +43% uplink), any codec
+    including hardware H.264/VP8, layer switches only at keyframes (a PLI). SVC (VP9, AV1): one
+    encode with temporal and spatial layers and less uplink; the SFU drops layers without a new
+    keyframe, but needs codec support and must parse the layer structure. **SFrame** (RFC 9605)
+    encrypts each frame with keys the SFU never sees (distributed e.g. by MLS, RFC 9420); the SFU
+    still routes, picks layers and runs congestion control from RTP headers and header extensions.
+    You lose server-side recording, transcription and dial-in mixing.
+
+    **Follow-up:** A 1,000-person all-hands must be end-to-end encrypted. What breaks first? — Key
+    management: each join or leave should re-key (newcomers can't read the past, leavers the
+    future), and hundreds of joins a minute become a stream of MLS commits. Batch rotations,
+    ratchet forward on join and re-key on leave, and accept that key IDs and rates stay visible.
+
+    </details>
+
+29. [Principal] One team changes DNS, CDN and LB config for the whole company. Risk and remedy?
     <details><summary>Answer</summary>
 
     The highest-blast-radius config you own: global, rarely changed, in front of everything
@@ -1553,7 +1662,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-26. [Principal] A service mesh is proposed for 300 services in five languages. How do you decide?
+30. [Principal] A service mesh is proposed for 300 services in five languages. How do you decide?
     <details><summary>Answer</summary>
 
     Benefits: uniform mTLS, retries, timeouts, balancing and metrics without per-language
@@ -1568,7 +1677,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-27. [Principal] Design the media path for a meeting product with calls of 2 to 50 people on three
+31. [Principal] Design the media path for a meeting product with calls of 2 to 50 people on three
     continents: topology, quality adaptation and the main cost lines.
     <details><summary>Answer</summary>
 
@@ -1578,8 +1687,9 @@ Answer each one out loud in under two minutes, then open the answer.
     cascaded so each stream crosses an ocean once per remote region (90 vs 450 Mb/s for a 20/5/5
     meeting). Delay-based congestion control and an adaptive jitter buffer on every leg; TURN on
     443 for blocked networks. Cost lines: SFU egress (a 50-person grid is 3.7 Gb/s at full quality,
-    ~255 Mb/s forwarding only a 25-tile view), inter-region traffic and TURN relay egress (\$4.5k to
-    \$18k a month per million meeting-minutes a day at 5–20% relayed).
+    ~255 Mb/s forwarding only a 25-tile view), inter-region traffic and TURN relay egress, 1 + (n − 1)
+    streams per relayed participant (\$9k to \$36k a month per million meeting-minutes a day at
+    5–20% relayed in 4-person calls).
 
     **Follow-up:** A webinar has 3 speakers and 20,000 viewers. Same design? — No: viewers don't
     send, and n(n−1) forwarding is pointless. Either a tree of cascaded SFUs acting as relays when
@@ -1589,7 +1699,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
-28. [Principal] When would you build your own edge or CDN instead of buying one?
+32. [Principal] When would you build your own edge or CDN instead of buying one?
     <details><summary>Answer</summary>
 
     When egress is a top cost line, the traffic is heavy and predictable (video catalogues), and
@@ -1611,33 +1721,70 @@ Answer each one out loud in under two minutes, then open the answer.
 1. **Break it: deterministic ties.** In `LeastOutstanding.pick`, `return tied[0]`. Predict which
    backends an idle fleet uses, run `python networking/lb_sim.py`, and explain why the check
    still passes; add a check for spread among tied backends.
+   <details><summary>Observed</summary>
+
+   The check passes (39/39): no line looks at *which* tied backend is chosen, and under load ties
+   are rare (least outstanding p99 133.7 → 132.0 ms, 2.2% → 2.0% to the slow backend). The harm
+   is at low load: every tie goes to backend 0, so after a quiet period one machine takes every
+   request. A check with teeth: with equal counts, 10,000 picks land within a few percent of 1/n.
+
+   </details>
 2. **Break it: remove the peak.** In `PeakEWMA.on_finish`, delete the `if latency > self.ewma[i]`
    branch. Predict the change in the slow-server p99, measure it, and relate it to τ = 500 ms.
+   <details><summary>Observed</summary>
+
+   No check fails, and the p99 *improves*: 124.4 → 112.9 ms, 1.5% → 0.9% to the slow backend. It
+   is slow from the start, so a plain time-decayed EWMA converges within a few τ (~1–2 s) and the
+   peak adds nothing, while the peak rule costs something: one unlucky request makes a *healthy*
+   backend look slow for ~τ. The peak pays when a backend turns slow mid-run: rerun with the
+   slowdown starting at t = 10 s and compare the 2 s after it.
+
+   </details>
 3. **Break it: unbounded loads.** Make `BoundedLoadHash.capacity` return `10 ** 9`. Which two
    checks fail, and why does the algorithm now behave like the plain-ring control?
+   <details><summary>Observed</summary>
+
+   Exactly two: "bounded loads: load <= ceil(1.25 x average) after every placement" (2,146
+   violations in 20,000 operations, worst max/avg 2.06) and "CH bounded loads: p99 within 3x of
+   the healthy fleet" (20,986 vs 95 ms, 10.2% to the slow backend). No backend is ever full, so
+   the walk always stops at the key's home: it *is* the plain, load-blind ring.
+
+   </details>
 4. **Extend: many balancers.** Route each request in `lb_sim.simulate` through one of $k$
-   independent balancers that see only their own counts; plot p99 vs $k$ for least outstanding
-   and P2C and find where P2C overtakes.
-5. **Extend: the black hole.** Add a backend that fails in 1 ms with probability 0.9; show least
-   outstanding sends it more traffic than round robin, then add outlier ejection (5 errors → 5 s)
-   and a check that errors fall below 1%.
-6. **Extend: slow start.** Add a backend at t = 5 s whose first 200 requests take 5x longer;
-   ramp its weight over 10 s and compare p99 in the following 10 s.
-7. **Extend: rendezvous and jump hashing** in `lb.py`, with checks for minimal movement and
-   uniformity (chi-square, 50,000 keys); compare lookup cost with the ring and Maglev.
+   independent balancers that see only their own counts. Success criteria: $k = 1$ reproduces
+   the table (least outstanding **133.7 ms**, P2C **191.7 ms** p99); p99 of both for $k$ = 1, 2,
+   4, 8, 16, 32; the crossover $k$ (or "none up to 32") explained with section 8's stale-load
+   result (worst backend 67 requests for "least loaded" vs 31 for P2C, mean 25).
+5. **Extend: the black hole.** Add an 11th backend that fails in 1 ms with probability 0.9.
+   Success criteria: round robin sends it **9.1%** (1/11) and least outstanding measurably more
+   (report share and error rate); with outlier ejection (5 consecutive errors → 5 s out) the
+   error rate is **< 1%**, as a new check.
+6. **Extend: slow start.** Add a backend at t = 5 s whose first 200 requests take 5× longer, and
+   ramp its weight over 10 s. Success criteria: p99 over t = 5–15 s with and without the ramp;
+   goal: within 1.5× of the healthy fleet's **96.1 ms** with it.
+7. **Extend: rendezvous and jump hashing** in `lb.py`. Success criteria, as checks over 50,000
+   keys: an 11th backend takes **9.1%** of keys (±0.5 points), all from the others; chi-square
+   over 10 backends below **21.67** (p = 0.01, 9 d.o.f.); a lookup-cost table (rendezvous 10
+   hashes, jump ~ln n steps, ring ~10 comparisons for 1,000 vnodes, Maglev one read).
 8. **Extend: congestion control.** Halve a congestion window on loss in `hol_trial` (one window
-   for HTTP/2, six for HTTP/1.1's six connections). Which wins at 2% loss?
+   for HTTP/2, six windows of 1/6 the size for HTTP/1.1). Success criteria: at 0% loss both give
+   the table's **119.5 ms** mean and **124.0 ms** p95; at 2% loss, mean and p95 per stream for
+   both over 300 page loads (HTTP/2 without halving: **139.7 / 169.0 ms**), and why the winner
+   wins (a loss halves all of HTTP/2's window but one sixth of HTTP/1.1's).
 9. **Extend: GCC's additive increase.** `rtc.cc_sim`'s delay-based controller only increases
    multiplicatively (8%/s), so it takes ~15 s to climb from 0.8 to 2.5 Mb/s. Add the draft's
    additive mode near the rate at which it last backed off (half a packet per response time),
    and reset to multiplicative when the received rate moves far above that average. Goal:
-   utilization above 85% with the p95 queueing delay still under 50 ms; add both as a check.
+   utilization above 85% (today **79%**) with the p95 queueing delay still under 50 ms (today
+   **1 ms**); add both as a check.
 10. **Design: a WebSocket gateway for 50 M concurrent users in three regions.** One page using the
     [`../principal/`](../principal/) templates: `servers_needed` with your measured memory per
     connection, pub/sub choice, presence, drain strategy, cost.
     Success criteria:
-    - Server count within 2× of `servers_needed` for your stated memory per connection and
-      message rate, including the extra capacity to absorb one region's users when it fails.
+    - Server count from `ws_fanout.servers_needed` (default box: 64 GB, 32 KB per connection,
+      200k messages/s; 1 message/s per user): **122** per region for 16.7 M users (fan-out CPU
+      binds; memory alone needs 24), **181** if a region must absorb half of a failed region's
+      users (25 M); differences explained by your measured inputs.
     - Names the binding constraint (memory, fan-out CPU or handshakes) and the trade-off of
       broadcast vs topic-routed pub/sub at this size.
     - States \$/month for the gateway fleet with the arithmetic.
@@ -1647,8 +1794,10 @@ Answer each one out loud in under two minutes, then open the answer.
     metric parity, rollback; compute origin load during the move with
     `cdn.origin_rate_analytic`.
     Success criteria:
-    - Origin load computed for the cold second CDN at each traffic step (1%, 10%, 50%) and shown
-      to stay under the origin's capacity, or a shield/warm-up plan that keeps it there.
+    - Origin load per traffic step. Reference (`cdn.py`'s 500 req/s, 20,000 Zipf(0.9) objects,
+      TTL 60 s, 10 PoPs per CDN): one CDN **255 req/s**; warm 1%/10%/50% splits **257.5 / 271.6 /
+      292.1** (+15% at 50/50), plus up to the new CDN's whole share (5, 50, 250 req/s) for one TTL
+      after each step. Show the origin holds, or add a shield/warm-up plan.
     - Metric parity defined (cache hit ratio, p95 time to first byte, error rate per CDN) with
       the threshold that halts the rollout.
     - Rollback within one DNS TTL, with TTLs lowered days ahead.

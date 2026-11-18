@@ -19,6 +19,12 @@ experiment, from scratch:
                                      Y - theta (X - mean X), theta = cov(X, Y) / var(X)
   required_sample_size(sigma, delta) n per arm = 2 (z_{a/2} + z_b)^2 sigma^2 / delta^2
                                      (about 16 sigma^2 / delta^2 at alpha 5%, power 80%)
+  delta_method_ratio(clicks, views)  variance of a per-page-view ratio when users are the
+                                     randomization unit (Deng, Knoblich, Lu, KDD 2018)
+  ratio_aa_experiments(...)          A/A tests of click-through: delta method vs the naive
+                                     per-page-view binomial variance
+  benjamini_hochberg(pvals, q)       false-discovery-rate control across many metrics
+  multiple_metrics_simulation(...)   no correction vs Bonferroni vs BH on 20 metrics
 
 Run:
     python observability/experiments.py
@@ -109,8 +115,10 @@ def chi2_sf(x: float, df: int) -> float:
 
 
 def srm_test(counts: Sequence[int], weights: Sequence[float]) -> Tuple[float, float]:
-    """Chi-square goodness of fit of observed arm sizes to the configured split.
-    Returns (statistic, p-value)."""
+    """Chi-square goodness of fit of observed arm sizes `counts` to the configured split
+    `weights` (any scale). Returns (statistic, p-value) with df = arms - 1, via chi2_sf; pure.
+    README section 16 (SRM). Graded by observability_check.py section 9: "hash assignment:
+    sticky, and SRM p-values under a correct split are uniform", "SRM gate catches ..."."""
     n, total_w = sum(counts), float(sum(weights))
     stat = sum((o - n * w / total_w) ** 2 / (n * w / total_w) for o, w in zip(counts, weights))
     return stat, chi2_sf(stat, len(counts) - 1)
@@ -291,8 +299,11 @@ def required_sample_size(sigma: float, delta: float, alpha: float = 0.05,
 
 def cuped_estimate(xt: Sequence[float], yt: Sequence[float], xc: Sequence[float],
                    yc: Sequence[float]) -> Dict[str, float]:
-    """Plain and CUPED difference in means. theta = cov(X, Y) / var(X) is estimated on both
-    arms pooled; X must be measured BEFORE the experiment (unaffected by treatment)."""
+    """Plain and CUPED difference in means (treatment minus control) with standard errors and
+    p-values. theta = cov(X, Y) / var(X) is estimated on both arms pooled, as in Deng et al.
+    (WSDM 2013); X must be measured BEFORE the experiment (unaffected by treatment). README
+    section 16. Graded by observability_check.py section 9: "CUPED: var(adjusted) / var(plain)
+    == 1 - rho^2", "CUPED stays unbiased ...", "sample-size formula gives 80% power; ..."."""
     xs, ys = list(xt) + list(xc), list(yt) + list(yc)
     mx, vx = mean_var(xs)
     my = sum(ys) / len(ys)
@@ -354,6 +365,125 @@ def power_simulation(n: int, rho: float, effect: float, use_cuped: bool, reps: i
     return hits / reps
 
 
+# ----------------------------------------------------------------------------- ratio metrics
+
+
+def delta_method_ratio(clicks: Sequence[float], views: Sequence[float]) -> Tuple[float, float]:
+    """A per-page-view metric R = sum(clicks) / sum(views) when the randomization unit is the
+    USER: users are i.i.d., page views are not (one user's views share that user's habits).
+    First-order Taylor expansion of mean(Y) / mean(N) around (mu_Y, mu_N):
+        var(R) ~ (var(Y) - 2 R cov(Y, N) + R^2 var(N)) / (n mu_N^2)
+    with Y, N the per-user totals (Deng, Knoblich, Lu, KDD 2018). Returns (R, var(R))."""
+    n = len(clicks)
+    my, mn = sum(clicks) / n, sum(views) / n
+    r = my / mn
+    vy = vn = cyn = 0.0
+    for c, v in zip(clicks, views):
+        dc, dv = c - my, v - mn
+        vy += dc * dc
+        vn += dv * dv
+        cyn += dc * dv
+    return r, (vy - 2 * r * cyn + r * r * vn) / (n - 1) / (n * mn * mn)
+
+
+def naive_ratio_var(r: float, views: float) -> float:
+    """The mistake: treat every page view as an independent Bernoulli(r) trial."""
+    return r * (1 - r) / views
+
+
+_RATIO_SAMPLERS: Dict[float, List[Callable[[random.Random], int]]] = {}
+
+
+def ratio_users(rng: random.Random, n: int, max_views: int = 60
+                ) -> Tuple[List[int], List[int]]:
+    """n users: 20% engaged (CTR 30%, ~10 page views), 80% casual (CTR 3%, ~3 page views).
+    Returns per-user (clicks, views); clicks ~ Binomial(views, CTR), drawn exactly."""
+    clicks, views = [], []
+    for _ in range(n):
+        engaged = rng.random() < 0.2
+        ctr, mean = (0.30, 10) if engaged else (0.03, 3)
+        if ctr not in _RATIO_SAMPLERS:
+            _RATIO_SAMPLERS[ctr] = [binomial_sampler(v, ctr) for v in range(max_views + 1)]
+        v = min(max_views, 1 + int(-math.log(1 - rng.random()) * (mean - 1)))
+        clicks.append(_RATIO_SAMPLERS[ctr][v](rng))
+        views.append(v)
+    return clicks, views
+
+
+def ratio_aa_experiments(experiments: int = 500, n: int = 1000, seed: int = 0
+                         ) -> List[Dict[str, float]]:
+    """A/A tests of click-through per page view, randomized by user (n users per arm).
+    Returns per experiment both arms' ratios, delta-method and naive variances."""
+    rng = random.Random(seed)
+    out = []
+    for _ in range(experiments):
+        row: Dict[str, float] = {}
+        for arm in ("t", "c"):
+            clicks, views = ratio_users(rng, n)
+            r, var = delta_method_ratio(clicks, views)
+            row.update({f"r_{arm}": r, f"var_{arm}": var,
+                        f"naive_{arm}": naive_ratio_var(r, sum(views))})
+        out.append(row)
+    return out
+
+
+# ----------------------------------------------------------------------------- many metrics
+
+
+def benjamini_hochberg(pvals: Sequence[float], q: float = 0.05) -> List[int]:
+    """Step-up procedure (Benjamini and Hochberg, 1995): sort the m p-values, find the largest
+    k with p_(k) <= k q / m, reject the k smallest. Controls the false discovery rate
+    E[false rejections / rejections] at q m0 / m <= q for independent (or positively
+    dependent) tests. Returns the indices rejected, sorted."""
+    m = len(pvals)
+    order = sorted(range(m), key=lambda i: pvals[i])
+    k = 0
+    for rank, i in enumerate(order, start=1):
+        if pvals[i] <= rank * q / m:
+            k = rank
+    return sorted(order[:k])
+
+
+def bh_adjusted(pvals: Sequence[float]) -> List[float]:
+    """BH-adjusted p-values: p_adj(i) = min over ranks j >= rank(i) of m p_(j) / j, capped at
+    1. Rejecting p_adj <= q gives the same set as the step-up rule (the check's reference)."""
+    m = len(pvals)
+    order = sorted(range(m), key=lambda i: pvals[i])
+    adj = [1.0] * m
+    best = 1.0
+    for rank in range(m, 0, -1):
+        i = order[rank - 1]
+        best = min(best, m * pvals[i] / rank)
+        adj[i] = best
+    return adj
+
+
+def multiple_metrics_simulation(m: int = 20, real: int = 4, shift: float = 3.0,
+                                experiments: int = 2000, q: float = 0.05,
+                                seed: int = 0) -> Dict[str, Dict[str, float]]:
+    """Each experiment reads m independent metrics: `real` of them truly moved (z ~ N(shift, 1)),
+    the rest did not (z ~ N(0, 1)). For no correction, Bonferroni (p < q/m) and BH at q, return
+    the family-wise error rate P(any false rejection), the false discovery rate
+    E[V / max(R, 1)] and power (share of real effects found)."""
+    rng = random.Random(seed)
+    stats = {name: {"fwer": 0.0, "fdr": 0.0, "power": 0.0} for name in ("none", "bonf", "bh")}
+    for _ in range(experiments):
+        z = [rng.gauss(shift if i < real else 0.0, 1.0) for i in range(m)]
+        p = [2 * (1 - normal_cdf(abs(x))) for x in z]
+        chosen = {"none": [i for i in range(m) if p[i] < q],
+                  "bonf": [i for i in range(m) if p[i] < q / m],
+                  "bh": benjamini_hochberg(p, q)}
+        for name, rejected in chosen.items():
+            false = sum(1 for i in rejected if i >= real)
+            stats[name]["fwer"] += false > 0
+            stats[name]["fdr"] += false / max(1, len(rejected))
+            stats[name]["power"] += (len(rejected) - false) / real
+    for s in stats.values():
+        for key in s:
+            s[key] /= experiments
+    return stats
+
+
 # ----------------------------------------------------------------------------- demo
 
 
@@ -402,6 +532,24 @@ def _demo() -> None:
     print(f"   simulated power: plain at n={n}: {power_simulation(n, 0.7, 0.6, False):.2f}; "
           f"CUPED at n={math.ceil(n * 0.51)}: "
           f"{power_simulation(math.ceil(n * 0.51), 0.7, 0.6, True, seed=1):.2f}")
+
+    print("\n6. Click-through per page view, randomized by user: 500 A/A tests x 1,000 users/arm")
+    runs = ratio_aa_experiments()
+    ratios = [r[k] for r in runs for k in ("r_t", "r_c")]
+    spread = variance_of(ratios)
+    delta_var = sum(r[k] for r in runs for k in ("var_t", "var_c")) / len(ratios)
+    naive_var = sum(r[k] for r in runs for k in ("naive_t", "naive_c")) / len(ratios)
+    print(f"   CTR {sum(ratios) / len(ratios):.3f}; sd of R across arms {math.sqrt(spread):.4f}; "
+          f"delta method {math.sqrt(delta_var):.4f}; naive binomial {math.sqrt(naive_var):.4f}")
+    for name, key in (("delta method", "var"), ("naive binomial", "naive")):
+        fp = sum(abs(r["r_t"] - r["r_c"]) / math.sqrt(r[f"{key}_t"] + r[f"{key}_c"]) > 1.959964
+                 for r in runs) / len(runs)
+        print(f"   A/A false positive rate, {name:14s}: {fp:.1%}")
+
+    print("\n7. 20 metrics, 4 truly moved (z shift 3), 2,000 experiments, q = alpha = 5%")
+    print("   correction    P(any false win)   false discovery rate   power")
+    for name, s in multiple_metrics_simulation().items():
+        print(f"   {name:12s}  {s['fwer']:15.1%}   {s['fdr']:20.1%}   {s['power']:5.1%}")
 
 
 if __name__ == "__main__":

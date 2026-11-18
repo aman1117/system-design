@@ -174,7 +174,11 @@ def access_claims(sub: str, aud: str, now: float, ttl: float = 900,
 def verify(token: str, ring: KeyRing, now: float, audience: str,
            issuer: str = "https://auth.example.com", leeway: float = 30) -> Tuple[bool, str]:
     """The verifier you want. Returns (ok, reason). Order matters: nothing in the token is
-    trusted until the signature has been checked with a key and algorithm WE chose."""
+    trusted until the signature has been checked with a key and algorithm WE chose: look up the
+    kid in `ring` (active or in its grace window), require header alg == that key's alg, verify
+    the signature, then iss, aud, exp and nbf (with `leeway`). README section 3. Graded by
+    security_check.py section 2: "valid HS256/RS256 tokens verify; ...", "expired / nbf / aud /
+    iss / unknown kid each rejected ...", "pinned algorithm per kid rejects both forgeries"."""
     try:
         h64, p64, s64 = token.split(".")
         header = json.loads(unb64url(h64))

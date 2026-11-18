@@ -518,11 +518,14 @@ default PR builds to 30 days.
   a fleet-wide re-run.
 - **Do not build** your own VMM, build tool or package registry; do build dispatch, fairness,
   isolation policy and the trust chain (tokens, OIDC, provenance), because that is the product.
-- **Warm-pool depth is a newsvendor decision priced in engineer time.** An idle 2-vCPU VM costs
-  ~\$0.08/hour; a job that misses the pool makes someone wait a 45 s boot, ~\$1.25 at \$100/hour of
-  engineer time. The critical ratio $1.25 / (1.25 + 0.08) \approx 0.94$ says to stock for ~94% of
-  burst demand, not the average: idle capacity is cheap next to blocked developers, which is why
-  the cost lever is faster boots (smaller stock for the same service level), not a thinner pool.
+- **Warm-pool depth is a newsvendor decision priced in engineer time.** Price both errors over the
+  same unit, one 45 s replenishment cycle. Underage: a job that misses the pool makes someone wait
+  a 45 s boot, ~\$1.25 at \$100/hour of engineer time. Overage: one VM idle for that cycle costs
+  \$0.08/hour × 45/3,600 h ≈ **\$0.001**. The critical ratio $1.25 / (1.25 + 0.001) \approx 0.999$
+  says to stock for roughly the **99.9th percentile** of arrivals per cycle, not the average or a
+  "comfortable" 94%: idle capacity is about 1,000x cheaper than a blocked developer. That is why
+  the cost lever is faster boots (a shorter cycle shrinks both the stock and the variance it must
+  cover), not a thinner pool.
 
 ---
 

@@ -43,9 +43,9 @@ proves each claim next to a deliberately broken variant.
 | `audit_log.py` | Hash chain, `MerkleLog` (RFC 6962 inclusion and consistency proofs), RFC 9162 verifiers, `second_preimage_demo`. |
 | `abuse.py` | `PwnedRangeServer` + `is_breached` (k-anonymity), `credential_stuffing` with five defence layers and two botnet sizes. |
 | `rls.py` | A WHERE parser, `naive_concat`, `paren_concat`, `scoped_query`, `Table.enable_rls`, IDOR, `leak_rates`. |
-| `federation.py` | `IdP.issue` (signed SAML-shaped responses), `ServiceProvider.acs` (every check an assertion consumer service needs), `naive_acs` + `wrap_attack` (signature wrapping, email linking), `discover` (home-realm discovery from verified domains), `lifecycle_simulation` (JIT vs SCIM). |
+| `federation.py` | `IdP.issue` (signed SAML-shaped responses), `ServiceProvider.acs` (every check an assertion consumer service needs, in the right order, with session-bound request IDs), `naive_acs` + `wrap_attack` (signature wrapping, email linking, login CSRF), `discover` (home-realm discovery from verified domains), `lifecycle_simulation` (JIT vs SCIM). |
 | `degraded.py` | `Cache` with TTL and stale-if-error, `verifier_outage` (JWKS down: fail closed vs open), `revocation_staleness`, `key_rollover`, `kms_outage` (DEK cache), `cert_expiry_fraction` vs `cert_expiry_formula` (CA outage). |
-| `security_check.py` | 56 checks in ~6 s: every mechanism against brute force, a formula or an invariant, with 15 explicit negative controls. |
+| `security_check.py` | 58 checks in ~7 s: every mechanism against brute force, a formula or an invariant, with 16 explicit negative controls. |
 | `zanzibar_visual.py` | A Check walking doc → folder → nested groups → user; the cache; Leopard; a stale snapshot vs the zookie. |
 | `make_figures.py` → `images/` | The eight figures in this README, from the code above (~20 s). |
 
@@ -379,26 +379,40 @@ sequenceDiagram
     participant IdP as Acme's IdP
     U->>SP: sign in as ceo@acme.com
     Note over SP: acme.com is a verified domain of tenant acme
-    SP->>U: redirect with AuthnRequest id req-7
+    SP->>U: redirect with AuthnRequest id _9f3c (128 random bits), bound to this browser session
     U->>IdP: authenticate, MFA
-    IdP->>U: form auto-posting a signed Response, InResponseTo req-7
-    U->>SP: POST /sso/acs
-    Note over SP: one assertion, signed by acme's IdP, audience, recipient, expiry, req-7 unused, id unseen
+    IdP->>U: form auto-posting a signed Response, InResponseTo _9f3c
+    U->>SP: POST /sso/acs with the session cookie
+    Note over SP: one assertion, signed by acme's IdP, then _9f3c pending for THIS session, audience, recipient, expiry, id unseen
     SP->>U: session for account acme + issuer + subject
 ```
 
-**What the ACS must check** (`ServiceProvider.acs`): exactly one assertion and it is the element
-the signature references; the issuer is the IdP configured for the tenant this login started for;
-signature; audience is your entity ID and recipient your ACS URL; not expired (small skew);
-`InResponseTo` matches an outstanding request, consumed once; the assertion ID is not in the replay
-cache. IdP-initiated SSO has no `InResponseTo`, so it loses one defence: disable it or keep a
-strict replay cache. `federation.py` attacks both ACS implementations:
+**What the ACS must check** (`ServiceProvider.acs`), in this order:
+
+1. Exactly one assertion, and it is the element the signature references.
+2. The issuer is the IdP configured for the tenant this request ID was issued for, and the
+   signature verifies with that IdP's key.
+3. Only now, `InResponseTo`: it names a pending request **issued to this browser session**
+   (session cookie or RelayState), and is consumed once. Request IDs are 128 random bits
+   (`secrets.token_hex(16)`), so they can't be guessed. Consuming only after the signature check
+   means forged junk that names a victim's pending ID can't burn it.
+4. Audience is your entity ID and recipient your ACS URL; not expired (small skew); the
+   assertion ID is not in the replay cache.
+
+Why bind to the session: without it, mallory signs in to her own account, captures her own
+valid response and auto-posts it from a page the victim visits (**login CSRF**, or response
+injection). The victim is now signed in as mallory, and whatever they upload or type lands in
+her account. IdP-initiated SSO has no `InResponseTo`, so it loses this defence and the
+unsolicited-response one: disable it, or keep a strict replay cache and a confirmation step.
+`federation.py` attacks both ACS implementations:
 
 | Attack | `naive_acs` | `acs` |
 |---|---|---|
 | **Signature wrapping**: keep mallory's genuine signed assertion, put a forged CEO assertion first | logged in as acme's CEO | rejected: exactly one assertion allowed |
 | **Another tenant's IdP** asserts `ceo@acme.com` (mallory-inc admins control their own IdP) | logged in as acme's CEO (linked by email) | a separate account in mallory-inc, email dropped as unverified |
-| Replay, wrong audience, wrong recipient, expired, tampered, unsolicited | replay accepted | all rejected |
+| **Login CSRF**: mallory's own valid response, posted from the victim's browser | victim signed in as mallory | rejected: InResponseTo belongs to another browser session |
+| Replay, wrong recipient, unsolicited (no or unknown `InResponseTo`) | **accepted** (it checks none of them) | rejected |
+| Wrong audience, expired, tampered | rejected | rejected |
 
 Somorovsky et al. (USENIX Security 2012) found signature-wrapping flaws in 11 of 14 SAML
 frameworks they analysed: the verifier and the business logic read different parts of the
@@ -414,8 +428,9 @@ their IdP.
 **Provisioning: JIT vs SCIM.** JIT creates the account at first sign-in from the assertion's
 attributes; it never hears about leavers. SCIM 2.0 (RFC 7643/7644, 2015) lets the IdP push
 create, update and `active: false` to your API. `lifecycle_simulation()`: 1,000 employees, 15%
-annual attrition, 70% of them app users signing in on 60% of days, 30-day rolling sessions, 20% of
-app users holding a one-year personal API token; mean of 10 seeds:
+annual attrition, 70% of them app users signing in on 60% of days, sessions that end after 30
+days idle (leavers stop using the app, so a leaver's last session dies 30 days after their last
+sign-in), 20% of app users holding a one-year personal API token; mean of 10 seeds:
 
 | Mode | Leavers with accounts | Orphaned accounts | Still able to get in 1 h after leaving | Mean / worst access after leaving |
 |---|---|---|---|---|
@@ -425,6 +440,11 @@ app users holding a one-year personal API token; mean of 10 seeds:
 Disabling the user in the IdP stops *new* sign-ins only: app sessions and API tokens minted earlier
 live on. JIT is fine for creation; deprovisioning needs SCIM (or at least short sessions, API tokens
 tied to the SSO identity and a nightly reconciliation). Orphans also keep consuming paid seats.
+The table is the *optimistic* JIT case: a leaver who keeps using a **sliding** session (each
+request pushes the idle deadline out) never hits the idle timeout, so without SCIM their access
+ends only at the session's **absolute maximum lifetime**. Always set one (e.g. 12 h to 7 days,
+then a fresh SSO round trip that the disabled IdP account fails); an idle timeout alone is not a
+bound.
 **When not to:** consumer products use social login (OIDC) and self-service accounts; build SAML,
 SCIM and per-tenant IdPs when enterprise customers ask, typically behind an identity broker that
 speaks both protocols.
@@ -930,7 +950,10 @@ stopped trusting tokens signed with it (case 19.9). Every security dependency ne
 cache (red) every request fails from the first second; a 1-hour TTL (orange) only delays the cliff
 by what is left of its TTL; stale-if-error (green) is flat at 0 until TTL + stale runs out (the
 dotted line, ~24.5 h), then degrades. Right, the CA outage a fleet survives is $(1-r)L$: lines are
-the formula, circles a simulated fleet of 5,000 certificates.
+the formula, circles a simulated fleet of 5,000 certificates. The 1-hour line is SPIRE's default
+X.509-SVID lifetime and the 24-hour line Istio's default workload certificate, so renewing at
+half-life (the SPIRE agent's default) a SPIRE fleet rides out a 30-minute CA outage and an
+Istio mesh 12 hours.
 
 **Make the plane itself resilient.** Replicate authorization data per region and serve checks
 locally; run a backup path for token issuance (Microsoft started building one for Azure AD after a
@@ -1294,14 +1317,16 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     Exactly one assertion, and it is the element the signature references; issuer = the IdP of the
-    tenant whose login this is; signature; audience and recipient are yours; not expired;
-    `InResponseTo` matches an outstanding request once; assertion id not replayed. Signature
+    tenant whose login this is; signature; *then* `InResponseTo` names a pending, random request ID
+    issued to this browser session, consumed once (blocks unsolicited responses and login CSRF);
+    audience and recipient are yours; not expired; assertion id not replayed. Signature
     wrapping keeps a genuinely signed element and adds a forged one where the business logic reads:
     `naive_acs` logs mallory in as the CEO, `acs` rejects it.
 
     **Follow-up:** You use a popular SAML library. Are you safe? — Safer, not safe: configure it
-    strictly (signed assertions required, exact audience, no IdP-initiated logins unless needed)
-    and keep it patched. In 2012 Somorovsky et al. found wrapping flaws in 11 of 14 frameworks.
+    strictly (signed assertions required, exact audience, no IdP-initiated logins unless needed,
+    request IDs tied to the browser session) and keep it patched. In 2012 Somorovsky et al.
+    found wrapping flaws in 11 of 14 frameworks.
 
     </details>
 
@@ -1535,7 +1560,9 @@ Answer each one out loud in under two minutes, then open the answer.
    check catches it, and why does it need cyclic random worlds to fail?
    <details><summary>Observed</summary>
 
-   "cached Check returns the same answers" fails: 2 wrong answers among 34,988 cache hits. Only a
+   "cached Check returns the same answers" fails, and only it: a handful of wrong answers among
+   ~35,000 cache hits (12 and 8 in two runs; the count varies between processes because Python
+   salts string hashes, which changes set iteration order and so which cut is hit first). Only a
    cycle produces a cut, and only a cut produces a tainted `False`; in an acyclic world the
    broken cache is never wrong.
 
@@ -1545,38 +1572,71 @@ Answer each one out loud in under two minutes, then open the answer.
    the ciphertext is shorter than 16 bytes. Which bit-flip counts change?
    <details><summary>Observed</summary>
 
-   The bit-flip check drops from 840/840 to 568/840: every one of the 272 flips of the 2-byte
-   message's ciphertext and tag is silently accepted, while the 39-byte message is still fully
-   protected. A test suite with only long messages would never notice (this one did not, until
-   the short message was added).
+   The bit-flip check drops from 840/840 to 568/840 (the only failing line): every one of the
+   272 flips of the 2-byte message's ciphertext and tag is silently accepted, while the 39-byte
+   message is still fully protected. A test suite with only long messages would never notice
+   (this one did not, until the short message was added).
 
    </details>
 
 4. **Pepper.** Add an optional pepper (HMAC of the password under a key held outside the user
    store) to `passwords.py`; check that a stolen `rows` dict without the pepper cracks nothing.
+   Success criteria: the two section-1 verify lines still pass (40/40 accepted, 120/120
+   rejected); the wordlist attack of "salting turns one pass over the wordlist into one pass PER
+   USER" recovers every weak password with the pepper and **0** without it; the encoded string
+   carries a pepper id, so a row under pepper v1 still verifies after v2 is added and is
+   rehashed under v2 on its next login.
 5. **Denylist.** Add a `jti` denylist to `tokens.verify` that expires entries at token `exp`; check
    instant revocation and that its size stays ≤ revocations/s × TTL.
+   Success criteria: a revoked token is rejected on the very next request (exposure 0 s, vs the
+   ~450 s = TTL/2 of "revocation exposure ..." for a 900-s token); at 1 revocation/s and a 900-s
+   TTL the peak size is ≤ 900 entries and returns to 0 once the last revoked token expires.
 6. **Benign reuse.** Give `RefreshTokenService` a 10-second reuse grace that returns the same
    successor token; check that a lost response no longer revokes the family while a replay after
    60 s still does.
+   Success criteria: over 1,000 simulated lost responses retried within 10 s, 0 families revoked
+   and every retry gets the *same* successor; 1,000 of 1,000 replays at 60 s revoke the family;
+   the existing "refresh rotation: reusing an old token revokes the whole family" line passes.
 7. **Reverse index.** Implement `lookup_resources(user, relation, namespace)` ("which docs can
    carol view?") and check it against `brute_force`.
+   Success criteria: identical sets for every (user, relation) in the 80 random cyclic worlds
+   of section 3 (the same 21,024 questions "Check == brute-force least fixpoint" asks); and
+   fewer `_check` calls than "Check every doc in the namespace" on a 1,000-doc namespace
+   (report both counts).
 8. **Signed tree heads.** Sign `MerkleLog` roots with `ToyRSA` and write a `Monitor` that keeps the
    last head and rejects any new head without a valid consistency proof; add a check with a forked
    log.
+   Success criteria: 100 honest appends accepted, each consistency proof ≤ 2⌈log₂ n⌉ hashes
+   (the check's proofs reach at most 7 for n ≤ 64); a fork that rewrites one past entry is
+   rejected at the first head the monitor sees after the split (detection delay: 1 head), and a
+   head with a bad signature is rejected before any proof is fetched.
 9. **Adaptive attacker.** Make the stuffing attacker throttle each IP below the per-IP limit and
    rotate user agents; measure how many IPs it needs for the same throughput, and which defence
    still detects it.
+   Success criteria: reference from `python security/abuse.py`: with 100 IPs the per-IP limit
+   lets ~60 attempts per IP through in 6 h (6,061 reached the hash), so 60,000 attempts need
+   **≥ ~1,000 IPs**; at 20,000 IPs the per-IP limit stops nothing (578 compromised, as with no
+   defence), and only the breach check (96) and the global failure-ratio challenge (32,
+   18,100 attempts reaching the hash) still bite. Your adaptive run should reproduce that
+   ordering; rotating user agents must change none of these numbers (no defence keys on them).
 10. **OIDC at the front door.** Add `oidc_login()` to `federation.py`: validate an ID token
     (signature with the tenant IdP's keys fetched through `degraded.Cache`, `iss`, `aud` = your
     client id, `nonce` bound to the browser session, `exp`) and add checks that the OIDC
     equivalents of section 8's attacks fail: wrong `aud`, a replayed `nonce`, a token from another
     tenant's issuer, and a key the cache has not seen yet (refetch once, then reject).
+    Success criteria: 20/20 legitimate logins succeed across two tenants; all four attacks
+    rejected with distinct reasons; an unknown `kid` causes exactly **1** JWKS refetch, not one
+    per request (count fetches over 100 such tokens); a negative control that skips the `nonce`
+    check accepts the replay.
 11. **Design.** A one-page design doc (template in [`../principal/`](../principal/)) for
     authorization in a document-collaboration product with 100 million users: data model,
     consistency (zookies), caching, nesting limits, latency SLO, migration from per-service ACLs.
     Success criteria:
-    - Check QPS and tuple storage estimated step by step, within 2x of your stated assumptions.
+    - Check QPS and tuple storage estimated step by step. Reference: 20 M daily users × 30
+      document opens × ~5 checks per open (the doc, its folder, list filtering) = 3 × 10^9
+      checks/day ≈ 35k/s average, **~100k/s at a 3x peak**; 100 M users × 200 documents ×
+      ~5 tuples (owner, shares, parent) = **10^11 tuples ≈ 10 TB** at ~100 bytes with indexes,
+      before replication. For the same assumptions you should land within ±50%.
     - Names the consistency trade-off (zookies vs always-fresh checks) with the latency it costs.
     - A nesting or fan-out limit with the dispatch count it bounds (section 8's table).
     - What a Check does when the authorization service is down, per action (section 18).
@@ -1586,11 +1646,19 @@ Answer each one out loud in under two minutes, then open the answer.
     rotation schedule, BYOK, crypto-shredding on tenant deletion, and the incident plan for a
     compromised tenant key.
     Success criteria:
-    - KMS calls per second at peak computed from object counts and the DEK cache hit rate, against
-      a stated quota.
-    - \$/month for the KMS and the re-wrap jobs, with the arithmetic and price assumptions.
-    - Blast radius of one leaked tenant key and of one leaked root key, in tenants and bytes.
-    - Time for a crypto-shred to take effect, including every cache's TTL + stale window.
+    - KMS calls per second at peak computed from the key hierarchy and cache TTLs, against a
+      stated quota. Reference: with section 12's root → tenant key → DEK hierarchy, only tenant
+      keys go to the KMS; 1,000 tenants × 200 servers each caching an unwrapped tenant key for
+      5 minutes is at most 1,000 × 200 / 300 s ≈ **670 calls/s**, vs ~10^5 reads/s if every
+      object's DEK were unwrapped by the KMS.
+    - \$/month for the KMS and the re-wrap jobs, with the arithmetic and price assumptions
+      (e.g. ~\$1 per key-month and ~\$0.03 per 10,000 requests, AWS KMS list prices in 2024):
+      670/s × 2.6 M s ≈ 1.7 × 10^9 requests ≈ **\$5k/month** plus \$1k for 1,000 keys; a root
+      rotation re-wraps 1,000 tenant keys, not 5 PB (section 12's 320 bytes for 5 keys).
+    - Blast radius of one leaked tenant key (that tenant: ~5 TB on average) and of one leaked
+      root key (all 1,000 tenants, 5 PB).
+    - Time for a crypto-shred to take effect, including every cache's TTL + stale window (with
+      section 18's 5-minute cache and 6 hours of stale-if-error: up to ~6 h 5 min).
     - Behaviour during a 4-hour KMS outage, and the rollback plan for a bad rotation.
 
 ## 24. Resources

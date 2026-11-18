@@ -34,6 +34,11 @@ _END = object()  # sentinel: the stream may legitimately contain None
 
 
 def reservoir_sample(stream, k: int, rng: random.Random):
+    """Algorithm R (Vitter 1985): one pass over any iterable, returns a list of min(k, n) items.
+    Keeps the first k; item i (0-based, i >= k) replaces a uniformly chosen slot with
+    probability k / (i + 1), so every item ends up kept with probability k / n. Draw only from
+    `rng` (determinism). README section 9. Graded by probabilistic_check.py section 7:
+    "Algorithm R: every item kept with probability k/n"."""
     reservoir = []
     for i, x in enumerate(stream):
         if i < k:

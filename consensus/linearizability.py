@@ -65,7 +65,12 @@ class Verdict:
 
 
 def check_key(ops: List[Op], init=None) -> Verdict:
-    """Is this single-key history linearizable? DFS over (linearized set, value) with a memo."""
+    """Is this single-key history linearizable? DFS over (linearized set, value) with a memo.
+    Input: one key's ops (unanswered gets dropped, unanswered puts/CAS optional) and the initial
+    value. Returns Verdict(ok, states_explored, explanation, culprits = ops stuck at the deepest
+    point). Wing & Gong search with Lowe's memo; an op may go next only if invoked before every
+    pending op's response. README section 3; graded by check section 5 (vs brute force, the
+    anomaly lines) and the "client histories through Raft are linearizable" line."""
     ops = sorted((o for o in ops if not (o.kind == "get" and o.response is None)),
                  key=lambda o: o.invoke)   # an unanswered read constrains nothing
     resp = [o.response if o.response is not None else INF for o in ops]

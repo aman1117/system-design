@@ -377,13 +377,18 @@ Properties that matter in an interview:
 
 ### 6.2 Exposure logging, triggering and sample ratio mismatch
 
-**Why trigger.** If only 10% of assigned users ever reach checkout, analyzing all assigned users
-dilutes a 2% effect to 0.2%; since $n \propto 1/\delta^2$, you need **100x** the users. Log an
+**Why trigger.** If only $q = 10\%$ of assigned users ever reach checkout, analyzing all assigned
+users dilutes a 2% effect to 0.2%; since $n \propto \sigma^2/\delta^2$, intent-to-treat needs
+**100x the analysed users** (when the untriggered users add about as much variance as the
+triggered ones). Triggered analysis needs the original $n$ triggered users, but to collect them
+you still assign $n/q$ users, so the real saving is $1/q$ = **10x the traffic or duration**, not
+100x. It is "up to" $1/q$: untriggered users who never convert add little variance, which
+shrinks the intent-to-treat penalty toward the same $n/q$. Log an
 exposure where the experience diverges and analyze exposed users only.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
-| Intent-to-treat (all assigned) | Analyze everyone in the bucket | Unbiased by construction | Diluted: up to 100x more users | Small surfaces where everyone triggers |
+| Intent-to-treat (all assigned) | Analyze everyone in the bucket | Unbiased by construction | Diluted: up to $1/q$ more traffic (10x at $q$ = 10%) | Small surfaces where everyone triggers |
 | Exposure in treatment only | Log only when treatment code runs | Simple | No comparable control population: biased | Never |
 | **Triggered with counterfactual logging** | Both arms log at the same decision point ("would have seen the one-page checkout") | Unbiased and undiluted | Every arm must evaluate the trigger identically | **Default** |
 
@@ -405,9 +410,12 @@ evaluated differently in each arm; a mobile client logs exposures on the next se
 users return less.
 
 **Exact counts, not sketches.** A HyperLogLog with 2¹⁴ registers has 0.81% standard error
-([`probabilistic`](../probabilistic/) section 8), but with 4M units (2M per arm) the standard
-deviation of the treatment share is $\sqrt{0.25/4\text{M}} = 0.025\%$: a sketch is ~30x too coarse
-to detect the imbalances SRM is for. The NRT job therefore keeps exact keyed state per
+([`probabilistic`](../probabilistic/) section 8). With 4M units (2M per arm) the binomial noise
+of one arm's count is $\sqrt{4\text{M} \times 0.25} / 2\text{M} = 0.05\%$, **16x** finer than the
+sketch's 0.81%; propagated into the treatment share, two independent 0.81% errors give
+$0.5 \times 0.5 \times \sqrt{2} \times 0.81\% \approx 0.29\%$ against the share's own standard
+deviation $\sqrt{0.25/4\text{M}} = 0.025\%$, **~11x** too coarse. Either way (11–16x) the
+sketch's error swamps the imbalances SRM exists to detect. The NRT job therefore keeps exact keyed state per
 (experiment, unit): 3B pairs × 16 B ≈ 48 GB across the job's state backend.
 
 ### 6.3 The metric pipeline: batch for decisions, streaming for safety
@@ -635,8 +643,8 @@ storage \$0.02/GB-month; batch compute \$0.04/core-hour; CDN egress \$0.01/GB.
   costing 1% of revenue on 50% of traffic for 14 days loses
   \$10B × 14/365 × 0.5 × 1% ≈ **\$1.9M**, about 19 months of this platform's infrastructure.
   Guardrails and correct statistics pay for the platform many times over.
-- **Traffic.** Users per experiment are finite: CUPED (half the users) and triggering (up to 100x
-  fewer) double or multiply experiment capacity at no infrastructure cost.
+- **Traffic.** Users per experiment are finite: CUPED (half the users) and triggering (up to
+  $1/q$ less traffic, 10x when 10% of users trigger) double or multiply experiment capacity at no infrastructure cost.
 - **Wrong decisions.** A peeked, unpowered or SRM-broken "win" ships a null or negative change and
   teaches the organization to distrust experiments. That cost compounds.
 
@@ -822,8 +830,11 @@ storage \$0.02/GB-month; batch compute \$0.04/core-hour; CDN egress \$0.01/GB.
    purpose), so log the propensity of every assignment and check those instead; and naive means
    from adaptively collected data are biased, so any later analysis uses inverse-propensity
    weighting. Assignment keeps hashing for stickiness within a session, with allocation ranges that
-   move between config versions ([`probabilistic`](../probabilistic/) section 9 for the sampling
-   mechanics).
+   move between config versions: each version sets arm $k$'s share to the posterior probability
+   that it is best (draw from each arm's Beta(successes + 1, failures + 1) many times and count
+   wins; Russo et al., *A Tutorial on Thompson Sampling*, 2018), and the logged share is the
+   propensity. The same bandit-plus-propensity pattern drives new-item exploration in
+   [`29-recommendation-system.md`](29-recommendation-system.md) section 6.4.
 
    </details>
 

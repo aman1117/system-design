@@ -28,11 +28,11 @@ this README against a simulation.
 
 | File | What it teaches |
 |------|-----------------|
-| `estimate.py` | Units and formatters (`human_bytes`, `human_time`, `human_bits`) with their inverse `parse_quantity`; the classic and 2020s latency tables; `min_rtt_ms` (light in fiber); rules of thumb with their error; `servers_needed` (utilization target, zone loss, N+2); `usl`/`usl_peak` (Amdahl and the Universal Scalability Law); `Calc`, a recorded estimate, and three worked examples (`twitter_like`, `chat_app`, `video_site`). |
+| `estimate.py` | Units and formatters (`human_bytes`, `human_time`, `human_bits`) with their inverse `parse_quantity`; the classic and 2020s latency tables; `min_rtt_ms` (light in fiber); rules of thumb with their error; `servers_needed` (utilization target, N+2, and two zone-loss policies: survivors stay at the target, or may reach an `emergency_util`); `usl`/`usl_peak` (Amdahl and the Universal Scalability Law); `Calc`, a recorded estimate, and three worked examples (`twitter_like`, `chat_app`, `video_site`). |
 | `queue_sim.py` | `Dist` (exponential, deterministic, Erlang, hyperexponential, lognormal with a chosen cv); closed forms `mm1`, `erlang_c`, `mmc_wq`, `mg1_wq` (Pollaczek-Khinchine), `kingman_wq` and the inverse `max_load_for_slo`; two simulators: `fcfs_waits` (Lindley's recursion) and `event_sim` (event heap, FIFO/LIFO, integrates n(t) for Little's law). |
 | `tail.py` | `Leaf` (lognormal body + rare slow mode), `p_any_slow`, `fanout_quantile`, `fanout_sim`, `hedged_sim` (independent copies), `cluster_sim` (20 FCFS servers, hedging with an optional budget, the effective load `rho_eff` and per-slice latency so you can watch a hedge storm's backlog grow), and the naive p99 estimators used as negative controls. |
 | `availability.py` | The nines (`downtime`), `series`/`parallel`/`k_of_n`, block diagrams evaluated by formula (`availability`) and over all 2^n states (`brute_force`), `steady_state`, durability (`mttdl_exact`, `mttdl_approx`, `simulate_mttdl`) and correlated loss (`p_loss_random` vs `p_loss_copysets`). |
-| `estimation_check.py` | 31 checks in ~7 s: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
+| `estimation_check.py` | 32 checks in ~7 s: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
 | `queue_visual.py` | Terminal walkthrough: an M/M/1 queue event by event, a Gantt chart, Little's law checked on that run, the hockey stick, pooling. |
 | `make_figures.py` → `images/` | Draws the nine figures in this README from the code above (~60 s). |
 
@@ -210,16 +210,21 @@ cost** (storage, egress, or compute): that's where design effort should go.
 column below), and the capacity step is a function, not a guess:
 
 ```python
-# estimate.py
-def servers_needed(peak, per_server, target_util=0.7, zones=1, spares=2):
+# estimate.py (policy A by default; section 12 explains policy B)
+def servers_needed(peak, per_server, target_util=0.7, zones=1, spares=2, emergency_util=None):
     base = math.ceil(peak / (per_server * target_util))
-    if zones > 1:
-        base = zones * math.ceil(base / (zones - 1))   # survive losing a whole zone
-    return base + spares                               # N+2
+    if zones <= 1:
+        return base + spares                                   # N+2
+    if emergency_util is None:                                 # A: survivors stay at target
+        return zones * math.ceil(base / (zones - 1)) + spares
+    per_zone = max(math.ceil((base + spares) / zones),         # B: survivors may run hotter
+                   math.ceil(peak / ((zones - 1) * per_server * emergency_util)))
+    return zones * per_zone
 ```
 
-The check compares `servers_needed` with a brute-force search over 500 random cases (smallest
-multiple of `zones` that still carries peak after losing a zone).
+The check compares both policies with a brute-force search over 500 random cases each
+(smallest fleet, a multiple of `zones` for policy B, that still carries peak after losing a
+zone).
 
 ### 4.1 Example 1: a Twitter-like timeline service
 
@@ -702,8 +707,9 @@ configuration is an artifact of the run length, which is why the table refuses t
 **What to look at:** left, the independent-replica model: p99 and p99.9 stay around 20–50 ms
 for any hedge delay up to the p97 and jump back to ~1 s once the delay enters the slow mode,
 while the extra-request line falls from 50% (hedging at the median) to 1%. Right, the cluster
-with real queues: hedging halves the p99 at 20–40% load and still helps at 60–70%. From 80% the
-unbudgeted runs (red ×) are unstable: those points are wherever the 40,000-request run happened
+with real queues: hedging halves the p99 at 20–40% load and still helps at 60–70%. From 75% the
+unbudgeted runs (red ×) are unstable (the same threshold as the table above and the 5-seed
+scan below): those points are wherever the 40,000-request run happened
 to stop, not steady-state values. The green line (a **hedge budget** capping hedges at 5% of
 requests, the same idea as a retry budget in [`../reliability/`](../reliability/)) stays finite
 at every load; near saturation even budgeted hedging is slightly worse than none, because there
@@ -905,16 +911,46 @@ human or a bug deleting every replica at once. Replication faithfully replicates
    holds (section 7: with p99 queueing ≤ 5× the service time, one server may run at ~31%, a
    64-way pool at ~99%).
 2. **Utilization target** below that knee: 50–70% for latency-sensitive tiers, higher for batch.
-3. **Zone loss:** with $z$ availability zones, each zone must carry $1/(z-1)$ of peak, so total
-   capacity is $z/(z-1)$ of peak: **1.5×** for 3 zones, **2×** for 2.
+3. **Zone loss:** with $z$ availability zones, decide what the survivors may do when one zone
+   is gone. There are two defensible policies, and you must say which one you use:
+   - **Policy A, keep the SLO-safe utilization after losing a zone:** the $z - 1$ surviving
+     zones still run at the target, so total capacity is $z/(z-1)$ of the no-loss fleet:
+     **1.5×** for 3 zones, **2×** for 2 (`servers_needed(..., zones=z)`).
+   - **Policy B, accept an emergency utilization during a zone loss** (e.g. 85%, above the
+     target but below the knee, for the hours a zone is down): the fleet is the larger of
+     "headroom + spares" and "the survivors carry peak at 85%", spread evenly across zones
+     (`servers_needed(..., zones=z, emergency_util=0.85)`, the same rule as
+     `capacity.plan()` in [`../principal/`](../principal/) section 11).
 4. **N+2:** one spare for planned maintenance (a rolling deploy takes machines out) and one for
    an unplanned failure during that maintenance (a common industry convention, discussed in
    Google's SRE book).
 5. **Growth and seasonality:** forecast peak at the end of the procurement lead time, not today.
 
-The Twitter-like example: 69.4k peak read QPS ÷ (2,000 QPS × 0.6) = 58 servers; 3 zones →
-3 × ⌈58/2⌉ = 87; N+2 → **89**. 58 servers of work, 89 bought: the ~53% overhead is the price of
-surviving a zone outage at peak, and a good answer says which failure each spare covers.
+The Twitter-like example (policy A): 69.4k peak read QPS ÷ (2,000 QPS × 0.6) = 58 servers;
+3 zones → 3 × ⌈58/2⌉ = 87; N+2 → **89**. 58 servers of work, 89 bought: the ~53% overhead is
+the price of surviving a zone outage at peak *without leaving the SLO-safe utilization*, and a
+good answer says which failure each spare covers. Under policy B the same tier needs
+3 × max(⌈60/3⌉, ⌈69.4k/(2 × 2,000 × 0.85)⌉) = 3 × 21 = **63**.
+
+The two policies side by side, from `python estimation/estimate.py` (the check asserts 128 and
+90 and compares both policies with brute force):
+
+```
+Capacity after a zone loss: 50,000 QPS peak, 1,000 QPS/server, 60% target, N+2
+  3 zones: policy A (survivors stay at 60%)   128 servers, 58% busy after a zone loss
+           policy B (survivors may reach 85%)   90 servers, 83% busy after a zone loss
+  2 zones: policy A (survivors stay at 60%)   170 servers, 59% busy after a zone loss
+           policy B (survivors may reach 85%)  118 servers, 85% busy after a zone loss
+```
+
+Policy A: ⌈50k/600⌉ = 84; 3 × ⌈84/2⌉ = 126; + 2 = **128**. Policy B: headroom 84 + 2 = 86 →
+29 per zone; zone loss ⌈50k/(2 × 850)⌉ = 30 per zone → **90** (zone loss binds). Use **policy A**
+when the latency SLO must hold during a zone loss (user-facing tiers whose knee is close to the
+target, or when a zone outage can last days), and **policy B** when a few hours of degraded
+p99 during a rare zone outage is acceptable and 38 servers (42%) is real money; with policy B,
+pair it with load shedding and retry budgets, because 83% leaves little room for a retry storm.
+[`../principal/`](../principal/) section 11 and its question 7 show both (`plan()` defaults to B,
+`plan(policy="A")` gives A); interview designs must name the policy they use.
 
 **Scaling is not linear: Amdahl and the Universal Scalability Law.** `servers_needed` assumes
 per-server capacity is constant as you add servers. It is not when servers share something: a
@@ -953,7 +989,7 @@ coherence term that nobody had estimated.
 flowchart TD
     F["Forecast peak QPS<br/>growth + seasonality + events"] --> P["Per-server capacity<br/>open-loop load test at the SLO"]
     P --> U["Utilization target<br/>below the knee, 50-70 percent"]
-    U --> Z["Zone loss<br/>x z/(z-1)"]
+    U --> Z["Zone loss<br/>A: x z/(z-1)<br/>B: survivors at 85 percent"]
     Z --> N["N+2 spares"]
     N --> B["Buy / reserve<br/>lead time"]
     B --> M["Measure in production<br/>utilization, p99, saturation"]
@@ -1180,7 +1216,7 @@ Answer each one out loud in under two minutes, then open the answer.
    dependency multiplies concurrency.
 
    </details>
-5. [Senior] Derive the mean time in system of an M/M/1 queue.
+5. [Staff] Derive the mean time in system of an M/M/1 queue.
    <details><summary>Answer</summary>
 
    Balance λP_n = μP_{n+1} gives P_n = (1−ρ)ρ^n, so L = ρ/(1−ρ) and, by Little, W = 1/(μ−λ) =
@@ -1329,8 +1365,13 @@ Answer each one out loud in under two minutes, then open the answer.
 
     **Follow-up:** You promised 99.99% monthly and lost 6 minutes on day 1. What now? — The month's
     budget (4.32 min) is gone, so the error-budget policy applies: freeze risky launches and spend
-    engineering on the cause. Also check who was affected (one region? one customer?) and consider a
-    rolling 28-day window so one bad day does not dominate the calendar.
+    engineering on the cause. Also check who was affected (one region? one customer?). A rolling
+    28-day window does not shrink the bad day's weight: it removes the calendar reset (a bad day on
+    the 30th is forgiven two days later and one on the 1st blocks you for a month; in a rolling
+    window every incident counts for exactly 28 days), so the freeze lifts on a predictable date.
+    What limits one incident's weight is how you count it:
+    a request-based SLI (bad requests / total) charges a partial or one-region outage only for the
+    traffic it actually failed, where "minutes down" charges it in full.
 
     </details>
 17. [Principal] Leadership wants 99.95% for a service with 20 hard dependencies at 99.95% each. What do you
@@ -1392,8 +1433,9 @@ Answer each one out loud in under two minutes, then open the answer.
 21. [Senior] How many servers for 70k peak QPS at 2k QPS per server in 3 zones?
     <details><summary>Answer</summary>
 
-    At 60% target: 70,000 / 1,200 → 59; survive a zone loss: 3 × ⌈59/2⌉ = 90; N+2 → 92. State
-    the utilization target, zone policy and spares.
+    At 60% target: 70,000 / 1,200 → 59. Policy A (survivors stay at 60%, section 12): 3 × ⌈59/2⌉
+    = 90; N+2 → **92**. Policy B (survivors may reach 85%): 3 × max(⌈61/3⌉, ⌈70k/(2 × 2k ×
+    0.85)⌉) = 3 × 21 = **63**. State the utilization target, the zone policy and the spares.
 
     **Follow-up:** The 70k peak lasts one hour a day. Do you still run 92 servers all day? — For a
     stateless tier, run the base and autoscale into the peak. But zone loss at peak needs capacity
@@ -1482,31 +1524,85 @@ Answer each one out loud in under two minutes, then open the answer.
 1. **Break it (queueing).** In `queue_sim.fcfs_waits`, change `start = a if a > free else free`
    to `start = free`. Predict which check fails and why (the server may never idle), then run
    `estimation_check.py`.
+   <details><summary>Observed</summary>
+
+   7 of 32 lines fail, all in check section 2: "fast FCFS recursion == discrete-event simulator"
+   (max |diff| 5.1e+03), both M/M/1 lines (Wq −31,352 vs 1.00 at ρ = 0.5), "M/D/1 wait == half of
+   M/M/1", "M/G/1 with service cv = 2", "G/G/1 at rho 0.9 == Kingman" and "pooling" (its separate
+   M/M/1 side reports a wait of −10,440). With `start = free` a customer who arrives at an idle
+   server starts at the moment the server became free, i.e. *before it arrived*, so waits go
+   negative and the error accumulates with every idle period. The lines that only use `c > 1` (Erlang
+   C, `max_load_for_slo`) or `event_sim` (Little's law, LIFO) still pass: they never reach the
+   `c == 1` branch, which is why the recursion is checked against an independent simulator.
+
+   </details>
 2. **Break it (tail).** In `tail.p_any_slow`, use the union bound `min(1.0, p * n)`. Which
    fan-out row fails, by how much, and when is the union bound good enough?
+   <details><summary>Observed</summary>
+
+   One line fails: "P(fan-out hits a slow leaf) == 1 - (1 - p)^n", with n = 100 at 63.2% simulated
+   vs 100.0% from the bound; n = 1 and n = 10 are within tolerance (the exact value at n = 10 is
+   9.6%, the bound 10.0%). The bound counts the overlap of two slow leaves twice; its error is
+   about $(np)^2/2$, so it is fine while $np \lesssim 0.1$ and useless once $np$ approaches 1.
+
+   </details>
 3. **Break it (durability).** In `availability.mttdl_exact`, drop the `(repair[k] / fail[k]) * tau`
    term. Which checks fail? Say in one sentence what the term represents.
-4. **Extend: M/M/c/K.** Add a finite waiting room to `event_sim` (drop arrivals when full) and
-   check that the drop probability with no waiting room equals `erlang_b` within 2%.
-5. **Extend: priorities.** Add two non-preemptive priority classes to `event_sim`; verify the
-   load-weighted mean wait is unchanged (conservation law) and measure each class's p99.
+   <details><summary>Observed</summary>
+
+   Two lines fail: "MTTDL: absorbing Markov chain == Monte Carlo" (9.2 vs 79.0 in the accelerated
+   case) and "MTTDL ~ MTTF^3 / (3 MTTR^2)" (91.7 years vs 5.55e9 years at AFR 2%, MTTR 24 h). The
+   term is the time spent climbing back up after a repair wins the race: without it the model
+   assumes every failure is followed by the next one, i.e. repair never happens, which is why the
+   result collapses to roughly the sum of the three failure times.
+
+   </details>
+4. **Extend: M/M/c/K.** Add a finite waiting room to `event_sim` (drop arrivals when the system
+   holds K customers). Success criteria, each as a check over ≥ 100,000 arrivals: with no waiting
+   room (K = c) the drop fraction equals `erlang_b(c, a)` within 2% relative (**22.8%** for c = 4,
+   a = 3.2); M/M/1/10 at ρ = 0.8 drops $(1-\rho)\rho^{K}/(1-\rho^{K+1})$ = **2.35%** (±0.2 points);
+   and K = ∞ reproduces the existing M/M/4 line (Wq **0.746**, P(wait) **0.596**).
+5. **Extend: priorities.** Add two non-preemptive priority classes to `event_sim`. Success
+   criteria at ρ = 0.8 with half the load in each class (exponential service, mean 1): class 1
+   waits **1.33** and class 2 **6.67** (Cobham: $W_k = W_0/((1-\sigma_{k-1})(1-\sigma_k))$ with
+   $W_0 = 0.8$), both within 5%, and the load-weighted mean equals FCFS's **4.00** within 3%
+   (the conservation law); report each class's p99.
 6. **Extend: tied requests.** In `cluster_sim`, enqueue both copies and remove the other when one
-   starts service. Compare p99 and extra work with hedging at 30%, 70% and 85% load.
-7. **Extend: retries.** Add timeouts and up to 3 retries to `cluster_sim`; show that at 90% load
-   the system stays overloaded after the load drops (metastable), and that a 10% retry budget
-   recovers ([`../reliability/`](../reliability/)).
-8. **Extend: coordinated omission.** Write a closed-loop load generator for the M/M/1 simulator
-   and show its measured p99 is far below the open-loop p99 at the same throughput.
-9. **Extend: a fourth example.** Add `url_shortener()` to `estimate.py` (100 M new URLs/month,
-   100:1 reads, 10-year retention) and compare with
-   [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md).
+   starts service. Success criteria: extra work ≤ 1% at every load (a cancelled copy never
+   runs); stable at 85% load ($\rho_{\text{eff}} \le 0.86$ and mean latency growing < 2× over
+   the run, the same test as the budgeted-hedging check, where unbudgeted hedging reaches 1.70);
+   and a table of p99 at 30/70/85% next to section 9.4's no-hedge (19.2/46.2/72.4 ms) and hedged
+   (9.8/34.0/unbounded ms) rows, with one sentence on why tied requests cannot cut the
+   service-time tail at 30% load but do cut queueing at 85%.
+7. **Extend: retries.** Add timeouts and up to 3 retries to `cluster_sim`. Run 70% load, a 2 s
+   spike to 120%, then 70% again for 20 s. Success criteria: without a budget,
+   $\rho_{\text{eff}}$ stays above 1 for the rest of the run after the spike ends (metastable);
+   with a 10% retry budget, $\rho_{\text{eff}} \le 0.77$ (= 0.7 × 1.1) within 5 s after the spike
+   and the p99 returns within 2× of the pre-spike p99 (46.2 ms at 70% in section 9.4)
+   ([`../reliability/`](../reliability/)).
+8. **Extend: coordinated omission.** Write a closed-loop load generator (N threads, each waiting
+   for its response, then thinking for Z) for the M/M/1 simulator. Success criteria: with N = 1
+   and Z = 0.25 the throughput is **0.8** of capacity and the measured p99 is **ln 100 = 4.6**
+   service times (no request ever queues), while open loop at the same throughput gives
+   **23.0** (the check's M/M/1 p99 line): a 5× under-statement; show how N must grow before the
+   closed loop sees any of the queue.
+9. **Extend: a fourth example.** Add `url_shortener()` to `estimate.py` with
+   [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md)'s assumptions (100 M
+   new links/day, 100 clicks per link, ×3 peak, 500 B per stored link, 200 B per click event).
+   Success criteria: the `Calc` rows reproduce the interview's numbers within 1%: **1,157**
+   writes/s average and ~**3,500** peak, **115,741** redirects/s average and ~**350,000** peak,
+   **50 GB/day** of links and **2 TB/day** of click events; add a check like "worked examples ==
+   hand arithmetic".
 10. **Design: an LLM endpoint.** For [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md):
     1,000 requests/s at peak, 2 s mean generation, 8 concurrent sequences per GPU replica, p99
     queueing ≤ 1 s. Size the fleet with Little's law and `max_load_for_slo`, and write a one-page
     design doc with the templates in [`../principal/`](../principal/).
     Success criteria:
-    - Little's law gives ~2,000 sequences in flight (1,000/s × 2 s), i.e. ~250 replicas' worth
-      of slots before headroom; your fleet is within 2× of the `max_load_for_slo` answer.
+    - Little's law gives ~2,000 sequences in flight (1,000/s × 2 s), i.e. 250 replicas' worth
+      of slots before headroom. `max_load_for_slo(8, 2.0, 1.0)` gives **2.07 requests/s per
+      replica** (52% busy) if each replica queues its own requests, i.e. **485 replicas**; one
+      shared queue across the fleet (an M/M/c with c = 8R) needs only **252** (99% busy). Your
+      answer reproduces both numbers and says which dispatch your router really implements.
     - Names the trade-off between batch size (throughput per GPU) and per-token latency.
     - States \$/month with the arithmetic (replicas × GPU \$/hour × 730 h) and one lever that cuts it.
     - Covers a zone or region loss: how many replicas survive and whether the 1 s queueing SLO
@@ -1516,7 +1612,8 @@ Answer each one out loud in under two minutes, then open the answer.
     `availability()` and `brute_force()`, find the shared dependencies, and choose which calls to
     make soft (cached, async, degradable) to reach 99.95%.
     Success criteria:
-    - The all-hard baseline availability is computed and matches `brute_force()` exactly.
+    - The all-hard baseline is computed and matches `brute_force()` exactly (12 independent
+      services at 99.95% each give 0.9995^12 = **99.40%**, ~52 h/year down, before any sharing).
     - At least one shared dependency is modelled once (not as independent copies) and its effect
       quantified.
     - The final design reaches ≥ 99.95% in the model, and each soft call names its degraded

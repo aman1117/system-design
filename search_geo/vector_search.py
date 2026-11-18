@@ -131,19 +131,21 @@ class HNSW:
 
     # ---------------------------------------------------------------- Algorithms 3 and 4
     def select_neighbors(self, base: Vector, candidates: List[Hit], m: int,
-                         layer: int) -> List[Hit]:
-        """Pick at most m neighbours for `base` from (distance, id) candidates.
-
-        Simple (Algorithm 3): the m closest. Heuristic (Algorithm 4): take candidates
-        closest-first and keep e only if it is closer to `base` than to every neighbour kept
-        so far. A candidate that is nearer to an already-kept neighbour is reachable through
-        it, so its slot goes to a different direction: links span clusters instead of
-        all pointing into the nearest one."""
+                         layer: int, exclude: Optional[int] = None) -> List[Hit]:
+        """Pick at most m neighbours for `base` (node id `exclude`, if it is already in the
+        graph) from (distance, id) candidates; returns <= m (distance, id) hits, never `exclude`.
+        Simple (Algorithm 3): the m closest. Heuristic (Algorithm 4): closest-first, keep e
+        only if it is closer to `base` than to every neighbour kept so far (a candidate nearer
+        to a kept neighbour is reachable through it, so the slot goes to a new direction).
+        README 8.3; graded by vector_check.py sections 1-2 (degree caps, heuristic, no self-loops)."""
         if not self.heuristic:
-            return sorted(candidates)[:m]
-        work = list(candidates)
+            return sorted(h for h in candidates if h[1] != exclude)[:m]
+        work = [h for h in candidates if h[1] != exclude]
         if self.extend_candidates:
+            # base's own id is a neighbour of its neighbours: never let it link to itself
             seen = {i for _, i in work}
+            if exclude is not None:
+                seen.add(exclude)
             for _, i in candidates:
                 for e in self.links[i][layer]:
                     if e not in seen:
@@ -191,8 +193,8 @@ class HNSW:
                     if len(conn) > cap:                         # shrink i's connections
                         base = self.vectors[i]
                         cands = [(self._dist(base, self.vectors[j]), j) for j in conn]
-                        self.links[i][layer] = [j for _, j in
-                                                self.select_neighbors(base, cands, cap, layer)]
+                        self.links[i][layer] = [j for _, j in self.select_neighbors(
+                            base, cands, cap, layer, exclude=i)]
             ep = found
         if level > self.top:
             self.entry, self.top = node, level
