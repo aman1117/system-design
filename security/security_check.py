@@ -173,12 +173,12 @@ def check_tokens():
     none_tok = tk.forge_alg_none(evil, "r1")
     conf_tok = tk.forge_key_confusion(rsa.public_pem(), evil, "r1")
     naive = (tk.naive_verify(none_tok, ring, now)[0], tk.naive_verify(conf_tok, ring, now)[0])
-    ours = (tk.verify(none_tok, ring, now, "billing")[0],
-            tk.verify(conf_tok, ring, now, "billing")[0])
+    ours = (tk.verify(none_tok, ring, now, "billing"), tk.verify(conf_tok, ring, now, "billing"))
     report("negative control: alg=none and HS256-with-the-RSA-public-key forge admin tokens "
            "against the naive verifier", naive == (True, True), "both accepted")
-    report("pinned algorithm per kid rejects both forgeries", ours == (False, False),
-           "alg does not match the key")
+    report("pinned algorithm per kid rejects both forgeries",
+           (ours[0][0], ours[1][0]) == (False, False),
+           ", ".join(sorted({reason for _, reason in ours})))
     other = tk.issue(ring, tk.access_claims("bob", "billing", now))
     report("negative control: naive verifier accepts a 'billing' token at the 'admin' service",
            tk.naive_verify(other, ring, now)[0] and not tk.verify(other, ring, now, "admin")[0],

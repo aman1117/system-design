@@ -41,8 +41,8 @@ publish every fetch result to downstream indexers.
 | Non-functional | Target |
 |---|---|
 | Throughput | ~3,900 pages/s sustained, capacity 6,000 |
-| Politeness | 0 violations of robots.txt; ≤ 1 concurrent connection and an adaptive delay per host |
-| Freshness | the top 100M pages refetched within 24 h (needs negotiated rates for hosts owning > ~43k of them, section 2); median page within 30 days |
+| Politeness | 0 violations of robots.txt; ≤ 1 concurrent connection and an adaptive delay per host (negotiated hosts: their agreed concurrency, e.g. 12) |
+| Freshness | the top 100M pages refetched within 24 h (needs negotiated rates for hosts owning > ~8k of them at the 1 s mean fetch time, ~43k only for instant responders, section 2); median page within 30 days |
 | Durability | a fetched page is never lost once acknowledged (it is the input to everything downstream) |
 | Discovery latency | a new URL from a frequently crawled page fetched within minutes if important |
 
@@ -109,7 +109,8 @@ pages, even allowed 10 requests/s, takes $10^{8} / 10 = 10^{7}$ s = **116 days**
 **Freshness versus the per-host rate.** The default policy caps any host at
 $86{,}400 / 2 = 43{,}200$ fetches/day even when it answers instantly, and at
 $86{,}400 / 11 \approx 7{,}900$/day at the 1 s mean. The NFR "top 100M pages within 24 h" is
-therefore infeasible for any host that owns more than ~43k of those pages: a site with 1M of
+therefore infeasible for any host that owns more than ~8k of those pages at the 1 s mean (~43k
+only for a host that answers instantly): a site with 1M of
 them needs $10^{6} / 86{,}400 \approx 12$ fetches/s, about 130x its default rate. Big hosts get
 **negotiated per-host rates** (an allow-list entry with an agreed requests/s and concurrency,
 e.g. 12/s with $L = \lambda W = 12$ connections at 1 s, backed off automatically on 429/5xx or

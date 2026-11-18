@@ -232,11 +232,14 @@ row and the outbox row all live on the shard that owns the key, so every intake 
 transaction and each shard runs its **own outbox relay** to Kafka (re-keyed by `user_id` there;
 order across producers for one user is not needed, aggregation uses timestamps). Sizing, with a
 labelled assumption of ~10 k such three-insert transactions/s per primary at target utilization
-(group commit on NVMe; benchmark yours): \text{k} / 10\text{k} = 30$ → **32 shards** (a power
-of two to split later), primary + 2 replicas = 96 nodes. Storage is short-lived: ~5 B
+(group commit on NVMe; benchmark yours): $300\text{k} / 10\text{k} = 30$ → **32 shards** (a power
+of two to split later), primary + 2 replicas = 96 nodes. A commit waits for one
+**semi-synchronous replica's ack** before the API returns 202; with asynchronous replication a
+primary loss would drop requests that were already acknowledged. The ~10 k/s per primary assumption
+includes that extra intra-AZ round trip, which group commit amortizes across a batch. Storage is short-lived: ~5 B
 requests/day × ~800 B for the three rows ≈ 4 TB/day, ~125 GB per shard, dropped by hourly
 partition after the 24 h idempotency window (the 30-day log lives in Cassandra). A 10-minute Kafka
-outage parks \text{k} \times 600 \approx 180$ M outbox rows (~110 GB, ~3.4 GB per shard),
+outage parks $300\text{k} \times 600 \approx 180$ M outbox rows (~110 GB, ~3.4 GB per shard),
 which the relays drain in minutes. Campaigns can skip this path (their key
 `(campaign_id, user_id)` is deterministic, so the campaign service publishes its checkpointed
 expansion straight to the bulk topic and the orchestrator's dedupe catches replays), cutting
@@ -309,7 +312,10 @@ flowchart LR
 sequenceDiagram
     participant PR as Producer
     participant API as Notification API
+    participant DB as Intake SQL shard
+    participant R as Outbox relay
     participant K as Kafka high
+    participant L as Log writers
     participant O as Orchestrator
     participant C as Policy caches
     participant Q as Push queue
@@ -317,9 +323,13 @@ sequenceDiagram
     participant AP as APNs
     participant F as Feedback ingest
     PR->>API: POST notification, Idempotency-Key
-    API->>API: idempotency check, then log row, key and outbox row in one transaction
+    API->>DB: one single-shard txn: key, request row, outbox row
+    DB-->>API: committed, semi-sync replica acked
     API-->>PR: 202 ntf_01JD
-    API->>K: event keyed by user_id
+    R->>DB: poll this shard's outbox
+    R->>K: event keyed by user_id, then mark outbox row sent
+    K->>L: consume
+    L->>L: write 30-day log row in Cassandra
     K->>O: consume
     O->>C: prefs, suppression, freq cap, devices of user 42
     C-->>O: push on, 2 iOS devices, cap ok, not quiet hours
@@ -591,8 +601,9 @@ compute **\$500/box-month**; storage node **\$1,500/month** for ~4 TB of data; o
 | Redis (dedupe, caps, policy caches) | ~1.5 TB RAM × \$10/GB | 15,000 |
 | Logs + inbox (hot) | (225 + 180) TB / 4 TB ≈ 100 nodes × \$1,500 | 150,000 |
 | Archive | 225 TB × \$23/TB | 5,000 |
+| OTP hedging (duplicate SMS, section 6) | ~5% × \$2.4 M | 120,000 |
 
-Total ≈ **\$4.3 M/month, ~90% of it SMS and email**. Levers, in order:
+Total ≈ **\$4.45 M/month, ~90% of it SMS and email**. Levers, in order:
 (1) **channel policy**: push or in-app first, email for digests, SMS only for OTP fallback; moving
 half the OTPs to push or passkeys saves ~\$1.2 M/month; (2) **SMS fraud controls** (pumping can
 multiply SMS spend overnight); (3) **email volume**: digests and frequency caps instead of

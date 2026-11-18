@@ -96,7 +96,7 @@ current system blocks 75% of fraud by value with 50% precision.
 | Decision log | 65M × 4 KB (300 features, versions, reasons) | **260 GB/day, 95 TB/year** |
 | Fraud attempted | 0.3% × 65M = 195k/day × \$60 | **\$11.7M/day** |
 | Fraud that gets through | 25% × 195k = 48,750/day × (\$60 + \$15 dispute fee) | **\$3.7M/day ≈ \$110M/month**, mostly borne by merchants |
-| Legitimate attempts blocked | 146k fraud blocks at 50% precision → 146k good customers × \$60 | **\$8.8M/day** of good volume declined (some retry and succeed) |
+| Legitimate attempts blocked | 146k fraud blocks at 50% precision → 146k good customers × \$60 | **\$8.8M/day** of good *volume* declined (some retry and succeed); at the 30% retail margin of 6.4 the merchants' lost margin is **~\$2.6M/day** |
 | Labels per day | ~49k fraud disputes (the fraud you *missed*) + early warnings + ~2k reviewer verdicts | ~50k positives/day, weeks late |
 | Training set | 60 days × (50k positives + 1% of 65M negatives = 650k) = 42M rows × 4 KB | **~170 GB**: trains in hours |
 | Manual review | 0.01% of attempts = 6,500 cases/day × 3 min = 325 h/day ÷ 8-hour shifts | **~41 reviewers per day, ~60 on staff** |
@@ -109,8 +109,11 @@ current system blocks 75% of fraud by value with 50% precision.
 2. **Short windows fit in RAM (65 GB), long windows do not (2 TB).** That split is the
    architecture of the feature store (6.1): synchronous in-memory counters for windows up to a
    day, a streaming job feeding an SSD store for 30 days.
-3. **False declines cost as much as fraud prevented** (\$8.8M/day each way at 50% precision).
-   The threshold is a money decision that depends on amount and merchant margin (6.4), not an
+3. **False declines equal fraud prevented in volume, not in cost.** At 50% precision the system
+   blocks \$8.8M/day of fraud and \$8.8M/day of good sales. Blocked fraud saves ~\$11M/day (amount
+   plus the \$15 dispute fee); a declined good sale costs its margin, ~\$2.6M/day at 30% (plus the
+   platform's fee and the customer's goodwill), and up to ~\$7.9M/day for 90%-margin digital goods.
+   So the threshold is a money decision that depends on amount and merchant margin (6.4), not an
    ML hyperparameter.
 4. **Labels are few, late and only for what you allowed.** The training set is tiny (170 GB);
    label *timing* and *selection* are the constraints (6.2, 6.3).
@@ -193,8 +196,9 @@ have their labels. **Review:** `POST /v1/reviews/{case_id}/resolve` with `{"verd
 payment_attempts (Kafka, by entity hash)  attempt_id, merchant_id, amount, currency, card_fp, bin, customer_id,
                                           email_hash, device_id, ip, shipping_hash, flow, event_time
 hot_counters (RAM KV, 3 replicas)         "card:fp_91" -> {count, amount} per bucket: 10 s x 6, 1 min x 60, 1 h x 24;
-                                          small exact distinct sets (<= 32 ids), then an HLL
-long_features (SSD KV)                    "card:fp_91" -> 30 daily buckets of count and amount, HLLs for distinct counts,
+                                          distinct ids: the 32 most recent (id_hash, last_seen) pairs
+long_features (SSD KV)                    "card:fp_91" -> 30 daily buckets of count and amount, one HLL per daily
+                                          pane for distinct counts (merged by register max over the window),
                                           profile (first_seen, dispute_count_asof)
 decisions (Kafka -> lakehouse, append-only) decision_id, attempt_id, ts, features[~300], model_version, rules_version,
                                           rules_fired, p_fraud, action, propensity, degraded, reasons
@@ -367,11 +371,23 @@ backfills and reason texts all use that definition, which is why the definition 
 the hot path, the stream job and the backfill, the pane idea of
 [`stream_processing`](../stream_processing/) section 8.
 
-**Distinct counts.** "Distinct cards per device in 24 h" is compared with small thresholds (> 5),
-so keep an exact set up to 32 ids and switch to a HyperLogLog beyond that
-([`probabilistic/hll.py`](../probabilistic/hll.py), sparse mode first): with $p = 10$ it is 1,024
-six-bit registers, 768 bytes, standard error $1.04/\sqrt{1024} = 3.25\%$. Past 32 the precise
-value changes no decision, so the approximation is free where it applies.
+**Distinct counts.** "Distinct cards per device in 24 h" is a *sliding* window, and that rules out
+a single HyperLogLog: an HLL register remembers the maximum it has seen and cannot forget a card
+whose last use slid out of the window, so the count only grows. Two constructions work:
+
+- **Exact, with timestamps (hot path):** keep each id with its `last_seen` time, updated on every
+  attempt; the count over any window $W$ is the number of entries with `last_seen` > now − $W$.
+  Rules compare with small thresholds (> 5), so cap the map at the **32 most recently seen** ids
+  (evict the oldest `last_seen`): the evicted ids are the ones that leave every window first, so
+  the map reports exactly $\min(32, \text{true distinct count})$ for any window up to 24 h, in
+  32 × 12 B ≈ 384 B per key. Past 32 the precise value changes no rule.
+- **HLL panes (long windows and large counts):** one HyperLogLog per time pane (hourly for 24 h,
+  daily for 30 days), and the window's count is the register-wise max of the live panes; expired
+  panes are dropped whole ([`probabilistic/hll.py`](../probabilistic/hll.py), sparse mode first).
+  With $p = 10$ each pane is 1,024 six-bit registers, 768 bytes, standard error
+  $1.04/\sqrt{1024} = 3.25\%$, so 30 daily panes are ~23 KB per key; the window spans $W$ to $W$
+  plus one pane, the same pane semantics as the counters above. Only the stream-fed long windows,
+  and the few hot keys a model wants magnitudes for beyond 32, pay for panes.
 
 **Hot keys and regions.** A merchant under a card-testing attack is one hot entity; a RAM shard
 absorbs thousands of increments per second, but the stream job salts the merchant key and merges
@@ -683,11 +699,13 @@ RAM at \$10/GB-month, object storage at \$0.023/GB-month, cross-AZ transfer at \
 | Fraud that gets through (borne mostly by merchants) | \$3.7M/day × 30 | ~110,000,000 |
 
 Infrastructure is a rounding error: \$35k against \$110M of fraud and ~\$260M/month of good
-payments declined (\$8.8M/day). **The levers are decisions, not machines:**
+payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant margin at 30%).
+**The levers are decisions, not machines:**
 
 1. **Precision at the same recall.** Raising block precision from 50% to 60% cuts false
    positives from 146k to $146\text{k} \times 0.4 / 0.6 \approx 97\text{k}$ a day: ~49k more good
-   customers served, **~\$2.9M/day** of sales, more than six years of this infrastructure bill.
+   customers served, **~\$2.9M/day** of sales and ~\$0.9M/day of merchant margin at 30%: one
+   day of that margin is more than two years of this infrastructure bill.
 2. **Per-merchant thresholds** from the expected-cost rule (6.4) instead of one global cut.
 3. **Challenge instead of block** in the middle band where 3-D Secure is available.
 4. **Review capacity** where it pays: high amounts, delayed capture.
@@ -703,7 +721,7 @@ payments declined (\$8.8M/day). **The levers are decisions, not machines:**
 | Data & storage | A features table recomputed nightly | Online feature store with streaming windows, decision log, labels table | Hot/long split sized from state arithmetic; the decision log (features, versions, propensities) as the training set and audit trail; one feature definition compiled to three paths |
 | Scaling | Bigger model servers | Partition counters by entity, hot keys, edge limits before scoring | Shed by tier under attack; graph features in batch; region-local counters with CRDT merges instead of cross-region calls |
 | Failure handling | Fail open | Fallback model, deadlines | Per-tier fail-open/closed chosen in advance, never attacker-selectable; degraded mode tightens limits; training refuses abnormal label partitions |
-| Cost / operability | Server count | Infra bill, reviewer count | Infra is ~\$35k against \$110M of fraud and \$260M of false declines; precision and thresholds are the levers |
+| Cost / operability | Server count | Infra bill, reviewer count | Infra is ~\$35k against \$110M of fraud and \$260M of falsely declined sales (~\$79M of lost margin) a month; precision and thresholds are the levers |
 | Evolution | Retrain monthly | Weekly retraining, shadow mode | Three speeds (rules minutes, fast model days, main model weekly with maturity weighting); exploration data to escape the feedback loop |
 
 **Principal-only insights**
@@ -714,7 +732,7 @@ payments declined (\$8.8M/day). **The levers are decisions, not machines:**
    history before a model can use it.
 2. **Thresholds are a P&L decision, owned by product and risk, not by the model team.**
    $p^* = mA/(mA + A + F)$ moves with margin and amount; calibration is therefore an SLO, and ten
-   points of precision are worth \$2.9M/day here.
+   points of precision are worth \$2.9M/day of good sales (~\$0.9M/day of margin) here.
 3. **Time is the enemy twice.** Features seconds late miss bursts, labels weeks late bias
    training toward "new attacks are safe". The answer is architectural: synchronous short
    windows, maturity-aware training, and a three-speed defence.
@@ -875,6 +893,7 @@ payments declined (\$8.8M/day). **The levers are decisions, not machines:**
    payee (a mule account), so features shift to the receiving side: distinct payers per payee in
    24 hours (an account receiving from 40 strangers in a day stands out against a typical one or
    two), payee account age, first-time payee for this payer, with HyperLogLog distinct counts
+   kept as hourly panes and merged over the 24 h window (a single HLL cannot expire a payer, 6.1)
    from [`probabilistic`](../probabilistic/). The decision flips from "block or allow now" to
    holds, delays and warnings for new payees above a threshold, because nothing can be reversed.
    Where regulation makes the payment provider reimburse scam victims (the UK introduced mandatory

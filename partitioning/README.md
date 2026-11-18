@@ -1331,8 +1331,8 @@ Answer each one out loud in under two minutes, then open the answer.
    10 TB today, +60%/year, so $1.6^5 \approx 10.5\times$ = ~105 TB in five years, ~1 TB per
    node = ~105 nodes): P = 256 gives 410 GB partitions, P/N ≈ 2.4 (nodes hold 2 or 3, so the
    fullest carries 1.23× the mean) and 68 min per move at 100 MB/s; P = 4,096 gives 26 GB
-   partitions, ~39 per node (max/mean ≈ 1.03) and ~4 min moves, for 256 partitions per node on
-   today's 16 nodes, an overhead you can measure and afford. Getting it wrong means a resharding
+   partitions, ~39 per node (max/mean ≈ 1.03) and ~4 min moves, for ~410 partitions per node on
+   today's 10 nodes, an overhead you can measure and afford. Getting it wrong means a resharding
    migration (section 11): ~29 h of pure copy for 105 TB at a throttled 1 GB/s, but dual
    writes, verification, per-range cutover and rollback make it a one-to-two-quarter program
    for a small team, while growth keeps hurting. So: size P for the largest cluster you can
@@ -1340,11 +1340,15 @@ Answer each one out loud in under two minutes, then open the answer.
    splitting and pay for its control plane.
 
    **Follow-up:** Leadership asks you to turn this into a two-way door before launch. What do
-   you build, and what does it cost? — Make P a power of two and support **split in place**:
-   a partition splits into two children by one more bit of the hash prefix (each child is a
-   contiguous half of the parent's hash range), both stay on the same node (a metadata change
-   when storage is ordered by hash), then one moves like any partition; 256 → 1,024 is two
-   rounds of local splits, not a rehash of every key. Add a versioned routing map with epochs
+   you build, and what does it cost? — Make P a power of two and route by the hash's **top**
+   $\log_2 P$ bits (partition = hash >> (64 − $\log_2 P$), so each partition is a contiguous
+   range of hash space), not `hash mod P`. Then you can **split in place**: a partition splits
+   into two children by one more prefix bit (each child is a contiguous half of the parent's
+   range), both stay on the same node (a metadata change when storage is ordered by hash), then
+   one moves like any partition; 256 → 1,024 is two rounds of local splits, not a rehash of
+   every key. With `hash mod P` the children of partition $i$ would be $i$ and $i + P$ (the next
+   *low* bit), interleaved across the parent's hash order, so every split would be a full scan
+   and rewrite of the parent. Add a versioned routing map with epochs
    so clients learn splits through MOVED replies, and run splits continuously on canaries so
    the path is never cold. The cost is router and map complexity plus a split test suite; the
    payoff is that resharding becomes an operation, not a program (what dynamic splitting in

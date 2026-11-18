@@ -37,4 +37,4 @@ Decision-matrix weights and the flip point, if one was used (see `principal/trad
 ## Revisit when
 
 Concrete, observable triggers: "write QPS above 20k sustained", "a second region is required",
-"vendor price rises above $X/month", "the owning team changes".
+"vendor price rises above \$X/month", "the owning team changes".

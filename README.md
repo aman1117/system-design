@@ -23,6 +23,21 @@ store with vector clocks, CRDTs, a partitioned log with consumer groups, rate li
 HyperLogLog, Reed-Solomon erasure coding, a saga orchestrator, and more. Then you use them to
 answer 43 interview problems at principal depth.
 
+## At a glance
+
+| What | How much |
+|---|---|
+| Concept modules, each built from scratch and checked | 19 |
+| Python (standard library only, except the 19 figure scripts) | 192 files, ~58k lines |
+| Check assertions, including negative controls | 813, in 22 module checks, run by CI on Python 3.9 and 3.11 with the docs gate |
+| Build-mode targets (blank them, rebuild them, get graded) | 99, each proven graded in CI |
+| Figures generated from the simulations | 175 |
+| Mermaid diagrams, each parsed in CI | 229 |
+| Module interview questions, tagged senior/staff/principal, with answers and follow-ups | 517 |
+| Interview design docs at principal depth | 43, with 595 answered follow-ups and variants |
+| Case studies | 151 in the modules, 19 postmortems, 17 end-to-end architectures |
+| Papers, each mapped to the code that implements it or the exercise where you do | 101, plus 12 books and long-form reads |
+
 ## Modules
 
 Work through these in order. Each module's README starts with its prerequisites.
@@ -133,11 +148,12 @@ Node.js). CI runs both on every push (see `.github/workflows/checks.yml`). Every
 
 ## How to study (a 24-week plan)
 
-Plan on **about 13 hours a week for 24 weeks (~320 hours)**. That is honest arithmetic: a
-module takes ~8.5 hours to read, run, build and answer properly; a practice problem takes
-~2.5 hours (a 45-minute blank-page attempt, about an hour reading the reference design and
-scoring yourself, and a redo of your weakest section); and there are 19 modules, 43 problems
-and a mock every other week. If your interview is sooner, take the fast track below.
+Plan on **about 12 hours a week on average for 24 weeks (~300 hours; 8.5–16 hours in any one
+week)**. That is honest arithmetic: a module takes ~8.5 hours to read, run, build and answer
+properly; a practice problem takes ~2.5 hours (a 45-minute blank-page attempt, about an hour
+reading the reference design and scoring yourself, and a redo of your weakest section); and there
+are 19 modules, 43 problems, a mock every other week (weekly from week 20) and two longer readings
+from the companion ML repo. If your interview is sooner, take the fast track below.
 
 **Week 0 (orientation, ~5 h).** Read this page; [`interviews/README.md`](interviews/README.md)
 sections 1–5; and [`principal/`](principal/) sections 1–7 and 10 (the 45-minute framework, what
@@ -145,7 +161,7 @@ each level is graded on, the trade-off sentence, deciding under uncertainty, cos
 [`01-url-shortener`](interviews/01-url-shortener.md) cold, estimates and high-level design only,
 as a baseline you will compare against in week 7.
 
-**A module week (~13 h, five sessions).**
+**A module week (8.5 h, plus ~2.5 h per practice problem; five sessions).**
 
 | Session | Time | What you do |
 |---|---|---|
@@ -153,13 +169,18 @@ as a baseline you will compare against in week 7.
 | 2. Read and run | 2 h | Second half; run every script the "Suggested order" lists, then the `*_check.py`. Read the code the README quotes. |
 | 3. Build | 2.5 h | `python tools/build_mode.py start <module> <one target>` blanks one core function (its docstring is the contract); implement it until `python tools/build_mode.py check <module>` passes, then the next. `python tools/build_mode.py list <module>` shows the targets; aim for two or three per week. Use `hint <module> <target>` only after 30 minutes stuck. |
 | 4. Break and answer | 2 h | The first "break it" and first "extend it" exercises are core (each has an Observed block or success criteria to grade yourself); the rest are optional. Then answer the interview check **out loud, timed, before** opening each answer, including its follow-up. |
-| 5. Apply | ~4.5 h | The week's practice problems (two at most) from a blank page in 45 minutes (use [`_template.md`](interviews/_template.md)); then read the reference doc and score yourself with its section 12 and [`interview_scorecard.md`](principal/templates/interview_scorecard.md). |
+| 5. Apply | ~5 h | The week's practice problems (two at most) from a blank page in 45 minutes (use [`_template.md`](interviews/_template.md)); then read the reference doc and score yourself with its section 12 and [`interview_scorecard.md`](principal/templates/interview_scorecard.md). |
 
 **Each problem comes after its core modules**: the two to four modules it is built on (listed
 first in its "Concepts" line). The other modules its "Concepts" line names are used in passing;
 when one of those is still ahead of you, read only the sections its "Prerequisite reading" line
 names, which is part of the ~2.5 hours. The schedule below satisfies this for every problem, and
-every "Prerequisite reading" line points only at modules you have already studied.
+every in-repo module a "Prerequisite reading" line names is one you have already studied. Some
+lines also point at the companion [ML repo](https://github.com/aman1117/ml): the two long ones are
+scheduled as their own reading (~2–3 h each): its `serving` module sections 1–5 before problem 24
+(week 14), and its `distributed` module sections 4, 7, 9–11, 13 and 16 before problem 31 (week 22).
+The others (29, 30, 33, 37–39) name a few sections each; budget up to an extra hour for them if
+you have not done the ML repo.
 
 | Week | Module | Practice problems (from [`interviews/`](interviews/)) |
 |------|--------|--------------------------------------------------------|
@@ -170,21 +191,21 @@ every "Prerequisite reading" line points only at modules you have already studie
 | 5 | `databases` | — |
 | 6 | `caching` | — |
 | 7 | `partitioning` | 01 URL shortener (full); compare with your week-0 baseline |
-| 8 | `replication` | 25 distributed cache |
+| 8 | `replication`; `principal` sections 8–9 (the worked interview, three levels of answer: ~1.5 h, before your first mock) | 25 distributed cache |
 | 9 | `consensus` | 03 key-value store, 04 unique IDs |
 | 10 | `messaging` | 05 news feed, 06 chat |
 | 11 | `stream_processing` | 15 message queue |
 | 12 | `reliability` | 02 rate limiter, 07 notifications |
 | 13 | `observability` | 16 metrics, 19 job scheduler |
-| 14 | `security` | 24 LLM serving, 21 leaderboard |
+| 14 | `security`; ML repo `serving` sections 1–5 (~2–3 h) | 24 LLM serving, 21 leaderboard |
 | 15 | `probabilistic` | 18 ad click aggregator, 30 experimentation |
 | 16 | `search_geo` | 08 typeahead, 13 proximity |
 | 17 | `blob_storage` | 10 video streaming, 11 file sync |
 | 18 | `architecture` | 14 ticket booking, 17 payments |
-| 19 | `principal` (sections 8–end) | 20 collaborative editor, 26 hotel reservation |
+| 19 | `principal` (sections 11–end) | 20 collaborative editor, 26 hotel reservation |
 | 20 | practice (no new module) | 12 ride hailing, 22 search engine, 29 recommendations, 09 web crawler |
 | 21 | practice; review [`case_studies/`](case_studies/) | 27 Instagram, 28 CI/CD, 36 feature flags, 23 stock exchange |
-| 22 | practice | 31 ML training, 33 vector search / RAG, 34 lakehouse, 35 logging platform |
+| 22 | practice; ML repo `distributed` sections 4, 7, 9–11, 13, 16 (~2–3 h) | 31 ML training, 33 vector search / RAG, 34 lakehouse, 35 logging platform |
 | 23 | practice | 37 ad serving, 38 fraud and risk, 39 LLM gateway, 40 content moderation |
 | 24 | practice and mocks | 41 maps and navigation, 42 object storage, 43 cluster scheduler, 32 video calls |
 
@@ -195,15 +216,17 @@ your three weakest problems from a blank page.
 scorecard) every other week from week 9, weekly from week 20, and close to daily in the last two
 weeks before a real loop. Mock on a problem you studied at least two weeks earlier, so you test
 recall rather than reading: `python principal/mock_interview.py --upto-week <this week − 2>`
-draws only from problems the plan has already scheduled, and `--studied 01,03,25` restricts it
-further.
+draws only from problems the plan has already scheduled, `--studied 01,03,25` draws only from the
+problems you list, and with both, the union.
 
 **Optional tracks** (+3–4 h/week, or after week 24):
 - [`papers/`](papers/): one paper a week, from the theme of the module you are on (its section 1
-  groups them by module); log what you implemented.
-- [`projects/`](projects/): larger builds you do yourself. Realistically each takes 40–120 hours,
-  so at +4 h/week plan one project per 10–15 weeks: project 1 (URL shortener service) after week
-  7, project 2 (Raft KV store) after week 9; the rest after the plan.
+  groups them by module, and its "suggested order" picks one row for each week of this plan); log
+  what you implemented.
+- [`projects/`](projects/): larger builds you do yourself, one at a time. Realistically each takes
+  40–120 hours, so at +4 h/week one project takes 10–15 weeks: run project 1 (URL shortener
+  service) alongside the plan from about week 7, once its modules are done, and start project 2
+  (Raft KV store) and the rest after week 24.
 
 **Fast track (interview in ~9 weeks, ~15 h/week).** Every problem below comes after the module
 sections it needs:
@@ -211,16 +234,17 @@ sections it needs:
 | Week | Read | Practice |
 |---|---|---|
 | 0 | as above | 01 baseline |
-| 1 | `estimation`; `api_design` sections on idempotency and pagination | — |
+| 1 | `estimation`; `api_design` sections 3, 4 and 7 (idempotency, pagination, webhooks) | — |
 | 2 | `caching`; `databases` sections on isolation anomalies and contended updates | — |
-| 3 | `partitioning`; `replication` sections 1–5 | 01, 25 |
-| 4 | `consensus` sections 1–9 and 13 (Raft, leases, fencing); `networking` sections on WebSockets and fan-out | 04 |
-| 5 | `messaging`; `storage_engines` sections 1–3 (logs, the WAL, `fsync`) | 05, 06, 15 |
-| 6 | `reliability`; `observability` sections on SLOs and burn-rate alerts | 02, 24 |
-| 7 | `architecture` sections on event sourcing, sagas and the outbox | 14, 17 |
-| 8 | `principal` (all) | mocks; redo your two weakest |
+| 3 | `partitioning`; `replication` sections 1–5 and 9 (clocks) | 01, 25 |
+| 4 | `consensus` sections 1–9 and 13 (Raft, leases, fencing); `networking` sections 7–9 and 13–14 (load balancing, WebSockets and fan-out); `principal` sections 8–9 | 04 |
+| 5 | `messaging`; `storage_engines` sections 1–3 (logs, the WAL, `fsync`) | 05, 06 |
+| 6 | `reliability`; `observability` sections on SLOs and burn-rate alerts | 02, 15 |
+| 7 | `architecture` sections on event sourcing, sagas and the outbox; ML repo `serving` sections 1–5 | 14, 17, 24 |
+| 8 | `principal` (the rest) | mocks; redo your two weakest |
 
 Mock twice a week from week 5 of the fast track.
+
 ### You are ready when
 
 - [ ] You can estimate QPS, storage, bandwidth and machine count for any prompt in < 5

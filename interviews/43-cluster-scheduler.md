@@ -787,7 +787,7 @@ over-request disappears; bill by usage, and every team asks for the maximum.
 | Data & storage | "Store pods in etcd" | Desired state in consensus, liveness and usage out of it; watches and CAS | State budget computed (writes/s, MB, fsync); spec-once layout; event archive feeding a simulator |
 | Scaling | Add scheduler replicas | Equivalence classes, sampling, optimistic commits, separate gang scheduler | Busyness and conflict math decide the architecture; cell size chosen from pooling vs blast radius; sharded control plane only when cells cannot grow |
 | Failure handling | Reschedule tasks from dead machines | Grace periods, rate-limited eviction, PDBs | Partition-vs-failure ambiguity designed in (zone thresholds, fencing epochs); automation limited to one failure domain at a time |
-| Cost / operability | Bin packing | Co-location, preemption, utilization dashboards | Dollar ranking of levers (right-sizing > co-location > reclamation > packing); chargeback by reservation; quota as capacity planning |
+| Cost / operability | Bin packing | Co-location, preemption, utilization dashboards | Dollar ranking of levers (co-location ≳ right-sizing > reclamation > packing); chargeback by reservation; quota as capacity planning |
 | Evolution | Upgrade the scheduler | Plugins and multiple schedulers | Policy changes ship through replay, then one canary cell; GPU, gang and topology as first-class without forking the core |
 
 **Principal-only insights**

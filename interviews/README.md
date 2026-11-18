@@ -10,7 +10,8 @@ practical companion you keep open while you practise.
 > **Prerequisite:** the modules in learning order (see the [root README](../README.md)'s 24-week
 > plan, which schedules every problem after its core modules). In **Week 0** of that plan, read
 > sections 1–5 of this page and [`../principal/`](../principal/README.md) sections 1–7 and 10; read
-> principal sections 8–9 (the worked interview, the three levels) before your first timed mock.
+> principal sections 8–9 (the worked interview, the three levels) before your first timed mock
+> (the plan puts them in week 8, the week before it).
 > **Used by:** every mock you run with [`../principal/mock_interview.py`](../principal/mock_interview.py).
 
 ## Files
@@ -31,13 +32,13 @@ practical companion you keep open while you practise.
    [`../principal/`](../principal/README.md) sections 1–7 and 10 (~5 hours).
 2. Learn the section 5 cheat sheet until you can rewrite it from memory; drill with
    `python principal/estimation_drill.py --seed 11 --quiz`.
-3. When the plan reaches problem 01 (week 6), do it from a blank page with
+3. When the plan reaches problem 01 (week 7), do it from a blank page with
    [`_template.md`](_template.md), 45 minutes, timer on. Then read
    [`01-url-shortener.md`](01-url-shortener.md) and grade yourself (section 1).
 4. Read sections 6–8 (building blocks, problem index, patterns); return to them whenever a
    reference doc surprises you.
-5. Read sections 9–10 (communication, red flags) before your first *recorded* mock (week 8),
-   then follow section 11 (mock protocol and cadence) and, after the 20 weeks, section 12 (the
+5. Read sections 9–10 (communication, red flags) before your first *recorded* mock (week 9),
+   then follow section 11 (mock protocol and cadence) and, after the 24 weeks, section 12 (the
    seven-week timed second pass).
 
 ---
@@ -377,7 +378,7 @@ match the company's products and commonly reported experiences; any problem can 
 
 | # | Problem | ★ | Often asked at | Core concepts | The one hard thing |
 |---|---|---|---|---|---|
-| 01 | [URL shortener](01-url-shortener.md) | ★☆☆ | Generalist, fintech | estimation, partitioning, caching, api_design | Unique short IDs without a coordination bottleneck; a 100:1 read path served from cache |
+| 01 | [URL shortener](01-url-shortener.md) | ★☆☆ | Generalist, fintech | estimation, api_design, partitioning, caching | Unique short IDs without a coordination bottleneck; a 100:1 read path served from cache |
 | 02 | [Rate limiter](02-rate-limiter.md) | ★★☆ | Generalist, fintech, platforms, AI labs | reliability, caching, consensus | A global limit across many nodes without a synchronous central hop per request; fail open or closed |
 | 03 | [Key-value store](03-key-value-store.md) | ★★★ | Infra, data platforms | partitioning, replication, storage_engines | Tunable N/R/W consistency under concurrent writes and failures: vector clocks, hinted handoff, anti-entropy |
 | 04 | [Unique ID generator](04-unique-id-generator.md) | ★☆☆ | Generalist, infra | partitioning, replication | Time-ordered IDs with no per-ID coordination that survive clocks going backwards |
@@ -393,26 +394,26 @@ match the company's products and commonly reported experiences; any problem can 
 | 14 | [Ticket booking](14-ticket-booking.md) | ★★★ | Marketplaces, e-commerce | databases, reliability, caching | No overselling under flash-sale contention: holds with expiry, a waiting room, admission control |
 | 15 | [Distributed message queue](15-distributed-message-queue.md) | ★★★ | Infra, data platforms | messaging, replication, storage_engines | A replicated partitioned log: ISR, `acks=all`, high watermark, consumer-group rebalancing |
 | 16 | [Metrics and monitoring](16-metrics-monitoring.md) | ★★★ | Infra, platforms | observability, storage_engines, stream_processing | Ingestion with cardinality control, compressed time series, alerting that works while things fail |
-| 17 | [Payment system](17-payment-system.md) | ★★★ | Fintech, e-commerce | databases, architecture, api_design | Exactly-once money movement over unreliable providers: idempotency, double-entry ledger, reconciliation |
+| 17 | [Payment system](17-payment-system.md) | ★★★ | Fintech, e-commerce | api_design, databases, architecture | Exactly-once money movement over unreliable providers: idempotency, double-entry ledger, reconciliation |
 | 18 | [Ad click aggregator](18-ad-click-aggregator.md) | ★★★ | Ads, data platforms | stream_processing, probabilistic, messaging | Exactly-once counts in event-time windows with late and duplicate events |
 | 19 | [Job scheduler](19-job-scheduler.md) | ★★★ | Infra, platforms | consensus, messaging, reliability | Safe execution when workers die mid-run: leases and fencing tokens |
 | 20 | [Collaborative editor](20-collaborative-editor.md) | ★★★ | Productivity, consumer product | replication, networking | Converging concurrent edits (OT vs CRDT) with local-first latency |
 | 21 | [Leaderboard](21-leaderboard.md) | ★★☆ | Gaming, consumer product | caching, partitioning, databases | "What is my rank?" when one sorted set no longer fits one node |
 | 22 | [Search engine](22-search-engine.md) | ★★★ | Generalist, search | search_geo, partitioning, stream_processing | Index freshness vs query latency; the scatter-gather tail |
-| 23 | [Stock exchange](23-stock-exchange.md) | ★★★ | Fintech, trading | consensus, messaging, reliability | Deterministic, totally ordered matching at microsecond latency that survives failures |
+| 23 | [Stock exchange](23-stock-exchange.md) | ★★★ | Fintech, trading | consensus, messaging, architecture | Deterministic, totally ordered matching at microsecond latency that survives failures |
 | 24 | [LLM serving platform](24-llm-serving-platform.md) | ★★★ | AI labs, cloud platforms | reliability, networking, caching, observability | GPU utilization vs latency: continuous batching, KV-cache memory, per-tenant admission |
 | 25 | [Distributed cache](25-distributed-cache.md) | ★★☆ | Infra, generalist | caching, partitioning, replication | Hot keys and rebalancing without stampedes; a stated consistency bound |
 | 26 | [Hotel reservation](26-hotel-reservation.md) | ★★★ | Marketplaces, e-commerce | databases, consensus, api_design | Inventory per (hotel, room type, night) without double booking; a deliberate overbooking policy |
-| 27 | [Instagram](27-instagram.md) | ★★★ | Consumer product | blob_storage, caching, messaging | Media pipeline and storage tiers plus feed generation, priced end to end |
+| 27 | [Instagram](27-instagram.md) | ★★★ | Consumer product | blob_storage, networking, caching | Media pipeline and storage tiers plus feed generation, priced end to end |
 | 28 | [CI/CD platform](28-ci-cd-platform.md) | ★★★ | Platforms, infra, AI labs | messaging, architecture, blob_storage | Multi-tenant scheduling of untrusted workloads: isolation, fairness, artifact caching, secrets |
-| 29 | [Recommendation system](29-recommendation-system.md) | ★★★ | Consumer product, ads, media | search_geo, caching, stream_processing, observability | Candidate generation → ranking within a latency budget, with features consistent between training and serving |
+| 29 | [Recommendation system](29-recommendation-system.md) | ★★★ | Consumer product, ads, media | search_geo, caching, stream_processing, messaging | Candidate generation → ranking within a latency budget, with features consistent between training and serving |
 | 30 | [Experimentation platform](30-experimentation-platform.md) | ★★★ | Consumer product, platforms | observability, stream_processing, messaging | Trustworthy results at scale: deterministic assignment, exposure logging, SRM, peeking and variance reduction |
-| 31 | [ML training platform](31-ml-training-platform.md) | ★★★ | AI labs, cloud platforms | blob_storage, reliability, consensus | Keeping thousands of GPUs productive: gang scheduling on the network topology, checkpoints vs failure rate |
-| 32 | [Video conferencing](32-video-conferencing.md) | ★★★ | Collaboration, enterprise, consumer | networking, reliability, observability | Real-time media under 300 ms: SFU fan-out, simulcast layer selection, congestion control, cascading |
+| 31 | [ML training platform](31-ml-training-platform.md) | ★★★ | AI labs, cloud platforms | reliability, blob_storage, consensus | Keeping thousands of GPUs productive: gang scheduling on the network topology, checkpoints vs failure rate |
+| 32 | [Video conferencing](32-video-conferencing.md) | ★★★ | Collaboration, enterprise, consumer | networking, reliability, consensus | Real-time media under 300 ms: SFU fan-out, simulcast layer selection, congestion control, cascading |
 | 33 | [Vector search / RAG retrieval](33-vector-search-rag.md) | ★★★ | AI labs, data platforms, search | search_geo, storage_engines, partitioning | ANN recall vs memory vs latency, filtered and hybrid search, and re-embedding without downtime |
 | 34 | [Lakehouse data platform](34-lakehouse.md) | ★★★ | Data platforms (e.g. Databricks), cloud | stream_processing, storage_engines, blob_storage | ACID commits on object storage with optimistic concurrency; small files, data skipping and shuffles |
-| 35 | [Logging platform](35-logging-platform.md) | ★★★ | Infra, observability vendors, platforms | observability, messaging, search_geo, blob_storage | Indexing cost: full-text vs label-only, tiers and retention, per-tenant isolation at TB/day |
-| 36 | [Feature flags and config](36-feature-flags.md) | ★★★ | Platforms, generalist | architecture, reliability, observability | Changing behaviour everywhere in seconds without becoming the outage: bucketing, propagation, last-known-good |
+| 35 | [Logging platform](35-logging-platform.md) | ★★★ | Infra, observability vendors, platforms | observability, messaging, search_geo, storage_engines | Indexing cost: full-text vs label-only, tiers and retention, per-tenant isolation at TB/day |
+| 36 | [Feature flags and config](36-feature-flags.md) | ★★★ | Platforms, generalist | architecture, reliability, networking | Changing behaviour everywhere in seconds without becoming the outage: bucketing, propagation, last-known-good |
 | 37 | [Ad serving](37-ad-serving.md) | ★★★ | Ads (e.g. Google, Meta, Amazon) | search_geo, stream_processing, probabilistic | Retrieve, predict and auction within ~100 ms while pacing budgets and capping frequency across a fleet |
 | 38 | [Fraud and risk scoring](38-fraud-detection.md) | ★★★ | Fintech, marketplaces | stream_processing, probabilistic, observability, security | A decision in ~100 ms on point-in-time features, with labels that arrive weeks late and an adversary that adapts |
 | 39 | [LLM gateway and agent platform](39-llm-gateway.md) | ★★★ | AI labs, cloud and platform teams | reliability, security, caching, architecture | Routing, fallback and token quotas across providers, plus durable, sandboxed agent runs |
@@ -565,8 +566,8 @@ README's 24-week plan: one solo mock every other week from week 9 (a mock must d
 studied at least two weeks earlier, and the first full practice problem, 01, is in week 7),
 weekly from week 20 (alternating solo and partner mocks), and close to daily in the last two
 weeks before a real loop. `mock_interview.py --upto-week W` draws only from problems the plan has
-scheduled by week W (use the current week minus two); `--studied 01,03,25` restricts it to a list,
-and `--problem N` picks one.
+scheduled by week W (use the current week minus two); `--studied 01,03,25` draws from a list (with
+both, the union), and `--problem N` picks one.
 
 ### 11.1 Solo protocol (timer and recording)
 
@@ -604,8 +605,9 @@ signals in
 [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md),
 each scored 1–4 (missed or rescued / adequate with prompting / solid unprompted / changed the
 framing; the per-signal level-4 anchors are in the scorecard).
-`python principal/mock_interview.py --grade 3,3,3,3,3,3,3` grants senior or staff when no signal
-is more than one point below its bar and the total meets the bar's total; principal needs 4 on
+`python principal/mock_interview.py --grade 3,3,3,3,3,3,3` grants senior or staff when at most
+one signal is one point below its bar and the total meets the bar's total (for staff, never
+technical depth or drive: `4,2,4,2,4,2,4` is senior, `3,2,3,3,4,3,3` is staff); principal needs 4 on
 scope and trade-offs, nothing below 3, and any two other signals at 4 (e.g. `4,3,4,3,4,3,4`).
 Staff+ loops often add a past-project deep dive: rehearse it with
 [`../principal/templates/project_deep_dive.md`](../principal/templates/project_deep_dive.md) and

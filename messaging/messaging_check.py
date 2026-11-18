@@ -4,8 +4,9 @@ reference, a closed-form formula or an invariant, over many seeded random trials
 also runs a deliberately broken variant (a negative control) to prove the test has teeth.
 
   1. partitioning: murmur2 == Kafka's published test vectors; keys spread evenly
-  2. the log: offsets never reused; retention drops whole old segments; compaction == latest
-     value per key (brute force), tombstones expire
+  2. the log: offsets never reused; retention drops whole old segments, including an expired
+     active segment (vs a closed-only rule); compaction == latest value per key (brute force),
+     tombstones expire
   3. idempotent producer: retries over a lossy network -> exactly once, in order (vs without)
   4. replication: epoch-based truncation == brute force; acks=all + clean election never loses
      an acked write and never un-commits a record; acks=1 / unclean election do (controls);
@@ -34,7 +35,7 @@ from collections import Counter
 from consumer_group import (ASSIGNORS, GroupCoordinator, min_moves_bruteforce, moved,
                             per_key_order_ok, simulate_consumption, simulate_lag)
 from log_broker import (OffsetOutOfRange, PartitionLog, ReplicatedPartition, murmur2,
-                        partition_for, simulate_failures, simulate_retries)
+                        partition_for, record_lifetime, simulate_failures, simulate_retries)
 from outbox import simulate as simulate_outbox
 from transactions import TxnLog, run_pipeline, zombie_scenario
 from work_queue import (OffsetTracker, WorkQueue, simulate_backlog, simulate_parallel_partition,
@@ -95,8 +96,23 @@ def check_log():
             pass
     report("offsets are dense, never reused; LEO unchanged by retention", ok_offsets,
            "30 random logs x 300 records")
-    report("retention deletes only whole, old, closed segments (oldest first)", ok_retention)
+    report("retention deletes only whole, expired segments (oldest first)", ok_retention)
     report("reading below the log start offset -> OffsetOutOfRange", ok_range)
+
+    log = PartitionLog(segment_bytes=1 << 20, retention_ms=50.0)
+    for i in range(5):
+        log.append("k", "v", timestamp=float(i))
+    gone = log.enforce_retention(now=100.0) == 1 and not log.records()
+    reused = log.append("k", "v", timestamp=100.0) != 5
+    report("an expired active segment is rolled, then deleted; offsets not reused",
+           gone and not reused and log.log_start_offset == 5, "5 records -> LSO 5, next offset 5")
+    idle, trickle = record_lifetime(None), record_lifetime(1)
+    idle_pinned = record_lifetime(None, closed_only=True)
+    report("retention.ms = segment.ms = 7 d: idle partition ~7 d, trickle ~14 d", idle is not None
+           and idle <= 168 + 1 and trickle is not None and 2 * 168 <= trickle <= 2 * 168 + 2,
+           f"idle {idle / 24:.1f} d, one write/hour {trickle / 24:.1f} d")
+    report("control: 'never delete the active segment' keeps an idle record forever",
+           idle_pinned is None, "still present after 5,000 h")
 
     ok_latest, ok_unique, ok_active, removed_total = True, True, True, 0
     for trial in range(40):

@@ -112,7 +112,7 @@ incr(key, delta, initial, ttl)   -> new value
 POST /v1/caches
 {"tenant": "feed-service", "name": "feed-items", "memory_gb": 800, "max_ops_per_s": 1500000,
  "value_max_bytes": 1048576, "max_ttl_s": 86400, "eviction": "s3fifo",
- "tier": "hot-replicated-per-az", "protocol": "memcached"}
+ "tier": "owner-plus-near-pool", "protocol": "memcached"}
 
 201 Created
 {"cache_id": "c_8f2a", "namespace": "feed-items:v1", "endpoints": "client-lib://c_8f2a"}

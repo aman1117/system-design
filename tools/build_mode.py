@@ -320,6 +320,10 @@ def main():
         print(__doc__)
         return True
     cmd, rest = args[0], args[1:]
+    if cmd in {"start", "check", "hint"} and not rest:
+        raise SystemExit(f"usage: python tools/build_mode.py {cmd} <module>"
+                         f"{' [targets...]' if cmd != 'check' else ''}; modules: "
+                         f"{', '.join(sorted(TARGETS))}")
     if cmd == "list":
         cmd_list(rest)
     elif cmd == "start":

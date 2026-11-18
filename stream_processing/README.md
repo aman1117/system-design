@@ -1658,7 +1658,7 @@ Answer each one out loud in under two minutes, then open the answer.
     - Names the preview-vs-billing trade-off: what is at-least-once and fast, what is
       exactly-once or reconciled in batch, and the agreed gap between them.
     - States \$/month with the arithmetic (brokers, compute, storage, OLAP), within 2x of
-      interview 18's ~\$45k/month or explaining the difference.
+      interview 18's ~\$40k/month or explaining the difference.
     - Gives catch-up time after a 10-minute outage (section 12's formula): 600M clicks of backlog
       drained at 50% headroom (0.5M/s spare) take **~20 minutes**, at 20% headroom ~50 minutes;
       plus a rollback plan for a bad logic deploy (versioned output tables, replay from offsets).

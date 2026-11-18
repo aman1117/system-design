@@ -956,7 +956,7 @@ same incarnation, so here, as in memberlist, only the suspect's own refutation c
 | P(probe of a live member fails), per-message delivery $q$ | $(1 - q^2)(1 - q^4)^k$ | 10% loss, $k = 3$: 0.68% (65 of 9,600) vs 0.77%; $k = 1$: 6.5%; $k = 0$: 19% |
 | Spread of an update to everyone | after $\lambda \ln n$ periods all but $n^{-(2\lambda - 2)}$ members have it | 2.15 periods at $n = 16$, 4.37 at 128, 5.09 at 256 (figure, 300 crashes per size): +0.68 to +0.96 per doubling, vs $\ln 2 = 0.69$ for $\ln n$, so it grows like $\ln n$ |
 | Messages per member per period | constant (one ping, one ack, on average) | 2.00 at every $n$ from 8 to 256 (all-to-all: $n - 1$) |
-| Worst gap between probes of one target | round-robin over a shuffled list: $\le 2n - 1$ periods | 61 for 31 targets (bound 61); uniformly random targets: 209 |
+| Worst gap between probes of one target | round-robin over a shuffled list of the $m = n - 1$ other members: a target probed first in one traversal and last in the next waits $(m - 1) + m$, so $\le 2m - 1 = 2n - 3$ periods | 61 at $n = 32$ (31 targets, bound 61); uniformly random targets: 209 |
 
 ![SWIM: detection, load, false suspicions, false removals](images/swim.png)
 

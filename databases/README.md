@@ -1077,14 +1077,17 @@ Answer each one out loud in under two minutes, then open the answer.
    writes; at commit abort if a transaction committed since your start wrote a key you read). Add it
    to `anomalies.ENGINES` and `contention.py`; predict its row and where its throughput falls
    between SI and 2PL. *Success:* 0/13 anomalies in its row and 0 non-serializable histories of
-   250; at 20 hot rows its commits per 1k ticks land between 2PL's 747 and SI's 1,077, with 0
-   time blocked (it never waits, it aborts).
+   250; in the contention run of `transactions_check.py` section 8 (8 clients, 20 hot rows, its
+   seed; baseline 2PL 747 vs SI 1,077 commits per 1k ticks) its commits land between the two,
+   with 0 time blocked (it never waits, it aborts). Section 10's table comes from a different
+   run (`contention.py`, 2,000 ticks), so compare against the check's numbers.
 6. **Deadlock prevention.** Implement wait-die and wound-wait in `TwoPLStore` (timestamps =
    `tx.seq`); compare deadlocks, aborts and throughput at 20 hot rows with detection, and check that
    no wait-for cycle ever forms. *Success:* `find_cycle` finds no cycle after any step, both in
-   250 random histories and in the 20-hot-row contention run (where detection sees 290
-   deadlocks); every history still serializable; report commits per 1k ticks next to
-   detection's 747 and blocked time next to its 37%.
+   250 random histories and in the contention run of `transactions_check.py` section 8 (8
+   clients, 20 hot rows, its seed; baseline with detection: 747 commits per 1k ticks, 37% of
+   time blocked, 290 deadlocks); every history still serializable; report your commits per 1k
+   ticks and blocked time next to that baseline.
 7. **InnoDB gap locks.** Give the `MYSQL REPEATABLE READ` engine a `("scan_for_update", lo, hi)`
    that takes a range lock. Add an anomaly row "double booking with `FOR UPDATE` over the range":
    `wait` for InnoDB, still `ANOMALY` for PostgreSQL-style SI. *Success:* the new row reads
@@ -1093,7 +1096,9 @@ Answer each one out loud in under two minutes, then open the answer.
    `UPDATE ... WHERE balance >= 100`, re-evaluates its condition on the newest version after waiting.
    Show with an anomaly row that the Flexcoin overdraft race disappears at READ COMMITTED.
    *Success:* the overdraft row is `ok` or `wait` at RC (never `ANOMALY`), and rewriting the
-   contention increment as `update_if` takes RC from 459 of 1,770 increments lost (26%) to 0.
+   contention increment as `update_if` takes RC from 459 of 1,770 increments lost (26%, the
+   negative control of `transactions_check.py` section 4: 8 clients, 10 hot rows, 1,500 ticks)
+   to 0.
 9. **Partial and hash indexes.** Add both to `query_plan.py`; measure size and lookup cost against a
    full B-tree for a `status = 0` queue query, with a correctness check against the full scan.
    *Success:* 0 mismatches over 100 random queries; with 1% of 20,000 rows at `status = 0`, the

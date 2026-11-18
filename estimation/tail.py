@@ -94,7 +94,8 @@ def cluster_sim(n_servers: int, util: float, service: Dist, n_requests: int, see
     The offered load including hedges is rho_eff = util * (1 + extra). If rho_eff > 1 there is no
     steady state: the backlog, and every percentile, grows with the length of the run. With
     `windows` = k > 0 the result also holds, per k equal slices of the arrivals, the mean latency,
-    the hedge fraction and rho_eff, so you can watch the backlog grow inside one run."""
+    the hedge fraction and rho_eff, so you can watch the backlog grow inside one run. out["rho_eff"]
+    is the run average; a storm that starts mid-run shows up fully only in window_rho_eff[-1]."""
     rng = random.Random(seed)
     lam = util * n_servers / service.mean
     free = [0.0] * n_servers
@@ -196,8 +197,16 @@ def main() -> None:
         hedged = (f"{h['p99']:7.1f} ms" if late < 1 else
                   f"unbounded (p99 {h['p99']:,.0f} ms and growing)")
         print(f"   util {util:.0%}: p99 {b['p99']:5.1f} ms | hedged {hedged} "
-              f"(+{h['extra']:.0%} load, rho_eff {late:.2f}) | "
+              f"(extra load (whole run) +{h['extra']:.0%}, rho_eff (last tenth) {late:.2f}) | "
               f"hedged + budget {g['p99']:5.1f} ms (+{g['extra']:.0%})")
+    print("   Where it tips: 5 seeds x 100,000 requests per load, hedge at the no-hedge p95 of a")
+    print("   40k-request run (seed 1), no budget; a run tips when rho_eff (last tenth) > 1")
+    for util in (0.65, 0.7, 0.75):
+        d = cluster_sim(20, util, svc, 40_000, seed=1)["p95"]
+        last = [cluster_sim(20, util, svc, 100_000, seed=s, hedge_delay=d,
+                            windows=10)["window_rho_eff"][-1] for s in range(1, 6)]
+        print(f"   util {util:.0%}: {sum(r > 1 for r in last)} of 5 seeds tip; rho_eff (last tenth) "
+              + ", ".join(f"{r:.2f}" for r in last))
 
     print("\n5. The hedge storm has no steady state: util 85%, hedge at a fixed 43.6 ms (the no-hedge")
     print("   p95 of a 60k-request run), no budget. Longer run = bigger backlog = higher p99")
@@ -205,8 +214,8 @@ def main() -> None:
         h = cluster_sim(20, 0.85, svc, n, seed=3, hedge_delay=43.6)
         g = cluster_sim(20, 0.85, svc, n, seed=3, hedge_delay=43.6, budget=0.05)
         print(f"   {n:>7,} requests ({n / 17_000:4.1f} s simulated): p99 {h['p99']:7,.0f} ms, "
-              f"rho_eff {h['rho_eff']:.2f} | with budget p99 {g['p99']:5.1f} ms, "
-              f"rho_eff {g['rho_eff']:.2f}")
+              f"run-average rho_eff {h['rho_eff']:.2f} | with budget p99 {g['p99']:5.1f} ms, "
+              f"run-average rho_eff {g['rho_eff']:.2f}")
 
     print("\n6. Negative control: estimating p99 from averages (leaf with 2% slow mode)")
     s = base

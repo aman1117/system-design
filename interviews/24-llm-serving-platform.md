@@ -383,7 +383,16 @@ The genuine design choice is where the token buckets live, at 35k admissions/s a
 | Local buckets + periodic sync | Each region enforces locally and exchanges consumption every ~1 s | No cross-region call, adapts to skew | Bounded overshoot during sync intervals | **Default** |
 
 **Choice:** local + sync, the variant measured by `reliability/rate_limiters.py`
-`simulate_distributed`: a few percent overshoot for a second is cheaper than a global dependency.
+`simulate_distributed`. Between syncs each region is blind to what the others admitted, so the
+overshoot in one limit window is about the demand arriving in one sync interval $S$: admitted ≈
+min(demand, limit + demand × $S$) per window. Against a per-second limit a 1 s sync is useless
+([`reliability`](../reliability/) section 9 measures **2.93x** a 100/s limit with 300/s demand);
+against the per-minute TPM and RPM limits used here, the same sync lets through at most one second
+of demand on top of the minute's budget: an org demanding 3x its TPM overshoots by
+3 × TPM ÷ 60 = **5% per minute** (the same arithmetic as
+[`39-llm-gateway.md`](39-llm-gateway.md), "What a 1 s sync costs"). A bounded few-percent overshoot
+of a per-minute limit is cheaper than a global dependency; keep the sync interval short relative to
+the limit's window, and shrink local shares for orgs that are persistently over.
 Prepaid spend limits work the same way, fed by the metering stream (a tiny overdraft is cheaper
 than a synchronous ledger read).
 

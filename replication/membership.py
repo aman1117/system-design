@@ -209,7 +209,8 @@ def overrides(new: tuple, old: tuple) -> bool:
 class ProbeOrder:
     """SWIM section 4.3: probe targets round-robin over a randomly shuffled membership list,
     reshuffled after each full traversal. Each member is probed once per traversal, so two
-    probes of the same target are at most 2n - 1 protocol periods apart. With round_robin=False
+    probes of the same target are at most 2n - 1 protocol periods apart, n being the number of
+    targets in the list (the other members). With round_robin=False
     targets are drawn uniformly at random (the basic protocol): same average, no bound."""
 
     def __init__(self, members: list, rng: random.Random, round_robin: bool = True):

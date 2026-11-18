@@ -74,11 +74,12 @@ def check_random_crashes():
     report("ARIES: recovered == committed writes after every crash",
            t["wrong_trials"] == 0 and t["crashes"] >= 1000,
            f"{t['crashes']:,} crashes, {t['commits']:,} commits, {t['aborts']:,} aborts, "
-           f"{t['losers']:,} losers rolled back; {t['wrong_trials']} wrong")
+           f"{t['losers']:,} losers rolled back; {t['wrong_trials']} of {SEEDS} trials wrong")
     report("crashes during recovery are recovered from too (CLRs, idempotent redo)",
            t["recovery_crashes"] >= 300 and t["wrong_trials"] == 0,
            f"{t['recovery_crashes']} crashes inside recovery: "
-           + ", ".join(f"{v} in {k}" for k, v in sorted(phases.items(), key=lambda x: -x[1])))
+           + ", ".join(f"{v} in {k}" for k, v in sorted(phases.items(), key=lambda x: -x[1]))
+           + f"; {t['wrong_trials']} of {SEEDS} trials wrong")
     report("WAL rule: no page on disk ever has a pageLSN beyond the durable log",
            t["wal_violations"] == 0, f"{t['wal_violations']} violations at {t['crashes']:,} crashes")
     return t
@@ -124,7 +125,7 @@ def check_properties(t):
     phys = run_many(200, ops=("set",), page_lsn_check=False)
     report("physical before/after images: even redo WITHOUT the pageLSN test is correct",
            phys["wrong_trials"] == 0, f"{phys['crashes']} crashes, set-only workload, "
-                                      f"{phys['wrong_trials']} wrong")
+                                      f"{phys['wrong_trials']} of 200 trials wrong")
 
 
 def check_negative():

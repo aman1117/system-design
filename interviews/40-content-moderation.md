@@ -61,7 +61,7 @@ This design is built around one quantity: **expected violating views prevented p
 
 | Requirement | Target | Why |
 |---|---|---|
-| Upload-time gate (hash match, fast checks) | p99 < 300 ms for images; known CSAM/terror matches never published | Some content must never be visible, even for a second |
+| Upload-time gate (hash match, fast checks) | p99 < 300 ms for images; for videos, inside the transcode step before the video becomes playable; known CSAM/terror matches never published | Some content must never be visible, even for a second |
 | Full automated scan | p95 < 2 min after upload for images and text; < 10 min for long videos | Most views of viral content happen in the first hours |
 | Human review SLA | Severe queues: 1 h; legal removal orders: within the legal deadline (1 h for EU terrorist-content orders); standard: 24 h; long tail: 7 days | Harm and law |
 | Scan coverage | 100% of new public items scanned; a scanner outage is backfilled, never skipped | A gap is an exploit |
@@ -98,10 +98,14 @@ a head, not a forward pass). Assume ~35 TFLOP/s achieved per L4-class inference 
 
 | Modality | Arithmetic at peak | TFLOP/s |
 |---|---|---|
-| Images | 14k/s × ~17.6 GFLOP (ViT-B/16 at 224 px) | ~250 |
-| Video frames | 62.5k/s × 17.6 GFLOP | ~1,100 |
-| Text | 52k/s × 2 × 10⁸ params × 50 tokens = 52k × 10 GFLOP | ~520 |
-| Total | | ~1,870 → **~53 GPUs**, ~80 with zone headroom |
+| Images | 14k/s × ~35 GFLOP (ViT-B/16 at 224 px: 17.6 G multiply-adds × 2 FLOPs each) | ~490 |
+| Video frames | 62.5k/s × 35 GFLOP | ~2,190 |
+| Text | 52k/s × 2 FLOPs × 2 × 10⁸ params × 50 tokens = 52k × 20 GFLOP | ~1,040 |
+| Total | | ~3,720 → **~106 GPUs**, ~160 with zone headroom (1.5x) |
+
+Count FLOPs, not multiply-accumulates: model cards often quote MACs (ViT-B/16's "17.6 G"), and a
+forward pass costs ~2 FLOPs per MAC, or ~2 FLOPs per parameter per token for a transformer. Mixing
+the two halves the fleet on paper.
 
 **Human review.** Assume 0.05% of items need a human decision: 2B × 0.0005 = **1M decisions/day**
 (~300k reported items after deduplicating reports, ~500k from the classifiers' uncertain band, ~100k
@@ -111,20 +115,27 @@ appeals, ~60k prevalence labels, ~40k quality-assurance double reviews).
 1\text{M} \times 30\ \text{s} = 3 \times 10^{7}\ \text{s} \approx 8{,}333\ \text{reviewer-hours/day}
 ```
 
+As a rate: 10⁶ ÷ 86,400 ≈ **12 decisions/s average, ~35/s at peak** (peak/average = 3). At 30 s
+each that is 12 × 30 ≈ 350 reviewers deciding at any moment on average (8,333 h ÷ 24 ✓) and ~1,050
+at peak. Staff for the daily hours, not the peak: queues with 24 h and 7-day SLAs absorb the peak-hour
+excess (35 − 12 ≈ 23/s ≈ 83k cases per peak hour, drained overnight) and follow-the-sun vendor sites
+flatten the roster. Only the 1-hour severe tier (~10% of decisions: ~1.2/s average, ~3.5/s peak) is
+staffed for its peak: ~105 reviewers on it at once instead of ~35.
+
 At 6 productive review hours per shift (breaks, wellbeing time, training and calibration take the
 rest): 8,333 ÷ 6 ≈ 1,390 shifts/day; with 5-day weeks × 7/5 ≈ 1,945 people; plus ~20% for leave and
 language coverage ≈ **2,300 reviewers**. If graphic-violence queues are 10% of hours (833 h/day) and
 exposure is capped at 2 h per person per day, **~420 people** must rotate through those queues daily
 instead of ~140 at 6 h: wellbeing caps do not change total hours, they triple the number of trained
-specialists per severe queue.
+specialists per severe queue (and that rotating pool is what covers the severe tier's peak).
 
 **So what**
 
 1. **Humans are the bottleneck and the bill** (section 11: ~98% of cost). Every design choice is
    judged by reviewer-hours saved or spent on the right items.
 2. **Cheap and exact first:** hash matching costs ~6 cores for 76k lookups/s and has near-zero false
-   positives; run it synchronously at upload, before anything else.
-3. **Classifiers are a GPU line item of tens of GPUs**: affordable for 100% coverage; video frames
+   positives; run it synchronously before publish (at upload for images, inside transcoding for video).
+3. **Classifiers are a GPU line item of ~100–160 GPUs**: affordable for 100% coverage; video frames
    dominate, so frame sampling rate is the knob.
 4. **1.16M views/s** is what to protect: priority must be expected *views* of harm, not item count.
 5. **Reports are heavy-tailed and duplicated:** a viral item gets thousands of reports; dedupe them
@@ -196,13 +207,14 @@ audit          (append-only)  hash-chained copy of decisions, hash-DB edits, thr
 | Upload gate: exact + PDQ lookup | 76.5k/s | hash | In-memory Bloom + multi-index hash tables in every matcher |
 | Write classifier signals | 70k items/s | `item_id` | Wide-column (Cassandra-class), TTL 30 days hot |
 | Join reports to a case | ~1k/s, bursty on viral items | `item_id` → `case_id` | KV with atomic upsert |
-| Lease the highest-priority case | ~50/s | `queue` | Priority index per queue (sorted set), re-scored every minute |
-| Append a decision; apply actions | ~70/s human + ~70/s automated | `decision_id`, `item_id` | Log → consumers (feed, search, notifications) |
+| Lease the highest-priority case | ~35/s | `queue` | Priority index per queue (sorted set), re-scored every minute |
+| Append a decision; apply actions | ~35/s human + ~200/s automated | `decision_id`, `item_id` | Log → consumers (feed, search, notifications) |
 | Read account strikes | per decision | `account_id` | SQL |
 | Weekly prevalence and transparency aggregates | batch | (period, policy, region) | OLAP over the decision and sample logs |
 
 The automated path is a streaming pipeline (70k items/s); the human path is a low-rate, high-value
-workflow (~12 decisions/s). They share one artifact: the **decision log**, append-only and versioned,
+workflow (~12 decisions/s average, ~35/s peak; automated actions are ~6M/day, section 7, ~200/s at
+peak). They share one artifact: the **decision log**, append-only and versioned,
 which feeds actions, appeals, audits, re-review and transparency reports.
 
 ---
@@ -212,9 +224,13 @@ which feeds actions, appeals, audits, re-review and transparency reports.
 ```mermaid
 flowchart LR
     Up["Upload and post services"] --> Gate["Sync gate<br/>exact hash, PDQ match"]
+    Up -->|"video"| Tx["Transcode pipeline<br/>frames at 1 fps, per-frame PDQ, TMK+PDQF"]
+    Tx -->|"video and frame hashes"| Gate
+    Gate -->|"no match: mark playable, publish"| Up
     HashDB["Hash DB<br/>NCMEC, GIFCT, internal"] -.-> Gate
     Up -->|"item.created"| Log["Item event log"]
     Log --> Feat["Feature extraction<br/>decode, frames, OCR, ASR"]
+    Tx -->|"sampled frames"| Feat
     Feat --> Clf["Classifiers<br/>shared backbone, policy heads"]
     Feat --> Clu["Near-dup clustering<br/>PDQ, SimHash, embeddings"]
     Clf --> Dec["Decision engine<br/>thresholds per policy, region"]
@@ -237,8 +253,14 @@ flowchart LR
   verified severe hash blocks publication and opens a case for legal reporting; everything else is
   published (possibly with limited distribution for new or low-trust accounts) and scanned
   asynchronously.
-- **Feature extraction:** decodes media once, samples frames, runs OCR (text in images is the
-  commonest evasion) and speech-to-text, and stores backbone embeddings for later re-scoring.
+- **Video goes through the gate from the transcoder, before publish.** A video is not playable until
+  transcoding finishes anyway, so the transcode pipeline samples frames at 1 fps, computes per-frame
+  PDQ and a TMK+PDQF clip hash, and queries the gate; only on "no match" does it mark the renditions
+  playable. Hashing after publish would let a known terrorist or CSAM video stream for minutes,
+  breaking the "never published" requirement. The same sampled frames feed the async classifiers.
+- **Feature extraction:** decodes media once (reusing the transcoder's frames for video), runs OCR
+  (text in images is the commonest evasion) and speech-to-text, and stores backbone embeddings for
+  later re-scoring.
 - **Classifiers:** per modality, shared backbone, one calibrated head per policy (6.2).
 - **Near-dup clustering:** groups re-uploads and mutations so one decision applies to the cluster:
   "review once, apply many".
@@ -283,6 +305,34 @@ Three things in that diagram carry the design: the uploader is not blocked by th
 the view forecast changes, so a borderline item that goes viral jumps ahead of a certain one nobody
 sees.
 
+**Video upload: hashes are matched inside transcoding, before the video is playable**
+
+```mermaid
+sequenceDiagram
+    participant U as Uploader
+    participant P as Upload service
+    participant T as Transcoder
+    participant G as Sync gate
+    participant C as Classifiers
+    U->>P: upload video, 45 s
+    P-->>U: processing
+    P->>T: transcode job
+    T->>T: renditions, frames at 1 fps, per-frame PDQ, TMK+PDQF clip hash
+    T->>G: sha256, clip hash, 45 frame hashes
+    alt verified severe match
+        G-->>T: block, case for legal reporting
+        T-->>P: never marked playable
+    else no match
+        G-->>T: allow
+        T-->>P: renditions ready, mark playable
+        P-->>U: published
+        T->>C: sampled frames for async classifiers
+    end
+```
+
+The gate adds tens of milliseconds to a transcode that takes seconds to minutes, so matching before
+publish is nearly free; the expensive classifiers stay asynchronous.
+
 **Account enforcement ladder**
 
 ```mermaid
@@ -312,7 +362,7 @@ industry databases is the most precise tool you have.
 |---|---|---|---|---|
 | Exact hash (SHA-256/MD5) | Hash the bytes; set lookup | Zero false positives, trivial cost | One re-encode, crop or metadata change evades it | Always, first |
 | Perceptual hash (PDQ, PhotoDNA-class) | Hash a downscaled, frequency-domain representation; match by Hamming distance | Survives resizing, recompression, small edits | Collisions possible; mirrors, crops, overlays and borders may evade | Images and video frames, against curated DBs |
-| Video hashing (TMK+PDQF-class) | Temporal descriptors plus per-frame hashes | Matches whole clips and re-cuts | Heavier; partial clips need frame-level matching | Video |
+| Video hashing (TMK+PDQF-class) | Temporal descriptors plus per-frame hashes | Matches whole clips and re-cuts | Heavier; partial clips need frame-level matching | Video, computed in the transcode pipeline and matched before the video is marked playable |
 | Embedding similarity (ANN) | Backbone embeddings in a vector index | Catches semantic variants (screenshot of a video, recolored meme) | Lower precision; needs review | Near-dup clustering, not auto-removal |
 
 **Matching PDQ at scale.** A 256-bit PDQ hash matches when the Hamming distance is at most a threshold
@@ -521,7 +571,7 @@ reporting, prevalence falls when you hide content from sampling.
 | Growth | What breaks | Fix |
 |---|---|---|
 | 10x content | Human review (23,000 reviewers is not a plan) | Higher automation via better precision per band; cluster decisions; LLM pre-labels to cut handling time; lower sampling rates where prevalence is stable |
-| 10x video | Frame classification GPUs (1,100 → 11,000 TFLOP/s) | Sample frames adaptively (shot boundaries, motion), classify audio and text tracks first, full-rate frames only for uncertain videos |
+| 10x video | Frame classification GPUs (2,190 → 21,900 TFLOP/s) | Sample frames adaptively (shot boundaries, motion), classify audio and text tracks first, full-rate frames only for uncertain videos |
 | New policy (e.g., AI-generated media disclosure) | Labels, classifiers, reviewer training | New head on stored embeddings, LLM policy reviewer for bootstrapping, then distil |
 | New country law | Region-specific actions and reporting | Policy registry with per-region rules; geo-restriction as an action; per-region transparency outputs |
 
@@ -635,12 +685,12 @@ nodes ~\$1,000/month.
 | Item | Arithmetic | Monthly |
 |---|---|---|
 | Human review | 2,300 × \$3,000 | **≈ \$6.9M** |
-| Classifier GPUs | 80 × \$0.80 × 730 h | ≈ \$47k |
+| Classifier GPUs | 160 × \$0.80 × 730 h | ≈ \$93k |
 | LLM pre-labels for the uncertain band | ~\$45/day input + ~\$15/day output (50 tokens × \$0.60/M) ≈ \$60/day (small-model prices, [39](39-llm-gateway.md)) | ≈ \$2k |
-| Decode, frames, hashing (CPU) | images 14k/s × 20 ms + frames 62.5k/s × 5 ms ≈ 600 cores peak ÷ 0.6 ≈ 1,000 vCPU = 250 VMs × \$140 | ≈ \$35k (less if shared with transcoding) |
+| Decode, frames, hashing (CPU) | images 14k/s × 20 ms + frames 62.5k/s × 5 ms ≈ 600 cores peak ÷ 0.6 ≈ 1,000 vCPU = 250 VMs × \$140 | ≈ \$35k (less where the video share runs inside the transcoder, 6.1) |
 | Signals and decisions, hot | 2B × 300 B = 600 GB/day × 30 days × 3 replicas = 54 TB → ~20 nodes × \$1,000 | ≈ \$20k |
 | Embeddings and cold logs | 1 TB/day embeddings × 30 days + 200 GB/day compressed logs, ~100 TB × \$0.023/GB | ≈ \$2.3k after a year |
-| Total | | **≈ \$7.0M, ~98% people** |
+| Total | | **≈ \$7.05M, ~98% people** |
 
 **Levers, all measured in reviewer-hours:**
 

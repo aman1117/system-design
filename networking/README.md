@@ -36,7 +36,7 @@ nginx, no Envoy, no WebRTC stack: you see every line, and a check proves each on
 | `request_timeline.py` | RTT accounting of one request, `timeline(protocol, rtt, ...)`, for TLS 1.2/1.3, 0-RTT, QUIC, warm connections; `slow_start_rounds`; `hol_trial`: HOL blocking under loss, TCP vs QUIC. |
 | `cdn.py` | TTL-cache hit ratio `λT/(1+λT)` (CDN and DNS), `origin_rate_analytic`, `simulate_cdn` (Zipf objects, P PoPs, optional origin shield). |
 | `ws_fanout.py` | Real-time tier: `servers_needed` (memory, fds, fan-out CPU, N+2), `Cluster` (connection servers + topic pub/sub), `fanout_experiment`, `reconnect_storm` (lockstep vs jittered). |
-| `rtc.py` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month` (relay egress (1 + (n − 1)) streams per relayed participant) checked against `turn_relayed_kbps_from_flows`. |
+| `rtc.py` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month` (extra egress per relayed participant: (1 + (n − 1)) streams via third-party TURN, 0 co-located with the SFU, 2 for P2P 1:1) checked against `turn_extra_egress_kbps_from_flows`. |
 | `networking_check.py` | 39 checks in ~5 s against theory, brute force and invariants, with six **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control). |
 | `request_visual.py` | Terminal walkthrough of typing a URL: DNS, TCP, TLS 1.3, slow start, where 670 ms went, other protocols, then Maglev and P2C inside the data center. |
 | `make_figures.py` → `images/` | Draws the eleven figures below from the module's own simulations (~35 s). |
@@ -224,9 +224,37 @@ users notice.
 | TLS 1.2 full | 2 | ClientHello → ServerHello+cert → key exchange → Finished |
 | TLS 1.2 resumed (session ID / ticket) | 1 | reuse the previous master secret |
 | TLS 1.3 full (RFC 8446, 2018) | 1 | the client *guesses* the key-exchange group and sends its key share in the ClientHello; everything after ServerHello is encrypted |
-| TLS 1.3, wrong key-share guess | 2 | the server answers with a **HelloRetryRequest** naming a group it supports; the client sends a second ClientHello: +1 RTT (clients guess X25519 because nearly every server takes it) |
+| TLS 1.3, wrong key-share guess | 2 | the server answers with a **HelloRetryRequest** naming a group it supports; the client sends a second ClientHello: +1 RTT (clients send the share(s) they expect the server to take; see below for today's hybrid post-quantum default) |
 | TLS 1.3 0-RTT resumption | 0 | the request rides in the first flight as "early data" under a key from the previous session |
 | QUIC (TLS 1.3 inside) | 1 for transport + crypto together, 0 on resumption | the transport handshake *is* the TLS handshake |
+
+**What the first flights really weigh.** The RTT counts above assume each flight fits in the
+network's first window, which is less true than it was:
+
+- **Hybrid post-quantum key shares.** Recent Chrome and Edge releases (Chrome 131, late 2024) and
+  Firefox default to the hybrid group **X25519MLKEM768**, usually sending a plain X25519 share
+  alongside it so servers that don't support ML-KEM need no HelloRetryRequest. The hybrid share
+  is ~1.2 KB (1,184-byte ML-KEM-768 encapsulation key + 32-byte X25519 key), so the ClientHello
+  no longer fits in one ~1,500-byte packet and spans two. Servers and middleboxes that assumed a
+  one-packet ClientHello (or choked on the new codepoint) broke during rollout, which is why
+  browsers shipped enterprise switches to turn it off. Public CDN reports put post-quantum key
+  agreement on a large and growing share of browser traffic since 2024; check current figures
+  rather than quoting one.
+- **Certificate chain vs initial window.** TCP's initial congestion window is 10 segments (RFC
+  6928), ~14.6 KB at a 1,460-byte MSS. If the server's first flight (ServerHello, certificate
+  chain, CertificateVerify, Finished) is larger, the server must wait for an ACK: +1 RTT. Long
+  chains, many-SAN certificates and future post-quantum signatures push past it. **Certificate
+  compression** (RFC 8879; brotli, zlib or zstd) shrinks the chain, and trimming it (no root, one
+  intermediate, ECDSA keys) helps more.
+- **Revocation without a round trip.** **OCSP stapling** has the server attach a fresh signed
+  OCSP response in the handshake, so the client doesn't open a separate connection to the CA
+  (it costs a few hundred bytes in the first flight). Some CAs have since retired OCSP for CRLs,
+  with browsers distributing compressed revocation sets instead.
+- **QUIC's 3× anti-amplification limit** (RFC 9000 section 8): until the client's address is
+  validated, a server may send at most three times the bytes it has received. The client pads
+  its Initial to at least 1,200 bytes, so a ~3.6 KB budget; a server flight bigger than that
+  stalls for one RTT until the client replies. Compressed certificates matter even more here
+  (a two-packet post-quantum ClientHello raises the budget a little).
 
 **0-RTT's catch: replay.** Early data is not protected against replay: an attacker who records
 the first flight can send it again, and the server may process the request twice. RFC 8446
@@ -864,14 +892,23 @@ addresses: host (local), server-reflexive (a STUN server reports your public add
 and relayed (a TURN server allocates an address that forwards everything). ICE (RFC 8445)
 probes candidate pairs and keeps the best that works; when both sides sit behind NATs or
 firewalls that block it, media goes through TURN (RFC 8656), over UDP or, as a last resort, TCP or
-TLS on port 443. TURN relays every byte, so it is an egress bill: public measurements from
-2016–2017 put relayed sessions around 20% for peer-to-peer calls and far lower when one side is
-an SFU on a public IP, and enterprise networks relay more; measure your own. In an SFU call a
-relayed participant's TURN server forwards its upload **and** the $n-1$ streams it downloads:
-relay egress is $(1 + (n-1)) \times b$ per relayed participant, not "up + down" (half the truth
-at 4 people, 1/15 at 30; the check enumerates the flows). At 1 M meeting-minutes a day, 4
-participants and 1 Mb/s, `turn_cost_per_month` gives \$9,000/month at 5% relayed and \$36,000 at
-20% (at an assumed \$0.05/GB).
+TLS on port 443. TURN relays every byte: public measurements from 2016–2017 put relayed
+sessions around 20% for peer-to-peer calls and far lower when one side is an SFU on a public IP,
+and enterprise networks relay more; measure your own. In an SFU call a relayed participant's
+TURN server carries its upload **and** the $n-1$ streams it downloads: $(1 + (n-1)) \times b$
+per relayed participant, not "up + down" (half the truth at 4 people, 1/15 at 30). Whether that
+is *extra* egress depends on where the relay runs, and `turn_cost_per_month(...,
+deployment=...)` prices both (the check derives each from the flows with a relay inserted):
+
+- **Third-party TURN, billed per relayed GB** (gross): the whole $(1 + (n-1))b$. At 1 M
+  meeting-minutes a day, 4 participants and 1 Mb/s that is \$9,000/month at 5% relayed and
+  \$36,000 at 20% (at an assumed \$0.05/GB).
+- **TURN co-located with the SFU** (same host or zone): the relay↔SFU legs are internal, and the
+  relay→client leg replaces the $(n-1)b$ downlink the SFU egresses anyway, so extra internet
+  egress ≈ 0; you pay relay capacity (CPU, ports, sockets) and internal transfer instead.
+- **Peer-to-peer 1:1 calls** have no SFU downlink to replace: each relayed participant adds
+  $2b$ of egress wherever the relay runs (\$9,000/month at 20% relayed for the same 1 M
+  meeting-minutes a day).
 
 **Topologies: who sends what to whom.** With $n$ participants each sending $b$:
 
@@ -1598,12 +1635,17 @@ Answer each one out loud in under two minutes, then open the answer.
     and how do you cut it?
     <details><summary>Answer</summary>
 
-    The relay forwards the participant's upload *and* its 7 downloads: $(1 + (n-1)) \times b$ = 8
-    Mb/s at 1 Mb/s per stream, 3.6 GB per relayed participant-hour, \$0.18 at an assumed
-    \$0.05/GB, ~\$0.14 per meeting-hour at 10% relayed (`turn_cost_per_month`; "up + down" claims
-    a quarter of that). Cut it by making the SFU the relay (public IP, ICE-TCP/TLS on 443): the
-    client always dials out and there is no extra hop to pay for. Keep standalone TURN, co-located
-    with SFUs, for peer-to-peer 1:1 calls
+    It depends on who runs the relay. A third-party TURN service bills the gross relayed volume:
+    the participant's upload *and* its 7 downloads, $(1 + (n-1)) \times b$ = 8 Mb/s at 1 Mb/s per
+    stream, 3.6 GB per relayed participant-hour, \$0.18 at an assumed \$0.05/GB, ~\$0.14 per
+    meeting-hour at 10% relayed (`turn_cost_per_month(..., deployment="third_party")`; "up +
+    down" claims a quarter of that). Cut it by owning the relay next to the SFU: make the SFU
+    itself reachable on 443 (public IP, ICE-TCP/TLS; the client always dials out, no extra hop),
+    or co-locate TURN with the SFU, where the relay↔SFU legs are internal and the relay→client
+    leg replaces the 7 Mb/s downlink the SFU egresses anyway: extra internet egress ≈ 0
+    (`deployment="colocated"`), leaving relay capacity and internal transfer. Standalone relay
+    egress is real only for peer-to-peer 1:1 calls ($2b$ per relayed participant, nothing to
+    replace)
     ([`../interviews/32-video-conferencing.md`](../interviews/32-video-conferencing.md) 6.3).
 
     **Follow-up:** Finance wants the relay share per country. What do you measure, and what would
@@ -1687,9 +1729,11 @@ Answer each one out loud in under two minutes, then open the answer.
     cascaded so each stream crosses an ocean once per remote region (90 vs 450 Mb/s for a 20/5/5
     meeting). Delay-based congestion control and an adaptive jitter buffer on every leg; TURN on
     443 for blocked networks. Cost lines: SFU egress (a 50-person grid is 3.7 Gb/s at full quality,
-    ~255 Mb/s forwarding only a 25-tile view), inter-region traffic and TURN relay egress, 1 + (n − 1)
-    streams per relayed participant (\$9k to \$36k a month per million meeting-minutes a day at
-    5–20% relayed in 4-person calls).
+    ~255 Mb/s forwarding only a 25-tile view), inter-region traffic, and TURN: 1 + (n − 1)
+    streams per relayed participant through a third-party TURN billed per relayed GB (\$9k to
+    \$36k a month per million meeting-minutes a day at 5–20% relayed in 4-person calls), ≈ 0 extra
+    egress with TURN co-located with the SFU (its client leg replaces the SFU's downlink), 2
+    streams per relayed participant in P2P 1:1 calls.
 
     **Follow-up:** A webinar has 3 speakers and 20,000 viewers. Same design? — No: viewers don't
     send, and n(n−1) forwarding is pointless. Either a tree of cascaded SFUs acting as relays when

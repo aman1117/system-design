@@ -344,7 +344,7 @@ not two files. A folder move of 100k files: with path-keyed rows it is 100k jour
 (chunked into transactions); a parent-pointer model makes it O(1) but makes path lookups a
 traversal. Path-keyed with batched moves is simpler and keeps `changes` streaming trivial.
 
-**Hot namespaces.** A 50k-member company folder commits only {,}000 \times 15 / 86{,}400 \times 3
+**Hot namespaces.** A 50k-member company folder commits only $50{,}000 \times 15 / 86{,}400 \times 3
 \approx 26$/s at peak, easy for one shard; the load is the **fan-out**: each commit is a hint to
 ~100k devices, ~2.6M hints/s, and each hint triggers a `changes` read. Mitigate: coalesce hints to
 at most one per device per second (≤ 100k/s), batch commits (`commit_batch` of many files in one

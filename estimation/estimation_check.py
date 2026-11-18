@@ -259,7 +259,7 @@ def check_tail():
     bgrow = hi_b["window_mean"][-1] / hi_b["window_mean"][1]
     report("...and a 5% hedge budget keeps it stable", hi_b["extra"] <= 0.051 and
            hi_b["window_rho_eff"][-1] < 1 and bgrow < 2 and hi_b["p99"] < 2 * hi["p99"],
-           f"rho_eff {hi_b['rho_eff']:.2f}, latency x{bgrow:.1f} over the run, p99 "
+           f"run-average rho_eff {hi_b['rho_eff']:.2f}, latency x{bgrow:.1f} over the run, p99 "
            f"{hi_b['p99']:.0f} ms vs {hi['p99']:.0f} without hedging, +{hi_b['extra']:.1%} load")
 
     train, _ = tail.hedged_sim(leaf2, float("inf"), 20_000, 10)

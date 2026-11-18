@@ -110,12 +110,53 @@ def heading_slugs(path):
     return SLUGS[path]
 
 
+TEX_CMD = re.compile(r"\\(times|text|approx|frac|cdot|le|ge|sqrt|lceil|rceil|lfloor|rfloor)\b")
+
+
+def check_math(path, text):
+    """Each paragraph (or table row) must have balanced $...$ and no LaTeX outside it.
+    Catches '$300' eaten by a shell as a variable; write a literal dollar as '\\$'."""
+    in_fence, para, start = False, [], 0
+
+    def flush():
+        s = re.sub(r"`[^`]*`", "", " ".join(para)).replace("\\$", "")
+        outside = re.sub(r"\$[^$]*\$", "", s)
+        if s.count("$") % 2 or TEX_CMD.search(outside):
+            problem(path, f"line {start}: unbalanced $ or LaTeX outside math "
+                          f"(escape a literal dollar as \\$): {s.strip()[:60]!r}")
+
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            if para:
+                flush()
+            para = []
+            continue
+        if in_fence:
+            continue
+        if not line.strip() or line.lstrip().startswith("|"):
+            if para:
+                flush()
+            para = []
+            if line.lstrip().startswith("|"):
+                para, start = [line], i
+                flush()
+                para = []
+            continue
+        if not para:
+            start = i
+        para.append(line)
+    if para:
+        flush()
+
+
 def check_generic(path, text):
     for i, line in enumerate(text.splitlines(), 1):
         bad = re.search(r"[\x00-\x1f]", line)
         if bad:
             problem(path, f"line {i}: control character {hex(ord(bad.group(0)))} "
                           f"(a non-raw Python string?): {line.strip()[:50]!r}")
+    check_math(path, text)
     prose, balanced, mermaid = strip_code(text)
     if not balanced:
         problem(path, "unbalanced ``` fence")

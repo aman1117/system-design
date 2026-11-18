@@ -99,7 +99,7 @@ def phase_lines(nf: dict) -> dict:
         "Wrap-up: failures & evolution": (
             ["SAY  Top risk: the fan-out queue during a viral event -> alert on lag p99.",
              "     SLOs: feed load p99 < 300 ms, 99.95%; post visible to followers < 5 s.",
-             "     Cost: the cache fleet and fan-out workers dominate; skip inactive users",
+             "     Cost: the posts DB and timeline cache dominate; skip inactive users",
              "     (no feed built for someone who hasn't logged in for 30 days).",
              "     At 10x: shard the fan-out by follower id; ranking as a separate service.",
              "SIGNAL you ended with operations, cost and evolution - unprompted."]),

@@ -388,7 +388,14 @@ B both surge; each computes $1{,}000 - 333 = 667$, and together they admit $2 \t
 in that interval (1.33x). The **conservative headroom** fix: each region may use its own last-seen
 admitted count plus only $1/3$ of the slack, $(1{,}000 - \sum \text{last-seen}) / 3$ (here
 $0 + 222$ for A and B, $333 + 222$ for C), so even if all three regions surge at once the total
-stays ≤ 1,000; the price is a slower ramp (a surging region gains a third of the slack per
+stays ≤ 1,000, **provided all three compute from the same snapshot**. Mixed snapshots break it:
+if A has received a new snapshot and computes 407 while B, on an older one, computes 370 and C 333,
+together they allow 1,110. So snapshots are **epoch-numbered**: every region computes epoch $e$'s
+allowance from epoch $e$'s reports only, using its *own* count from epoch $e$ (not its live count),
+and all switch at the same epoch boundary. A region still missing a peer's report for epoch $e$
+does not take any slack: it keeps its previous allowance capped at its own epoch-$e$ count, which
+is never above the share the others assume it has, so the sum still fits (the cost is a few false
+429s in that region for one interval). The price of the scheme is a slower ramp (a surging region gains a third of the slack per
 interval, so it reaches a new share in a few seconds instead of one). For most commercial limits
 either error is invisible; where it isn't, the limit is regional by contract.
 

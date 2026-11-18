@@ -363,7 +363,8 @@ def check_races():
         rows = [explore(proto, r, w) for r, w in CONFIGS]
         report(f"{proto}: zero stale outcomes in every interleaving",
                all(x["stale"] == 0 for x in rows),
-               ", ".join(f"{x['readers']}R+{x['writers']}W: {x['interleavings']:,}" for x in rows))
+               ", ".join(f"{x['readers']}R+{x['writers']}W: {x['stale']:,} stale of "
+                         f"{x['interleavings']:,}" for x in rows))
 
 
 def check_hot_and_latency():

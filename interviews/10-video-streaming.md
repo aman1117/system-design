@@ -91,7 +91,7 @@ uploaded every minute" (2019), so these are the right order of magnitude):
   source, encoded for every upload. A second codec (VP9/AV1) at ~0.6x ≈ 6 Mbit/s (published
   AV1-vs-H.264 savings range ~30–50% at equal quality; section 11 uses a conservative 30%) is
   **popularity-gated** like its compute (section 11's break-even): assume ~2% of uploaded hours
-  ever qualify, .6 \times 3.2 \times 0.02 \approx 0.04$ PB/day.
+  ever qualify, $0.6 \times 3.2 \times 0.02 \approx 0.04$ PB/day.
 - Renditions: 3.2 + 0.04 ≈ **3.2 PB/day**; with originals 6.4 PB/day ≈ **2.35 EB/year** logical,
   3.3 EB raw with RS(10,4) (1.4x), 7.0 EB with 3x replication. (An eager second codec would make
   it 8.4 PB/day, 3.1 EB/year: the gate saves a quarter of all storage.)
@@ -104,7 +104,9 @@ uploaded every minute" (2019), so these are the right order of magnitude):
 
 1. Delivery is ~280x ingest: hit ratio, ISP-embedded caches and codec efficiency decide cost and
    quality. Each 1% of hit ratio at peak is 1.7 Tbit/s of backbone traffic.
-2. Storage grows by exabytes a year, mostly renditions nobody watches: tier and prune the tail.
+2. Storage grows by exabytes a year, and after the popularity gate it splits in half: renditions
+   are 3.24 of 6.44 PB/day (prunable for videos nobody watches, re-encoded on demand) and the other
+   half is originals, which should go to a cold tier.
 3. Transcoding is a 300k-core batch factory: durable queue, priorities, cost-aware codecs.
 4. Metadata (TB) and the playback API (210k QPS of cacheable reads) are ordinary problems.
 5. 1.4M heartbeats/s and view counts go through a log and stream aggregation, never row updates.

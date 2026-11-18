@@ -13,6 +13,10 @@ query per field (`WHERE author_id IN (...)`), deduplicating and caching keys for
 
     1 + 1 + 1 + 1 = 4 queries (one per level), whatever the page sizes
 
+A batched `WHERE fk IN (...)` cannot apply `first: 5` per parent, so it reads every child and
+slices in memory; `execute_batched(..., per_key_limit=True)` pushes the limit into the query per
+key (ROW_NUMBER() OVER (PARTITION BY fk ORDER BY id) <= 5, or a LATERAL ... LIMIT 5 join).
+
 Batching fixes the database side; it does not stop a client from asking for an exponential
 amount of data. So public GraphQL APIs compute a cost BEFORE executing: every connection must
 carry `first`, and the worst-case node count must stay under a limit. GitHub documents such a
@@ -72,12 +76,16 @@ class DB:
         self.queries = 0
         self.rows = 0
 
-    def select(self, table: str, column: str, values: Sequence) -> List[Dict]:
-        """SELECT * FROM table WHERE column IN (values) ORDER BY id."""
+    def select(self, table: str, column: str, values: Sequence,
+               limit_per_key: int = None) -> List[Dict]:
+        """SELECT * FROM table WHERE column IN (values) ORDER BY id. With limit_per_key = k, only
+        the first k rows (by id) of EACH value are read, as SQL does with
+        ROW_NUMBER() OVER (PARTITION BY column ORDER BY id) <= k or a LATERAL ... LIMIT k join."""
         self.queries += 1
         out = []
         for v in values:
-            out.extend(self.index[(table, column)].get(v, []))
+            rows = sorted(self.index[(table, column)].get(v, []), key=lambda r: r["id"])
+            out.extend(rows if limit_per_key is None else rows[:limit_per_key])
         out.sort(key=lambda r: r["id"])
         self.rows += len(out)
         return out
@@ -119,8 +127,9 @@ class DataLoader:
     """Per-request batching + caching for one relation. `load_many(keys)` issues one query for
     all keys not already cached (Facebook's DataLoader does this per event-loop tick)."""
 
-    def __init__(self, db: DB, table: str, column: str):
+    def __init__(self, db: DB, table: str, column: str, limit_per_key: int = None):
         self.db, self.table, self.column = db, table, column
+        self.limit_per_key = limit_per_key
         self.cache: Dict = {}
 
     def load_many(self, keys: Sequence) -> Dict:
@@ -128,30 +137,33 @@ class DataLoader:
         if missing:
             for k in missing:
                 self.cache[k] = []
-            for row in self.db.select(self.table, self.column, missing):
+            for row in self.db.select(self.table, self.column, missing, self.limit_per_key):
                 self.cache[row[self.column]].append(row)
         return {k: self.cache[k] for k in keys}
 
 
-def execute_batched(db: DB, query: Dict) -> Dict:
-    """Breadth-first: resolve one level for ALL parents, then descend."""
+def execute_batched(db: DB, query: Dict, per_key_limit: bool = False) -> Dict:
+    """Breadth-first: resolve one level for ALL parents, then descend. A plain batched query
+    (`WHERE fk IN (...)`) cannot apply `first: 5` per parent, so it reads every child and slices
+    in memory; per_key_limit=True pushes `first` into the query per parent key instead."""
     root = query["users"]
     users = db.first_users(root["args"]["first"])
-    loaders: Dict[Tuple[str, str], DataLoader] = {}
+    loaders: Dict[Tuple, DataLoader] = {}
     results = [{} for _ in users]
-    _resolve_level(db, users, results, root["fields"], loaders)
+    _resolve_level(db, users, results, root["fields"], loaders, per_key_limit)
     return {"users": results}
 
 
 def _resolve_level(db: DB, objs: List[Dict], outs: List[Dict], fields: Dict,
-                   loaders: Dict) -> None:
+                   loaders: Dict, per_key_limit: bool = False) -> None:
     for name, sel in fields.items():
         if name not in RELATIONS:
             for o, out in zip(objs, outs):
                 out[name] = o[name]
             continue
         table, fk, pk, is_list = RELATIONS[name]
-        loader = loaders.setdefault((table, fk), DataLoader(db, table, fk))
+        limit = sel.get("args", {}).get("first") if is_list and per_key_limit else None
+        loader = loaders.setdefault((table, fk, limit), DataLoader(db, table, fk, limit))
         found = loader.load_many([o[pk] for o in objs])
         child_objs, child_outs = [], []
         for o, out in zip(objs, outs):
@@ -167,7 +179,7 @@ def _resolve_level(db: DB, objs: List[Dict], outs: List[Dict], fields: Dict,
                     child_objs.append(rows[0])
                     child_outs.append(out[name])
         if child_objs:
-            _resolve_level(db, child_objs, child_outs, sel["fields"], loaders)
+            _resolve_level(db, child_objs, child_outs, sel["fields"], loaders, per_key_limit)
 
 
 # ----------------------------------------------------------------------------- query cost
@@ -251,15 +263,20 @@ def page_query(users: int, posts: int, comments: int) -> Dict:
 
 
 def main() -> None:
-    print("1. One query, two executors")
-    for name, fn in (("naive resolvers", execute_naive), ("DataLoader batching", execute_batched)):
+    print("1. One query, three executors")
+    for name, fn in (("naive resolvers", execute_naive), ("DataLoader batching", execute_batched),
+                     ("DataLoader + first per key",
+                      lambda d, q: execute_batched(d, q, per_key_limit=True))):
         db = DB()
         result = fn(db, QUERY)
-        print(f"  {name:<20} {db.queries:>4} SQL queries, {db.rows:>5} rows read, "
+        print(f"  {name:<27} {db.queries:>4} SQL queries, {db.rows:>5} rows read, "
               f"{count_nodes(result)} objects returned")
     naive_db = DB()
-    same = execute_naive(naive_db, QUERY) == execute_batched(DB(), QUERY)
-    print(f"  identical JSON: {same}")
+    same = execute_naive(naive_db, QUERY) == execute_batched(DB(), QUERY) == \
+        execute_batched(DB(), QUERY, per_key_limit=True)
+    print(f"  identical JSON: {same} (a plain `WHERE fk IN (...)` reads every child and slices in "
+          "memory;\n  per-key ROW_NUMBER() OVER (PARTITION BY fk ORDER BY id) <= first reads only "
+          "what is returned)")
     calls = naive_db.queries
     print(f"  a REST client doing the same walk over a 50 ms RTT: {calls} sequential calls "
           f"~ {calls * 0.05:.1f} s, or 4 levels x 50 ms = 0.2 s if each level is fetched in "

@@ -389,6 +389,22 @@ sequenceDiagram
 
 **What the ACS must check** (`ServiceProvider.acs`), in this order:
 
+0. Parse safely, and read only what was signed. The `SAMLResponse` is base64 XML that any
+   unauthenticated browser can POST, and it is parsed *before* any signature check, so the parser
+   must be hardened: DTDs and external entities disabled (XXE: an entity pointing at
+   `file:///etc/passwd` or an internal URL turns your ACS into a file reader or SSRF proxy),
+   entity expansion and document size and depth capped ("billion laughs"); in Python, `defusedxml`
+   rather than the standard library parsers. Then take identity only from the element the
+   signature covers, as canonicalized and verified, with comment-aware text extraction. This is
+   the "comment tricks" row of the table: exclusive canonicalization drops comments, so a comment
+   inserted into a signed value does not break the signature. In 2018 Duo Labs showed that
+   mallory, holding a genuine IdP account named `ceo@acme.com.evil.com`, could edit her signed
+   NameID to `ceo@acme.com<!---->.evil.com`; the signature still verified, and a library whose
+   text getter returns only the first text node read `ceo@acme.com`. Several SAML libraries
+   (Python, Ruby, Node and C++ ones among them) were affected, tracked as CVE-2017-11427 and
+   related CVEs (see the vendor advisories for the exact IDs). The
+   simulation models messages as dictionaries, so this step sits outside `federation.py`; it is
+   about which parser and which text API your library uses.
 1. Exactly one assertion, and it is the element the signature references.
 2. The issuer is the IdP configured for the tenant this request ID was issued for, and the
    signature verifies with that IdP's key.
@@ -1316,8 +1332,13 @@ Answer each one out loud in under two minutes, then open the answer.
 13. [Senior] What must a SAML assertion consumer service check, and what is signature wrapping?
     <details><summary>Answer</summary>
 
-    Exactly one assertion, and it is the element the signature references; issuer = the IdP of the
-    tenant whose login this is; signature; *then* `InResponseTo` names a pending, random request ID
+    Parse first with a hardened XML parser (no DTDs or external entities, so no XXE via the
+    `SAMLResponse`; entity-expansion and size limits), and read identity only from the
+    canonicalized, signature-verified element with comment-aware text extraction (in 2018, several
+    libraries read `ceo@acme.com<!---->.evil.com` as `ceo@acme.com` while the signature, computed
+    without comments, still verified). Then: exactly one assertion, and it is the element the
+    signature references; issuer = the IdP of the tenant whose login this is; signature; *then*
+    `InResponseTo` names a pending, random request ID
     issued to this browser session, consumed once (blocks unsolicited responses and login CSRF);
     audience and recipient are yours; not expired; assertion id not replayed. Signature
     wrapping keeps a genuinely signed element and adds a forged one where the business logic reads:
@@ -1549,7 +1570,9 @@ Answer each one out loud in under two minutes, then open the answer.
    Predict which checks fail and whether either forgery now passes, then run the check.
    <details><summary>Observed</summary>
 
-   Nothing fails, and both forgeries are still rejected: `key.verify` dispatches on the *key's*
+   Nothing fails, and both forgeries are still rejected: the check's line now reads
+   `pinned algorithm per kid rejects both forgeries  (bad signature)` instead of
+   `(alg does not match the key)`. `key.verify` dispatches on the *key's*
    algorithm, so an `alg: none` token or an HMAC made with the public key fails at the RSA
    signature check. The explicit test is defence in depth; the forgeries only pass when the
    header chooses the algorithm, which is what `naive_verify` does.
@@ -1684,6 +1707,9 @@ Answer each one out loud in under two minutes, then open the answer.
   2015).
 - Somorovsky, Mayer, Schwenk, Kampmann, Jensen, *On Breaking SAML: Be Whoever You Want to Be*,
   USENIX Security 2012.
+- Kelby Ludwig (Duo Labs), *Duo Finds SAML Vulnerabilities Affecting Multiple Implementations*
+  (February 2018): the XML-comment NameID truncation.
+- OWASP, *XML External Entity Prevention Cheat Sheet*.
 - Microsoft, preliminary root-cause analysis of the Azure Active Directory authentication errors,
   15–16 March 2021 (Azure status history).
 - Google Cloud, incident report for the Google authentication outage of 14 December 2020 (Google

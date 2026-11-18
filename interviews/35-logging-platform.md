@@ -366,9 +366,11 @@ probability $1 - \binom{248}{8}/\binom{256}{8} \approx 22.7\%$, so **~90 of the 
 tenants** have a lagging partition when one tenant floods
 ([`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py)). Shuffle sharding bounds
 the damage to 1/8 of a victim's partitions; **partition-lag-aware routing** removes it: gateways
-send each tenant's batch to the least-lagged of its 8 partitions (consumer lag in seconds,
-refreshed every few seconds; power of two choices among the 8, as in [`networking`](../networking/)
-section 8), so a victim stops writing to the shared, flooded partition within seconds and only
+route each tenant's batch by **power of two choices** among its 8 partitions: sample 2 distinct
+ones and send to the less lagged (consumer lag in seconds, refreshed every few seconds; as in
+[`networking`](../networking/) section 8, this avoids every gateway stampeding onto the single
+least-lagged partition). A flooded partition loses every comparison, so a victim stops writing
+to it within seconds and only
 the records already queued there wait. Per-stream ordering is preserved by keeping a stream
 pinned while its partition is healthy and moving it only at a block boundary.
 
@@ -736,7 +738,7 @@ infrastructure. **Hidden cost:** agents at ~1% of a core on 100,000 hosts are 1,
    busy `INFO` templates to dropping all but errors; its traffic sits on its 8 shuffle-sharded
    partitions, so most of the lag is its own; the usage report names the template. About 22.7% of other
    tenants (~90 of 399) share at least one of those partitions, so partition-lag-aware routing at
-   the gateways moves their batches to their least-lagged partitions within seconds; only records
+   the gateways (sample 2 of the 8, send to the less lagged) moves their batches off it within seconds; only records
    already queued on the shared partition wait.
 
    </details>

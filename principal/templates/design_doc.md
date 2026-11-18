@@ -30,7 +30,7 @@ cross-team system. Delete every section that does not help a reviewer decide.
 
 ## 4. Estimates
 
-Show the arithmetic: DAU → QPS (avg, peak) → storage per year → bandwidth → machines → $/month.
+Show the arithmetic: DAU → QPS (avg, peak) → storage per year → bandwidth → machines → \$/month.
 State which decision each number drives.
 
 ## 5. Proposed design
@@ -58,7 +58,7 @@ because C; we will revisit if D."*
   radius, degradation modes, retries/timeouts/backpressure, dependency SLOs.
 - **Security and privacy:** authn/z, data classification, encryption, abuse cases, audit.
 - **Observability:** SLIs, SLOs, dashboards, alerts (with burn rates), runbooks.
-- **Cost:** monthly $ at launch and at 3x, dominant line item, the lever that reduces it.
+- **Cost:** monthly \$ at launch and at 3x, dominant line item, the lever that reduces it.
 - **Operability:** deploy, rollback, config, on-call load, capacity planning.
 
 ## 8. Rollout, migration and rollback

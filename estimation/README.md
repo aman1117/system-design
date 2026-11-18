@@ -46,7 +46,7 @@ this README against a simulation.
    queue, event by event, and Little's law on the spot. Then read section 5.
 4. Read sections 6–8 and run `python estimation/queue_sim.py` (~10 s); read `queue_sim.py`:
    formulas, then `fcfs_waits`, then `event_sim`.
-5. Read section 9 and run `python estimation/tail.py` (~15 s): fan-out, hedging, the hedge
+5. Read section 9 and run `python estimation/tail.py` (~25 s): fan-out, hedging, the hedge
    storm and why its p99 depends on how long you run it.
 6. Read sections 10–11 and run `python estimation/availability.py` (<1 s).
 7. Run `python estimation/estimation_check.py`: every claim so far, verified in ~7 s.
@@ -683,21 +683,29 @@ request, so the load the servers really carry is
 
 and as soon as $\rho_{\text{eff}} > 1$ there is no steady state (section 6):
 the backlog grows for as long as the overload lasts and *any* percentile you measure depends on
-how long you measured. From `python estimation/tail.py` (60,000 requests per run; $\rho_{\text{eff}}$
-measured on the last tenth of the run):
+how long you measured. From `python estimation/tail.py` (60,000 requests per run; the extra
+load is hedges per request over the whole run, $\rho_{\text{eff}}$ is measured on the last tenth
+of the run, where a storm has fully set in):
 
-| Utilization | p99, no hedging | p99, hedged (no budget) | extra load, $\rho_{\text{eff}}$ | p99, hedged + 5% budget |
-|---|---|---|---|---|
-| 30% | 19.2 ms | **9.8 ms** | +5%, 0.32 | 9.9 ms (+5%) |
-| 50% | 28.8 ms | 17.4 ms | +6%, 0.54 | 18.4 ms (+5%) |
-| 70% | 46.2 ms | 34.0 ms (this run; see below) | +7%, 0.78 | 39.1 ms (+5%) |
-| 75% | 53.2 ms | **unbounded** ($\rho_{\text{eff}} > 1$) | +27%, 1.50 | 48.5 ms (+5%) |
-| 85% | 72.4 ms | **unbounded** ($\rho_{\text{eff}} \approx 0.85 \times 2.0 = 1.70$) | +69%, 1.70 | 85.0 ms (+5%) |
+| Utilization | p99, no hedging | p99, hedged (no budget) | extra load (whole run) | $\rho_{\text{eff}}$ (last tenth) | p99, hedged + 5% budget |
+|---|---|---|---|---|---|
+| 30% | 19.2 ms | **9.8 ms** | +5% | 0.32 | 9.9 ms (+5%) |
+| 50% | 28.8 ms | 17.4 ms | +6% | 0.54 | 18.4 ms (+5%) |
+| 70% | 46.2 ms | 34.0 ms (this seed; see below) | +7% | 0.78 | 39.1 ms (+5%) |
+| 75% | 53.2 ms | **unbounded** ($\rho_{\text{eff}} > 1$) | +27% | 1.50 | 48.5 ms (+5%) |
+| 85% | 72.4 ms | **unbounded** ($\rho_{\text{eff}} \approx 0.85 \times 2.0 = 1.70$) | +69% | 1.70 | 85.0 ms (+5%) |
+
+The two load columns differ because a storm starts partway through a run: at 75% the whole run
+averages +27% extra requests, but by the last tenth nearly every request is hedged
+($0.75 \times 2 = 1.50$). The same section of `tail.py` scans 5 seeds × 100,000 requests per
+load: **0 of 5 seeds tip at 65%, 4 of 5 at 70%, 5 of 5 at 75%** (last-tenth $\rho_{\text{eff}}$
+1.40 for each tipped run at 70%, 0.88 for the one that held). The table's single 70% run held;
+most 100,000-request runs at that load do not.
 
 "Unbounded" is literal. At 85% with a fixed 43.6 ms hedge delay, the unbudgeted p99 is 70 ms
 after 20,000 requests (the storm has not started yet), **1,667 ms** after 60,000, **3,774 ms**
 after 120,000 and **9,120 ms** after 240,000 (14 s of simulated traffic); the budgeted run stays
-at 80–118 ms with $\rho_{\text{eff}} = 0.89$ at every length. Once the storm runs
+at 80–118 ms with a run-average $\rho_{\text{eff}} = 0.89$ at every length. Once the storm runs
 ($\rho_{\text{eff}} \approx 1.7$), each server receives ~1.7 s of work per second of time, so the
 wait climbs by ~0.7 s for every simulated second. Any single p99 number for an unstable
 configuration is an artifact of the run length, which is why the table refuses to print one.
@@ -729,7 +737,7 @@ by construction and every run stays below 1. So: **unbudgeted hedging is unstabl
 70% load here** (the threshold moves with the service-time variance and the hedge delay), and
 it is *metastable* near the threshold: a run can look healthy for seconds and then tip. `estimation_check.py` uses
 this as a negative control (at 85%: $\rho_{\text{eff}}$ = 1.70 and the mean latency grows 73×
-from the 2nd to the 10th tenth of the run, while the budgeted run has $\rho_{\text{eff}}$ = 0.89
+from the 2nd to the 10th tenth of the run, while the budgeted run has a run-average $\rho_{\text{eff}}$ = 0.89
 and a p99 of 86 ms vs 74 ms without hedging).
 
 **When not to hedge:** non-idempotent writes (a double charge unless the API is idempotent,
@@ -1126,7 +1134,7 @@ databases, stateful services, GPU fleets.
 | Latency | Quotes averages, maybe p99 | Percentiles, fan-out math, a per-hop budget | Designs tail tolerance (budgeted hedging, partial results) into the product contract |
 | Capacity | Peak / per-server QPS | Utilization target from the SLO, zone loss, N+2 | Headroom vs autoscaling vs load shedding as a cost curve, per tier |
 | Availability | Multiplies nines | Spots shared dependencies and correlated failures | Engineers independence (cells, regions) and sets SLOs per customer |
-| Cost | Counts servers | $/request, egress | 3-year unit economics; which tier to optimize first |
+| Cost | Counts servers | \$/request, egress | 3-year unit economics; which tier to optimize first |
 
 - **The question behind the question.** "How many servers?" asks "do you know what dominates?".
   Name the bottleneck (connections, egress, fan-out writes) before the count.
@@ -1350,7 +1358,7 @@ Answer each one out loud in under two minutes, then open the answer.
     $\rho_{\text{eff}} \approx 2\rho$ (1.70 at 85%), there is no steady state, and the p99 grows
     with the length of the run (1.7 s after 60k requests, 9.1 s after 240k). Hedging also fails
     when slowness is correlated across replicas. Fixes: a hedge budget (5% → $\rho_{\text{eff}}$ =
-    0.89 at 85%), tied requests with cancellation, no hedging above a load threshold.
+    0.89 run-average at 85%), tied requests with cancellation, no hedging above a load threshold.
 
     **Follow-up:** During an incident the budget is exhausted. Which requests should still get
     hedges? — Spend it by value: interactive before batch, requests closest to their deadline, the
@@ -1395,8 +1403,8 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     When failures are correlated: a shared DB, DNS, config, deploy, region or bad input. With
-    one 99.9% DB behind both, the truth is 99.89%, 9× more downtime. Engineer independence
-    before claiming it.
+    one 99.9% DB behind both, the truth is 99.89%: 11× the downtime of the claimed 99.99% (9× vs
+    the diagram formula's 99.988%, section 10.3). Engineer independence before claiming it.
 
     **Follow-up:** How do you find hidden shared dependencies in a system you inherited? — Build the
     dependency graph from traces and configs, then test it: game days and fault injection that take

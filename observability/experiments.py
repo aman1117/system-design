@@ -43,9 +43,10 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 def unit_hash(unit: str, salt: str) -> float:
     """Uniform in [0, 1), a pure function of (salt, unit): no assignment table to store,
-    sticky across sessions and servers, and independent across salts."""
+    sticky across sessions and servers, and independent across salts. Keeps the top 53 bits
+    of the digest, so the float is exact and never rounds up to 1.0."""
     digest = hashlib.sha256(f"{salt}:{unit}".encode()).digest()
-    return int.from_bytes(digest[:8], "big") / 2.0 ** 64
+    return (int.from_bytes(digest[:8], "big") >> 11) / 2.0 ** 53
 
 
 def assign(unit: str, salt: str, weights: Sequence[float] = (0.5, 0.5)) -> int:

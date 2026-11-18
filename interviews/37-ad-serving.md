@@ -104,7 +104,7 @@ CPC-equivalent \$0.50.
 | Ad features fetched remotely | 926k × 2,000 × 500 B | 926 GB/s: impossible, so replicate the 10M × 500 B = **5 GB** in-process |
 | Targeting index | 5M ad sets × ~40 terms = 2 × 10⁸ postings × 4 B = 0.8 GB, plus ~5 GB of expressions and ad metadata | **~6 GB: fits in RAM, replicate it** |
 | Campaign edits | 1M advertisers × 10 edits/day = 10⁷/day ÷ 86,400 | **116/s avg**, plus ~5M budget-state flips per day |
-| Frequency-cap state | 1B users × ~30 capped ad sets seen per day × 8 B | **~240 GB**; writes ≈ 926k reserves + 1.16M confirms = **~2.1M/s peak** |
+| Frequency-cap state | 1B users × ~30 capped ad sets seen per day × 8 B | **~240 GB** payload (~1.3 TB of provisioned RAM with overhead, replicas and headroom, 6.5); writes ≈ 926k reserves + 1.16M confirms = **~2.1M/s peak** |
 | Served log | 5 × 10¹⁰ × 300 B | **15 TB/day raw**, ~3 TB/day compressed |
 | Training examples | all 10⁹ clicks + 10% of 4.9 × 10¹⁰ non-clicks = 5.9 × 10⁹ rows × 2 KB | **11.8 TB/day** |
 
@@ -502,12 +502,28 @@ missing the cheaper evening traffic, and overshooting at exhaustion), or too slo
 **Target curve.** Spend should follow the campaign's *forecast traffic*, not the clock:
 $\text{target}(t) = B \cdot F(t)$, where $F(t)$ is the forecast share of the campaign's eligible
 traffic seen by time $t$ (from yesterday's per-minute eligible-request counts). Every $\Delta =$
-10 s a controller nudges a pacing multiplier:
+10 s a PI controller nudges a pacing multiplier. Write it in **velocity (incremental) form** on
+$\log \lambda$, so the multiplier itself is the controller's only state:
 
 ```math
 e_t = \frac{\text{target}(t) - \text{spend}(t)}{B}, \qquad
-\lambda_{t+1} = \operatorname{clip}\!\left(\lambda_t \cdot \exp\!\left(k_p e_t + k_i \textstyle\sum_{j \le t} e_j\right),\ \lambda_{\min},\ 1\right)
+\lambda_{t+1} = \operatorname{clip}\!\left(\lambda_t \cdot \exp\!\big(k_p\,(e_t - e_{t-1}) + k_i\, e_t\big),\ \lambda_{\min},\ 1\right)
 ```
+
+```python
+def pacing_step(lam, e, e_prev, kp, ki, lam_min):
+    u = math.log(lam) + kp * (e - e_prev) + ki * e   # P acts on the change in error, I on the error
+    return min(1.0, max(lam_min, math.exp(u)))        # clipping the state is the anti-windup
+```
+
+$k_i e_t$ is the integral action (each step adds a correction proportional to the current error,
+so a steady underspend keeps raising $\lambda$), and $k_p (e_t - e_{t-1})$ is the proportional
+action expressed as an increment. Because there is no separate error sum, clipping $\lambda$ is
+all the anti-windup needed: a campaign pinned at $\lambda = 1$ for an hour resumes from 1 the
+moment it starts overspending, instead of first unwinding an hour of accumulated error. (The
+positional form, $\log \lambda_t = \log \lambda_0 + k_p e_t + k_i \sum_{j \le t} e_j$, is equivalent until a clip
+binds; it then needs explicit anti-windup: freeze the sum while $\lambda$ is at a limit. Do not
+combine a multiplicative update with a summed error, which integrates twice and oscillates.)
 
 A campaign that stays at $\lambda = 1$ and still underspends is not budget-constrained: its bid
 or targeting is the limit, and the dashboard should say so.
@@ -592,9 +608,12 @@ to be exactly at cap − 1 and the same ad set to win both auctions, which puts 
 **Exact or approximate? Do the arithmetic first.**
 
 - **Exact per-user map:** ~30 capped ad sets per day × 8 B (4-byte ad-set hash, 2-byte day,
-  1-byte count, 1-byte pending) = 240 B per user; 1B users = 240 GB, 480 GB with two replicas,
-  ~\$4.8k/month at \$10/GB. The shards are bought for operations (2.1M writes/s ÷ ~100k ops/s per
-  shard ≈ 21–25 shards), not bytes.
+  1-byte count, 1-byte pending) = 240 B of payload per user; 1B users = 240 GB. A RAM KV adds
+  ~80 B per user (key, hash-table entry, allocator), so ~320 GB per copy and 640 GB with two
+  replicas; provisioned at ~50% fill (fragmentation, snapshot forks) that is ~1.3 TB = 50 nodes ×
+  ~26 GB, **~\$13k/month** at \$10/GB (section 11). The shard count is set by operations (2.1M
+  writes/s ÷ ~100k ops/s per shard ≈ 21–25 shards, × 2 replicas = 50 nodes), and bytes happen
+  to fit the same 50 nodes.
 - **One global Count-Min sketch** over (user, ad set) pairs ([`probabilistic/cms.py`](../probabilistic/cms.py)):
   error ≤ $\varepsilon N$ with $N = 5 \times 10^{10}$ impressions a day. Keeping $\varepsilon N < 1$
   for a cap of 3 needs $w = e/\varepsilon \ge e \times 5 \times 10^{10} \approx 1.4 \times 10^{11}$
@@ -742,7 +761,7 @@ stated:** there is no canonical GPU price, so GPUs are \$2.50/hour (the figure
 | Heavy-ranker GPUs | 155 × \$2.50 × 730 h | 282,900 |
 | Embedding tables | ~1 TB (assumed) × 2 replicas × \$10/GB | 20,000 |
 | User-state store | 2B users × 10 KB = 20 TB × 2 replicas = 40 TB on 24 SSD nodes × \$1,000 | 24,000 |
-| Frequency-cap store | 25 shards × 2 replicas = 50 nodes × ~26 GB × \$10 | 13,000 |
+| Frequency-cap store | 240 GB payload + ~80 B/user overhead = 320 GB × 2 replicas ÷ 50% fill ≈ 1.3 TB = 50 nodes (25 shards × 2) × ~26 GB × \$10 | 13,000 |
 | Served-log replication | 15 TB/day × 30 × 2 extra replicas = 900 TB × 1,000 × \$0.02 | 18,000 |
 | Brokers, stream jobs, pacing, index builders | ~150 VMs × \$140 | 21,000 |
 | Logs and training data | (3 TB/day × 90 d + 11.8 TB/day × 30 d) = 624 TB × 1,000 × \$0.023 | 14,400 |
@@ -931,9 +950,10 @@ is:
    <details><summary>What changes</summary>
 
    The auction format flips to first-price, because external bidders cannot trust a second-price
-   auction they cannot audit, and they shade their own bids. The new number is bandwidth: 926k
-   requests × 20 bidders = 18.5M outbound bid requests/s × ~2 KB = 37 GB/s, about 96 PB a month,
-   roughly \$4.8M/month at \$0.05/GB of egress, about four times this system's entire
+   auction they cannot audit, and they shade their own bids. The new number is bandwidth: at peak
+   926k requests × 20 bidders = 18.5M outbound bid requests/s × ~2 KB = 37 GB/s, which sizes the
+   network; the bill follows the **average**, 463k × 20 × 2 KB = 18.5 GB/s × 2.59M s ≈ 48 PB a
+   month, roughly \$2.4M/month at \$0.05/GB of egress, about twice this system's entire
    infrastructure bill. So the exchange shapes traffic: it sends each bidder only the requests it
    is likely to bid on and enforces per-bidder QPS caps with the token buckets of
    [`reliability`](../reliability/), while a deadline per bidder and a straggler policy keep the

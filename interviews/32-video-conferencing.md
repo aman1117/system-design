@@ -428,12 +428,14 @@ Microsoft documents the same shape for Teams: media over UDP 3478–3481 to its 
 processors, with TCP 443 as a last-resort fallback that degrades quality. Dedicated TURN relays are
 needed mainly for P2P 1:1 calls.
 
-**Relay cost.** A relayed participant's relay forwards its upload to the SFU **and** everything it
-downloads from the SFU, so relay egress per relayed participant is (1 + (n − 1)) streams, the
-formula of `turn_cost_per_month` in [`networking/rtc.py`](../networking/rtc.py) (an "up + down =
-2 streams" model undercounts by n/2, a quarter of the truth in an 8-person call; networking
-section 15 prices it at \$9k–\$36k/month per million meeting-minutes a day for 4-person 1 Mb/s
-calls at 5–20% relayed). Here the upload is the 2.18 Mbps simulcast +
+**Relay cost.** A *separate* (third-party or remote) relay forwards its participant's upload to the
+SFU **and** everything it downloads from the SFU, so billed relay egress per relayed participant is
+(1 + (n − 1)) streams, the `deployment="third_party"` formula of `turn_cost_per_month` in
+[`networking/rtc.py`](../networking/rtc.py) (an "up + down = 2 streams" model undercounts by n/2, a
+quarter of the truth in an 8-person call; networking section 15 prices it at \$9k–\$36k/month per
+million meeting-minutes a day for 4-person 1 Mb/s calls at 5–20% relayed). A relay co-located with
+the SFU adds ~0 internet egress (`deployment="colocated"`): the SFU pays the downlink anyway and the
+relay↔SFU legs are internal. Here the upload is the 2.18 Mbps simulcast +
 audio and the n − 1 downloaded streams sum to the 1.5 Mbps average downlink. If 10% of
 participants needed a separate relay (an assumption; it varies by market and
 by how many networks block UDP), relayed traffic would be 16.7M × 10% × (2.18 + 1.5) Mbps = 6.1 Tbps

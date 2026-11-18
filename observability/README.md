@@ -866,8 +866,13 @@ that unit. `experiments.assign` needs no assignment table:
 
 ```python
 digest = hashlib.sha256(f"{salt}:{unit}".encode()).digest()
-u = int.from_bytes(digest[:8], "big") / 2.0 ** 64          # uniform in [0, 1), sticky
+u = (int.from_bytes(digest[:8], "big") >> 11) / 2.0 ** 53   # uniform in [0, 1), sticky
 ```
+
+Keep the top 53 bits, not all 64: a float holds 53, so dividing a 64-bit integer by $2^{64}$ can
+round up to exactly 1.0, breaking the $[0, 1)$ contract (a 100% rollout's `u < 1.0` would then
+exclude that user). The same bucketing is explained in
+[`architecture` section 13](../architecture/README.md#13-feature-flags-and-dynamic-configuration-release-without-a-deploy).
 
 A fresh salt per experiment makes assignments independent (two salts over 20,000 users: 2x2
 chi-square p = 0.68). Reusing a salt is the classic carryover bug: every treatment user of A is
@@ -1720,7 +1725,8 @@ Answer each one out loud in under two minutes, then open the answer.
    one value repeated (KS distance 0.502 vs a 0.149 critical value), and assignments across
    "different" experiments are perfectly correlated (p = 0.00). (b) Three failures: 2 looks give
    0.184 instead of 0.083, the recursion no longer matches the simulation (0.973 vs 0.255 at 20
-   looks), and the Pocock constants hit the bisection's upper bracket (3.000).
+   looks), and the K=5 constants (Pocock and O'Brien-Fleming) hit the bisection's upper bracket
+   at 3.000, while Pocock K=2 lands at 2.796 instead of 2.178.
 
    </details>
 

@@ -410,13 +410,14 @@ tenant's weight) to its credit, and it dequeues while the next request's cost fi
             self.active.rotate(-1)              # not enough credit: next tenant's turn
 ```
 
-It is O(1) per request, handles requests of different cost, and gives **max-min fairness**:
-tenants asking for less than their share get all of it, the rest is split by weight. The paper
-bounds the gap between two backlogged tenants' service by $Q + 2\,\text{Max}$ (quantum plus two
-maximum request costs) over *any* interval; the check measures every interval of 40 random traces
-by brute force: worst 7 cost units against a bound of 9, while a shared FIFO drifts to 603 units
-apart when one tenant sends 3x as much. `simulate_tenants` (one server of 100 req/s, costs 1-3
-units, a flooder at 400 req/s and three quiet tenants at 10 req/s, queues of 50):
+It is O(1) per request (when quantum × weight ≥ the largest request cost, the paper's condition;
+smaller quanta cost extra rounds), handles requests of different cost, and gives **max-min
+fairness**: tenants asking for less than their share get all of it, the rest is split by weight.
+The paper bounds the gap between two backlogged tenants' service by $Q + 2\,\text{Max}$ (quantum
+plus two maximum request costs) over *any* interval; the check measures every interval of 40
+random traces by brute force: worst 7 cost units against a bound of 9, while a shared FIFO drifts
+to 603 units apart when one tenant sends 3x as much. `simulate_tenants` (one server of 100 req/s,
+costs 1-3 units, a flooder at 400 req/s and three quiet tenants at 10 req/s, queues of 50):
 
 | Policy | Quiet tenants served | Quiet tenants p99 | Flooder served |
 |---|---|---|---|

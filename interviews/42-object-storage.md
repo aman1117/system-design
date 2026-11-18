@@ -186,7 +186,7 @@ extent directory  (hash-partitioned by extent_id)
 
 uploads           (bucket_id, key, upload_id) -> {parts: part_no -> (etag, size, layout), initiated}
 partition map     key range -> {raft_group, replicas[3 AZs], leader_hint, map_version}
-witness           hash(bucket_id, key) mod 2^k -> highest committed sequence number (RAM only)
+witness           (partition_id, hash(bucket_id, key) mod 2^13) -> token (epoch, counter) (RAM only)
 ```
 
 **Why range-partitioned.** LIST is "keys ≥ prefix in order, 1,000 at a time": a hash-partitioned
@@ -228,9 +228,9 @@ flowchart LR
     CL["Clients and SDKs"] --> LB["DNS and load balancers<br/>per AZ"]
     LB --> FE["Front ends<br/>auth, SigV4, throttles,<br/>streaming, checksums"]
     FE --> MC["Metadata cache<br/>in front ends"]
-    MC -.->|"read barrier"| WIT["Witness<br/>latest seq per key bucket"]
+    MC -.->|"read barrier"| WIT["Witness<br/>token per partition and key bucket"]
     FE --> MD["Metadata partitions<br/>Raft groups across 3 AZs<br/>range by bucket and key"]
-    MD -->|"commit seq"| WIT
+    MD -->|"bump token"| WIT
     FE --> PL["Extent directory<br/>placement"]
     FE --> SN["Storage nodes, 3 AZs<br/>LSM shard stores on HDD"]
     FE --> HC["Hot object cache<br/>NVMe"]
@@ -247,8 +247,8 @@ flowchart LR
    bytes in and out, compute checksums, enforce per-prefix and per-account throttles.
 2. **Metadata partitions**: 40,000 Raft groups, each with one replica per AZ, owning a contiguous
    key range; a write commits when 2 of 3 AZs have it in their logs ([`raft.py`](../consensus/raft.py)).
-3. **Witness**: an in-memory, replicated service that learns the commit sequence of every write
-   before it is acknowledged, and lets caches prove freshness (6.2).
+3. **Witness**: an in-memory, replicated service whose token for a key's bucket changes on every
+   write before it is acknowledged, and lets caches prove freshness (6.2).
 4. **Extent directory and placement**: where each extent's shards live; placement spreads every
    stripe 6/6/6 over the three AZs and across racks within each.
 5. **Storage nodes**: dumb, checksummed shard stores. **Hot cache**: NVMe for frequently read
@@ -273,7 +273,7 @@ sequenceDiagram
     F->>M: commit key, layout, preconditions
     M->>M: check If-None-Match or If-Match, assign version seq
     M->>M: Raft append, majority of 3 AZs
-    M->>W: advance seq for hash of key
+    M->>W: bump token for partition and hash of key
     W-->>M: ok
     M-->>F: committed, version id, seq
     F-->>C: 200 ETag and version id
@@ -293,14 +293,14 @@ sequenceDiagram
     participant M as Partition leader
     participant S as Storage node
     C->>F: GET key, signed
-    F->>F: metadata cache hit, cached seq 812
-    F->>W: highest seq for hash of key
-    W-->>F: 812, cache entry is fresh
+    F->>F: metadata cache hit, cached token 812
+    F->>W: current token for partition and hash of key
+    W-->>F: token 812, cache entry is fresh
     F->>S: read extent 77, shard 4, offset, length
     S-->>F: bytes and shard CRC
     F->>F: verify CRC and object checksum
     F-->>C: 200 bytes
-    Note over F,M: if the witness returns a higher seq, or is unreachable, read the leader instead
+    Note over F,M: if the witness returns a different token, or is unreachable, read the leader instead
 ```
 
 ## 6. Deep dives
@@ -362,21 +362,40 @@ orders them, conditions are checked by the leader at apply time. Reads are the p
 | Follower read + ReadIndex | Follower asks the leader for its commit index, waits until applied | Spreads load | Still a round trip to the leader | Lifecycle scans, LIST offload |
 | Leader leases | Leader serves reads locally while its lease is valid | No extra round trip | Correctness depends on bounded clock drift ([`lock.py`](../consensus/lock.py) shows what pauses do) | Inside the partition |
 | TTL cache in front ends | Serve cached metadata for N seconds | Fast | Eventually consistent: S3's behaviour before 2020 for overwrites and LIST | Never for the default contract |
-| **Cache + witness (read barrier)** | A write advances a sequence number in an in-memory witness before it is acknowledged; a cached entry is served only if its sequence equals the witness's | Cache hit rates with linearizable reads | A new service on the read path; must be correct under every interleaving | **Default for GET/HEAD** |
+| **Cache + witness (read barrier)** | A write bumps its key bucket's token in an in-memory witness before it is acknowledged; a cache fill reads the token before the leader, and the entry is served only while the witness still holds that token | Cache hit rates with linearizable reads | A new service on the read path; must be correct under every interleaving | **Default for GET/HEAD** |
 
 **Choice: leaders with leases for writes and LIST, front-end caches gated by a witness for GET and
 HEAD.** This is the structure Werner Vogels described for S3's 2020 change (a witness notified of
 every write that acts as a read barrier for the metadata cache), implemented here in the simplest
 safe form:
 
-- The witness keeps, per hash bucket of keys, the highest committed sequence number: $2^{28}$
-  buckets × 8 B = 2 GB of RAM per replica set. A collision only makes an entry look stale, causing a
-  harmless extra leader read; it can never make a stale entry look fresh, because sequences only
-  grow and the leader updates the witness before acknowledging.
+- **Key the witness by (partition, hash(key) mod $2^{13}$)** and store an opaque **token**
+  (epoch, counter) per bucket: 40,000 partitions × 8,192 buckets = $3.3 \times 10^8$ buckets × 8 B
+  = 2.6 GB of RAM per replica set. Every write's leader bumps the counter of its bucket after the
+  Raft commit and before acknowledging. Raw per-partition sequence numbers would not work as a
+  barrier: a bucket mixes ~30,000 keys ($10^{13} / 3.3 \times 10^8$), and comparing one key's
+  cached sequence with a bucket maximum fed by other keys almost never matches.
+- **Fill order: token first, then the leader.** On a miss the front end reads the witness token
+  $T$, *then* reads the leader, and caches (value, $T$). A hit is served only while the witness
+  still returns exactly $T$. Any write acknowledged after the token read changed the token; any
+  write acknowledged before it is already in the leader read. Reading the leader first would let a
+  write slip in between and be cached under its own new token, which is a stale read.
+- **Entry lifetime, and what it does to hit rate.** Any write to any of a bucket's keys invalidates
+  the whole bucket. At the average peak load of 33 writes/s per partition (section 2), a bucket is
+  written every $8{,}192 / 33 \approx 250$ s (equivalently $3.3 \times 10^8$ buckets / 1.3M
+  writes/s), so an entry lives ~4 minutes (~8 at average load). The cache therefore absorbs keys
+  re-read within minutes, the hot objects that would overload a leader, and the long tail misses
+  and goes to the leader (93 reads/s per partition, far under 5,500). A partition at its 3,500
+  writes/s budget invalidates each bucket every ~2.3 s, so its reads mostly go to the leader;
+  give hot partitions more bucket bits ($2^{16}$ buckets → ~19 s) if that leader runs hot.
+- A collision only makes an entry look stale, causing a harmless extra leader read; it can never
+  make a stale entry look fresh, because the token for a key's bucket changes on every write to
+  that key before the write is acknowledged.
 - **Witness unavailable → bypass the cache**, never serve unproven entries: the failure mode is
-  extra leader load, not stale reads. A restarted witness starts each partition at its current
-  commit index, so every older cache entry is treated as stale until refreshed.
-- Delete is a write like any other: a GET after DELETE sees a higher witness sequence, reads the
+  extra leader load, not stale reads. A restarted witness comes back with a **new epoch** (recorded
+  in the consensus store before it serves), so every token it returns differs from every cached
+  token: the whole cache is invalidated at once and refills through the leaders.
+- Delete is a write like any other: a GET after DELETE sees a different witness token, reads the
   leader and returns `404`.
 - Prove it, do not argue it: S3's team reported model checking and proofs for its protocol; in an
   interview, say you would check histories with a linearizability checker like

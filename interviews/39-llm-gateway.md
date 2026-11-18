@@ -70,7 +70,7 @@ servers, is the number that matters: every design choice below is priced against
 |---|---|---|
 | Gateway overhead to first byte | p99 < 25 ms (rules only); < 60 ms with an ML injection scan of untrusted segments | Provider TTFT is ~0.3–2 s; the gateway must be noise next to it |
 | Availability of interactive calls | 99.95% successful (fallback included), above any single provider | The reason teams accept a central dependency |
-| Quota accuracy | Overshoot ≤ 5% for ≤ 1 s; hard \$ caps never exceeded by more than one in-flight call | Fairness and finance |
+| Quota accuracy | Per-minute overshoot ≤ demand × sync interval (1 s sync: ≤ 5% of a TPM limit while demand ≤ 3× the limit); hard \$ caps never exceeded by more than one in-flight call | Fairness and finance |
 | Cost attribution | 99.9% of tokens attributed within 1 min; monthly reconciliation with provider invoices within 0.5% | Chargeback |
 | Data handling | Redaction before egress for PII-classified tenants; zero-retention mode; regional residency | Contracts and law |
 | Agent durability | A worker crash loses no completed step and repeats no side effect; resume within 30 s | Agents act on real systems |
@@ -229,7 +229,7 @@ approvals (SQL)            approval_id, run_id, action, args_digest, approver_gr
 | Access pattern | Peak rate | Key | Store |
 |---|---|---|---|
 | Authenticate key, load policy | 3,500/s | `key_hash` | In-memory cache of the SQL tables, 30 s refresh, last-known-good on failure |
-| Debit tenant and supply buckets | 3,500/s + refunds | `(scope, virtual_model)`, `(deployment)` | Local token buckets per node, synced every ~1 s |
+| Debit tenant and supply buckets | 3,500/s tenant debits; supply debits per attempted deployment (+ fallbacks, hedges); refunds | `(scope, virtual_model)`, `(deployment)` | Local token buckets per node, synced every ~1 s |
 | Pick a route | 3,500/s | `virtual_model` | Policy + catalog + health, all in memory |
 | Exact / semantic cache lookup | ≤ 3,500/s | hash / embedding | Redis-class KV; per-tenant vector index |
 | Append usage + audit | 3,500/s | `request_id` | Log partitioned by tenant → stream job → OLAP and audit store |
@@ -248,10 +248,12 @@ because that is its whole job.
 ```mermaid
 flowchart LR
     Apps["Tenant apps and SDKs"] --> Edge["Gateway edge<br/>auth, SSE, idempotency"]
-    Edge --> Quota["Quota and budget<br/>tenant and supply buckets"]
+    Edge --> Quota["Quota and budget<br/>tenant buckets, at admission"]
     Quota --> Guard["Input guardrails<br/>PII redaction, injection scan"]
     Guard --> Cache["Exact and semantic cache"]
-    Cache --> Router["Router<br/>policy, health, cost, residency"]
+    Cache -->|"hit: refund tenant reservation"| Edge
+    Cache -->|"miss"| Router["Router loop<br/>policy, health, cost, residency"]
+    Router <-->|"debit per attempt, refund if unconsumed"| Supply["Supply buckets<br/>per provider deployment"]
     Router --> PA["Provider A"]
     Router --> PB["Provider B"]
     Router --> Self["Self-hosted models<br/>see interview 24"]
@@ -274,12 +276,14 @@ flowchart LR
 
 - **Edge:** terminates TLS, authenticates the gateway key, holds the client SSE stream, propagates
   client disconnects as upstream cancellations (an abandoned stream keeps billing output tokens).
-- **Quota and budget:** debits `prompt_tokens + max_tokens` from the tenant's buckets *and* from the
-  chosen provider deployment's bucket; refunds the unused part at completion (6.2).
+- **Quota and budget:** debits `prompt_tokens + max_tokens` from the tenant's buckets at admission
+  and refunds the unused part at completion, or all of it on a cache hit (6.2).
 - **Input guardrails:** classify the data, redact PII before egress, scan untrusted segments for
   injection; the result is a set of tags (`tainted`, `pii_redacted`) that travel with the call.
 - **Router:** filters candidates by capability, context length and residency, scores by cost,
-  health and latency, applies fallback and hedging (6.1).
+  health and latency, applies fallback and hedging (6.1). Supply buckets are debited **inside its
+  loop, per attempted deployment**, and refunded when an attempt fails without the provider
+  consuming capacity (6.2).
 - **Output guardrails:** moderate streamed windows, restore redacted placeholders, strip markdown
   images and links to unknown hosts (a classic exfiltration channel).
 - **Metering:** usage events keyed by `request_id`, aggregated exactly once into cost per
@@ -301,20 +305,22 @@ sequenceDiagram
     participant B as Provider B
     participant U as Usage log
     C->>G: POST chat-large, stream true
-    G->>Q: debit 3,012 prompt plus 800 max tokens
-    Q-->>G: admitted, tenant and supply buckets debited
-    G->>G: redact PII, tag segments, about 4 ms
+    G->>Q: debit tenant buckets, 3,012 prompt plus 800 max tokens
+    Q-->>G: admitted
+    G->>G: redact PII, tag segments, cache miss, about 4 ms
     G->>R: candidates for chat-large in EU
-    R-->>G: A first, B fallback
+    R->>Q: debit supply bucket of A, 3,812 tokens
+    R-->>G: try A, B is fallback
     G->>A: forward, stream true
     A-->>G: 503 before first byte
     G->>R: mark A error, breaker counts it
+    R->>Q: refund A, nothing consumed, debit supply bucket of B
     G->>B: forward same request, prompt layout unchanged
     B-->>G: first token after 650 ms
     G-->>C: SSE tokens relayed as they arrive
     B-->>G: finish with usage, 2,304 cached tokens
     G-->>C: final event with usage and cost, then DONE
-    G->>Q: refund 512 unused output tokens
+    G->>Q: refund 512 unused output tokens to tenant and B
     G->>U: usage event keyed by request_id
 ```
 
@@ -414,9 +420,20 @@ adapter per (route, model) and the evaluation gate (section 7) runs every candid
 
 Two independent limits meet in the gateway. **Tenant side:** fairness and budgets (team X gets
 2M TPM on `chat-large` and \$40k/month). **Supply side:** what each provider sold you (deployment
-D in eu-west: 30M TPM). Admission must debit both: a tenant within its quota can still be refused
+D in eu-west: 30M TPM). Both must be debited: a tenant within its quota can still be refused
 because the shared supply is exhausted, and that is a different error (`503 provider_capacity`
 vs `429`).
+
+**Where each side is debited.** Tenant buckets are debited once, at admission, before the cache; a
+cache hit refunds the whole reservation, because it consumed no provider tokens. Supply buckets are
+debited **inside the router loop, per attempted deployment**: the router takes the best candidate
+whose bucket can cover the reservation (skipping empty ones; all empty is the `503`), debits it and
+forwards. When the attempt fails without the provider consuming capacity (a 429, a 503 or a refused
+connection before processing), it refunds that deployment and debits the next candidate; a timeout
+after the provider may have processed the prompt stays debited, because the provider counts it. A
+hedge debits both deployments. Debiting supply once at admission for the "chosen" deployment gets
+fallback exactly wrong: A is charged for a call B served, and B, receiving all of A's traffic
+during A's incident, is never charged and gets overrun.
 
 **Output length is unknown at admission.** Debit `prompt_tokens + max_tokens`, refund the unused
 part at completion. A tenant who sets `max_tokens: 32000` "just in case" reserves 32k tokens per call
@@ -430,14 +447,22 @@ route's p99 output length unless the tenant opts out.
 | Local buckets + periodic sync | Nodes enforce locally, exchange consumption every ~1 s | No hop on the hot path; adapts to skew | Bounded overshoot during a sync interval | **Default** |
 | Hierarchical buckets | Debit app, team and org buckets; the tightest wins | Matches how budgets are owned | Three debits and three refunds per call | Org → team → app quotas |
 
-**Choice:** local token buckets synced every second, measured by `simulate_distributed` in
-[`rate_limiters.py`](../reliability/rate_limiters.py) (a few percent overshoot for about a second),
-debited hierarchically (app, team, org) plus the supply bucket of the chosen deployment. TPM is a
-token bucket with capacity = one minute of tokens and refill = TPM ÷ 60 per second; GCRA
-(`GCRA` in the same file) is the memory-light equivalent if you track millions of end users.
-At 3,500 calls/s across 20 nodes, a 1 s sync interval lets a tenant overshoot by at most what the
-other 19 nodes admitted in that second before they learn about each other, which the overshoot
-target allows.
+**Choice:** local token buckets synced every second, debited hierarchically (app, team, org) at
+admission, plus the supply bucket of each deployment the router tries. TPM is a token bucket with
+capacity = one minute of tokens and refill = TPM ÷ 60 per second; GCRA (`GCRA` in
+[`rate_limiters.py`](../reliability/rate_limiters.py)) is the memory-light equivalent if you track
+millions of end users.
+
+**What a 1 s sync costs.** Between syncs each node is blind to what the others admitted, so the
+excess over the limit in one limit window is about the demand arriving in one sync interval:
+admitted ≈ min(demand, limit + demand × S) per window (`simulate_distributed` in the same file).
+Against a **per-second** limit a 1 s sync is useless: [`reliability`](../reliability/) section 9
+measures **2.93x** the limit admitted (100/s limit, 300/s demand, 10 nodes). Against a
+**per-minute** TPM limit the same 1 s sync lets through at most one second of demand on top of the
+minute's budget: with demand at 3x the limit, that is 3 × TPM ÷ 60 = **5% of TPM** per minute,
+the target of section 1. The rule is a sync interval short relative to the limit's window; a
+tenant whose demand is 10x its limit overshoots ~17% per minute, which is why the gateway also
+lowers local shares for tenants that are persistently over.
 
 **Supply allocation is weighted fair sharing.** When 1,000 apps share 30M TPM, give each tenant a
 guaranteed share (its contract) plus a weighted share of whatever is idle, recomputed every few
@@ -538,7 +563,9 @@ The defensible design contains what an injection can **do**:
 4. **Taint-driven approvals:** once untrusted text is in the context, tools whose side-effect class is
    `irreversible` or that send data outside need human confirmation (the ML repo's
    `confirm_mutations`: alone it cut the scripted model's harm from 100% to 60%, blocking the
-   writes but not the answer hijacks; combined with delimiting, harm went to 0%).
+   writes but not the answer hijacks; combined with delimiting, the scripted model's harm went to
+   0%, but the noisy model still did harm in 18% of attack runs, all answer hijacks: capability
+   controls contain what an injection can *do*, not what the model *says*).
 5. **Break the exfiltration leg:** sandboxes and the output renderer cannot reach arbitrary hosts
    (egress allow-lists; no auto-loaded markdown images from unknown domains). Willison's "lethal
    trifecta" (private data + untrusted content + external communication) is defused by removing one leg.
@@ -827,7 +854,10 @@ The platform's own infrastructure is a rounding error; argue for it in units of 
    Debit `prompt_tokens + max_tokens` at admission and refund `max_tokens − completion_tokens` at the
    end. Count prompt tokens with the target model's tokenizer (or a conservative estimate when the
    route has several candidates). Cap `max_tokens` at the route's p99 output length by default so
-   tenants do not reserve 32k tokens per call. Enforce locally on each node and sync every second.
+   tenants do not reserve 32k tokens per call. Enforce locally on each node and sync every second:
+   per-minute overshoot is about demand × 1 s, ~5% of TPM at 3x demand. Supply-side buckets are
+   debited separately, per deployment the router actually tries, and refunded on a fallback that the
+   failed provider never processed.
 
    </details>
 

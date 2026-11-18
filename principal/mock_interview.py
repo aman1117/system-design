@@ -11,8 +11,9 @@ What it builds:
   - PROBES          what interviewers ask in each phase; three are drawn per mock
   - FOLLOW_UPS      the 100 most common follow-up questions in 10 themes (--followups)
   - SIGNALS / BARS  the rubric: 7 signals scored 1-4, and the bar per level (senior and staff
-                    may trade one point on a signal for total; principal needs 4 on scope and
-                    trade-offs, nothing below 3, and two more signals at 4)
+                    may trade one point on ONE signal for total - for staff never on technical
+                    depth or drive; principal needs 4 on scope and trade-offs, nothing below 3,
+                    and two more signals at 4)
   - level_from_scores()  the highest level whose bar you clear (monotone: a better score
                     can never lower your level - the check proves it over all 4^7 score vectors)
   - DEEP_DIVE       the 45-minute past-project deep dive round: phases, budgets, probes
@@ -320,7 +321,9 @@ SIGNALS = ["Scope & requirements", "Handling ambiguity", "Trade-offs", "Technica
 ANCHORS = ["1 = missed or needed rescue", "2 = adequate with prompting",
            "3 = solid without prompting", "4 = insightful: changed the problem's framing"]
 # Minimum expected score per signal for each level (1-4 scale). A rubric, not a law of nature.
-# Senior and staff may be one point below the bar on a signal if the total makes up for it.
+# Senior and staff may be one point below the bar on at most one signal if the total makes up
+# for it. Staff never gets that slack on technical depth or drive: the staff bar is "nothing
+# needs rescue", and depth and running the clock are what staff interviewers will not trade.
 # Principal has no slack: scope and trade-offs at 4, nothing below 3, and EXTRA_FOURS more
 # signals (any of them) at 4. Nobody reframes all seven; two reframings plus a 4 on scope and
 # trade-offs is what principal interviewers actually write up.
@@ -330,6 +333,9 @@ BARS = {
     "principal": [4, 3, 4, 3, 3, 3, 3],
 }
 SLACK = {"senior": 1, "staff": 1, "principal": 0}
+MAX_SLACKED = 1          # signals that may sit below the bar (by at most SLACK) at once
+NO_SLACK = {"senior": set(), "staff": {"Technical depth", "Drive / ownership of the clock"},
+            "principal": set(SIGNALS)}
 EXTRA_FOURS = {"senior": 0, "staff": 0, "principal": 2}
 LEVELS = ["senior", "staff", "principal"]
 
@@ -421,11 +427,14 @@ def print_followups():
 
 
 def clears(scores: list, lvl: str) -> bool:
-    """Every signal at least the bar minus the level's slack, the total at least the bar's
-    total plus the extra 4s, and at least EXTRA_FOURS signals at 4 beyond those the bar
-    already requires at 4."""
+    """At most MAX_SLACKED signals below the bar, each by at most the level's slack and none
+    in NO_SLACK[lvl]; the total at least the bar's total plus the extra 4s; and at least
+    EXTRA_FOURS signals at 4 beyond those the bar already requires at 4."""
     bar, extra = BARS[lvl], EXTRA_FOURS[lvl]
+    below = [sig for sig, s, b in zip(SIGNALS, scores, bar) if s < b]
     if not all(s >= b - SLACK[lvl] for s, b in zip(scores, bar)):
+        return False
+    if len(below) > MAX_SLACKED or any(sig in NO_SLACK[lvl] for sig in below):
         return False
     if sum(scores) < sum(bar) + extra:
         return False
@@ -542,9 +551,12 @@ def main(argv=None):
         print_followups()
         return
     if args.grade:
-        scores = [int(x) for x in args.grade.split(",")]
+        try:
+            scores = [int(x) for x in args.grade.split(",")]
+        except ValueError:
+            scores = []
         if len(scores) != len(SIGNALS) or not all(1 <= s <= 4 for s in scores):
-            sys.exit(f"--grade needs {len(SIGNALS)} scores between 1 and 4")
+            sys.exit(f"--grade needs {len(SIGNALS)} comma-separated scores between 1 and 4")
         for s, v, b, p in zip(SIGNALS, scores, BARS["staff"], BARS["principal"]):
             flag = "  <- work on this" if v < b else ""
             print(f"  {s:32s} {v}  (staff bar {b}, principal {p}){flag}")
@@ -554,13 +566,21 @@ def main(argv=None):
             extra = sum(1 for v, b in zip(scores, BARS["principal"]) if b < 4 and v >= 4)
             print(f"  for principal: 4 on scope and trade-offs, nothing below 3, and "
                   f"{EXTRA_FOURS['principal']} more signals at 4 (you have {extra})")
+        elif level == "senior":
+            print(f"  for staff: 3 on technical depth and drive, at most {MAX_SLACKED} other "
+                  f"signal at 2, and a total of at least {sum(BARS['staff'])} "
+                  f"(you have {sum(scores)})")
         return
     seed = args.seed if args.seed is not None else int(time.time()) % 10_000
     pause = sys.stdin.isatty() and not args.no_pause
     if args.deep_dive:
         run_deep_dive(seed, pause)
         return
-    studied = [int(x) for x in args.studied.split(",") if x.strip()]
+    try:
+        studied = [int(x) for x in args.studied.split(",") if x.strip()]
+    except ValueError:
+        sys.exit(f"--studied takes comma-separated problem numbers 1..{len(PROBLEMS)}, "
+                 f"e.g. 01,03,25 (got {args.studied!r})")
     if any(not 1 <= n <= len(PROBLEMS) for n in studied):
         sys.exit(f"--studied takes problem numbers 1..{len(PROBLEMS)}")
     try:

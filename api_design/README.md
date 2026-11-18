@@ -33,7 +33,7 @@ see every line, and a check proves each claim next to a deliberately broken vari
 | `webhooks.py` | `sign_header`/`verify` (HMAC-SHA256 over `timestamp.payload`, 300 s tolerance, rotation), `leaky_equals` vs `constant_time_equals` and a working `timing_attack`, `retry_delays` (capped exponential, none/full/equal jitter), `simulate_storm`, `NaiveReceiver` vs `SafeReceiver` (dedupe + version check), `poll_cost`. |
 | `etag.py` | `DocumentStore` with strong ETags, `If-Match` → 412, required preconditions → 428, `If-None-Match` → 304; `simulate` counts lost updates and retries per write under random interleavings. |
 | `schema_evolution.py` | Varints, zigzag, a protobuf-style tag-length-value codec that skips and preserves unknown fields, four versions of a `User` message (add, remove with `reserved`, and the bug: reuse a number), a positional codec for contrast, `compatibility()` for the writer × reader matrix, and a schema registry: `registry_accepts`/`register_all` with Confluent's modes (BACKWARD, FORWARD, FULL, each optionally transitive). |
-| `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included); `count_nodes` vs the level-by-level `count_direct`. |
+| `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level; `per_key_limit=True` applies `first` per parent key in the query), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included); `count_nodes` vs the level-by-level `count_direct`. |
 | `api_check.py` | 42 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
 | `idempotency_visual.py` | Terminal walkthrough with the real `PaymentServer`: lost response → replay, double-click → 409 → replay, key reuse → 422, crash after the charge → recovery without a second charge, and the same lost response without a key. |
 | `make_figures.py` → `images/` | The nine figures in this README, from the simulations above (~30 s). |
@@ -803,8 +803,9 @@ control.
 comments(first: 3) { author { name } } } }`:
 
 ```
-naive resolvers       237 SQL queries,   431 rows read, 377 objects returned
-DataLoader batching     4 SQL queries,   408 rows read, 377 objects returned
+naive resolvers              237 SQL queries,   431 rows read, 377 objects returned
+DataLoader batching            4 SQL queries,   408 rows read, 377 objects returned
+DataLoader + first per key     4 SQL queries,   354 rows read, 377 objects returned
 ```
 
 The 377 objects are 20 users + 75 posts + 141 comments + 141 authors (the check compares
@@ -815,6 +816,31 @@ requested at one level and issues one `WHERE fk IN (…)` per field per level, w
 cache: 4 queries whatever the page sizes, identical JSON. The same walk from a REST client is 237
 sequential calls (~12 s at a 50 ms RTT), or 4 rounds if each level is parallelised: the honest
 argument for GraphQL or a BFF.
+
+**Batching loses the per-parent limit.** `posts(first: 5)` means five posts *per user*, but one
+`SELECT ... WHERE author_id IN (…)` has no per-key `LIMIT`: the plain DataLoader reads every post
+of every user and slices in memory (408 rows read here where 354 suffice; a user with 10,000 posts
+costs 10,000 rows for 5 shown). Push the limit into the batched query per key:
+
+```sql
+SELECT * FROM (
+  SELECT p.*, ROW_NUMBER() OVER (PARTITION BY author_id ORDER BY id) AS rn
+  FROM posts p WHERE author_id IN (...)
+) t WHERE rn <= 5;
+-- or, with an index on (author_id, id): one index range scan per key
+SELECT p.* FROM unnest(ARRAY[...]) AS k(author_id)
+CROSS JOIN LATERAL (SELECT * FROM posts WHERE posts.author_id = k.author_id
+                    ORDER BY id LIMIT 5) p;
+```
+
+`execute_batched(..., per_key_limit=True)` does this: still 4 queries and identical JSON, 354
+rows read (20 users + 75 posts + 141 comments + the distinct comment authors), and the check
+asserts that over 12 random queries it reads exactly the rows it needs (each distinct object
+once) while the plain loader over-reads in all 12. The limit now saves bytes on the wire and in
+the app; inside the database the window-function form usually still reads every matching row to
+number them, while the `LATERAL ... LIMIT` form with an index on `(fk, sort key)` reads only $k$
+index entries per key. Cursors (`after:`) work the same way, with the cursor predicate
+inside the partition.
 
 ![SQL queries per request: naive vs DataLoader, and the static cost bound](images/graphql_n1.png)
 
@@ -1539,7 +1565,8 @@ Answer each one out loud in under two minutes, then open the answer.
    statuses become `[201, 201, 201, 400, 201, 409, 201]`, i.e. a reused key with a *different*
    body gets 201 and the first request's stored response (a receipt for a payment it did not
    make), silently. Without the `in_flight` branch two lines fail: "N concurrent duplicates ->
-   exactly one charge" (138 of the 150 races charge more than once, 368 extra charges in total;
+   exactly one charge" (its detail reads "150 races, 744 requests, N = 2..8; 138 of 150 races
+   charged more than once, 368 extra charges";
    the 12 that escape are interleavings in which no duplicate reached `begin` while the record
    was still in flight, so every duplicate got a replay) and the status-sequence line (the in-flight
    duplicate gets 201 instead of 409).

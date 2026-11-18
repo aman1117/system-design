@@ -36,7 +36,7 @@ client, no broker, no library: you see every line.
 | `transactions.py` | **Kafka transactions**: COMMIT/ABORT markers, last stable offset, `read_committed`, coordinator with producer epochs, offsets inside the transaction; `run_pipeline()` under crashes, `zombie_scenario()`. |
 | `outbox.py` | **Dual write vs transactional outbox**: a transactional `Database` with a WAL, both dual-write orders, `PollingRelay`, `CdcRelay` (WAL tailing, like Debezium), `InboxConsumer` (dedupe), `simulate()` with crash injection. |
 | `sizing.py` | Models: `partitions_needed()`, `size_cluster()`, `batching_throughput()`, `simulate_linger()`, `e2e_latency_samples()`. |
-| `messaging_check.py` | **51 checks** in ~7 s against brute force, formulas and invariants, with negative controls (acks=1, unclean election, at-most-once, keyless keys, dual write, no inbox, no transactions, no idempotence, short visibility timeout, committing the highest acked offset). |
+| `messaging_check.py` | **54 checks** in ~7 s against brute force, formulas and invariants, with negative controls (acks=1, unclean election, at-most-once, keyless keys, dual write, no inbox, no transactions, no idempotence, short visibility timeout, committing the highest acked offset, retention that never deletes the active segment). |
 | `kafka_visual.py` | Terminal walkthrough: keyed appends, commits, a consumer dying, rebalance and redelivery, then LEO/HW/ISR and an acks=1 write lost. |
 | `make_figures.py` -> `images/` | The 9 figures below, from the simulations (~45 s). |
 
@@ -200,21 +200,37 @@ messages kept cheaply, with every reader moving at its own pace.
 **The mechanism.** A **topic** is split into **partitions**; each is an append-only **log** where
 every record gets the next integer **offset**, never modified in place. `PartitionLog` in
 `log_broker.py`: `append()` writes to the **active segment** and rolls a new one past
-`segment_bytes` (Kafka keeps a file per segment plus a sparse offset index; ours bisects a sorted
-`offsets` list per segment, which is what the index is for). `read(offset, max_records, upto)`
-never returns past `upto` (the high watermark, section 9), and reading below the log start raises
+`segment_bytes` or `segment_ms` (Kafka keeps a file per segment plus a sparse offset index; ours
+bisects a sorted `offsets` list per segment, which is what the index is for).
+`read(offset, max_records, upto)` never returns past `upto` (the high watermark, section 9), and
+reading below the log start raises
 `OffsetOutOfRange` (the consumer must reset: `auto.offset.reset`). **Offsets are never reused:**
 retention and compaction leave gaps, never a different record at an old offset (checked over 30
 random logs).
 
-**Retention** deletes *whole closed segments* older than `retention.ms` (7 days by default) or
-beyond `retention.bytes`, never the active segment. A segment's age is that of its *newest*
-record, and the active segment closes only when it reaches `segment.bytes` (1 GiB by default) or
-`segment.ms` (also 7 days by default). So a quiet partition that never fills 1 GiB keeps a record
-for up to about `segment.ms` + `retention.ms` = **14 days**, not 7 (plus up to
-`log.retention.check.interval.ms`, 5 minutes). That matters for erasure promises (GDPR): if you
-tell users "your events are gone 7 days after they are written", lower `segment.ms` on that topic
-(say 1 day, so the bound becomes ~8 days, at the price of more, smaller files) and shorten
+**Retention** deletes *whole segments*, oldest first, whose *newest* record is older than
+`retention.ms` (7 days by default), or while the rest of the log still exceeds `retention.bytes`.
+It cannot delete part of a segment, so a segment whose newest record is fresh keeps all its old
+records too. The active segment closes only when an append finds it past `segment.bytes` (1 GiB by
+default) or older than `segment.ms` (also 7 days by default, measured from its first record); the
+roll happens on a write, never on a timer. Two cases follow:
+
+- **A trickle of writes** (the common case for low-volume topics) keeps refreshing the active
+  segment's newest timestamp, so its first record survives until the segment rolls at `segment.ms`
+  and then for another `retention.ms`: about `segment.ms` + `retention.ms` = **14 days**, not 7
+  (plus up to `log.retention.check.interval.ms`, 5 minutes).
+- **A partition that goes fully idle** has an active segment whose newest record ages too. Kafka's
+  retention does not exempt it: once every record in it is past `retention.ms` and the high
+  watermark covers it, `UnifiedLog.deleteSegments` rolls a fresh empty active segment at the log
+  end offset and deletes the old one, so the data goes after ~7 days.
+
+`enforce_retention()` does both (an expired active segment is rolled, then deleted; size retention
+never takes the active segment), and `append()` rolls on `segment_ms`. `record_lifetime()` measures
+it hourly: the first record lives **7.0 days** if the partition then goes idle and **14.0 days**
+under one write per hour; the "never delete the active segment" rule (negative control) keeps the
+idle record forever. That matters for erasure promises (GDPR): if you tell users "your events are
+gone 7 days after they are written", the worst case is the trickle, so lower `segment.ms` on that
+topic (say 1 day, so the bound becomes ~8 days, at the price of more, smaller files) and shorten
 `retention.ms` to fit, or use tombstones on a compacted topic.
 
 **Compaction** (`cleanup.policy=compact`) keeps only the latest record per key:
@@ -754,9 +770,23 @@ every record (20 runs, 225 crashes) it loses nothing and keeps per-key order, at
 2,967 duplicates: a crash replays the finished records above the commit point, at most the window
 (largest replay 30). The negative control commits the highest acked offset instead and never
 processes 1,106 records. So the window is the knob: parallelism grows with it, and so do memory
-and the worst-case replay, which the sink must absorb idempotently (section 8). This is what
-Confluent's parallel consumer does, and Kafka's share groups (KIP-932) move the same per-record
-acknowledgement bookkeeping into the broker.
+and the worst-case replay, which the sink must absorb idempotently (section 8). Kafka's share
+groups (KIP-932) move the same per-record acknowledgement bookkeeping into the broker.
+
+**Persisting the acked set: Confluent's parallel consumer.** `OffsetTracker` keeps `acked` in
+memory only, which is why a crash replays every finished record above the commit point (the 2,967
+duplicates). Confluent's parallel consumer commits the same lowest incomplete offset as the Kafka
+offset, but also encodes *which offsets above it are already complete* into the commit's
+**metadata** string (`OffsetAndMetadata.metadata()`, stored with the offset in
+`__consumer_offsets`): it builds both a per-offset completion **bitmap** and a **run-length**
+encoding of complete/incomplete runs relative to the committed offset, and keeps the smaller.
+On restart or rebalance the new owner decodes the map and skips completed records,
+so it re-runs only those that were really incomplete (plus any finished after the last commit,
+since commits are periodic). The catch is the broker's `offset.metadata.max.bytes` limit (4,096
+bytes by default): a wide window with scattered completions may not fit, in which case the map is
+dropped from that commit (warning "Offset map data too large", replay falls back to the whole
+window) and the consumer applies back-pressure, fetching less until enough records complete for
+the map to shrink. Exercise 10 adds this to `OffsetTracker`.
 
 ## 14. Fan-out, fan-in and event schema evolution
 
@@ -1096,7 +1126,9 @@ Answer each one out loud in under two minutes, then open the answer.
    commit only the lowest incomplete offset, keeping the acked offsets above it in memory
    (`OffsetTracker` in `work_queue.py`, section 13). Committing the highest finished offset
    instead lost 1,106 records in the check's 20 crash runs; the safe rule replays at most the
-   fetch window, so the sink must be idempotent. Confluent's parallel consumer implements this.
+   fetch window, so the sink must be idempotent. Confluent's parallel consumer implements this
+   and also encodes the completed offsets above the commit point in the commit metadata, so a
+   restart skips them instead of replaying them.
 
    </details>
 
@@ -1451,7 +1483,25 @@ Answer each one out loud in under two minutes, then open the answer.
    check that per-order event order equals commit order despite crashes. Success: 0 per-order
    inversions (first deliveries) over 10 seeds at the default 10% crash rate, and a negative
    control that picks a random partition per event shows inversions (> 0) on the same seeds.
-10. **Design:** a payments ledger that publishes `PaymentCaptured` exactly once to 5 teams,
+10. **Persist the completion map.** Give `OffsetTracker` an `encode()` that turns `acked` into a
+    commit-metadata string relative to `committed` (a bitmap and a run-length encoding of
+    complete/incomplete runs; keep the shorter), and a `decode()` for the restarted consumer, as
+    Confluent's parallel consumer does (section 13). In `simulate_parallel_partition`, commit the
+    metadata with every offset commit and, on restart, rebuild the tracker from it and skip
+    already-acked offsets. Add a `max_metadata_bytes` cap that drops the map when it does not fit.
+
+    Success criteria:
+    - Over the check's 20 crash runs (2% crashes, 8 workers, window 32): 0 records lost, per-key
+      order intact, and **0** duplicates, down from 2,967 (every crash here happens after the
+      commit, so nothing completed is ever re-run).
+    - A brute-force check over 300 random ack orders: `decode(encode(t))` reproduces `committed`
+      and `acked` exactly, and the encoding never exceeds the window in bits (4 bytes for a window
+      of 32) plus a small header.
+    - Negative control: with `max_metadata_bytes=0` the map is always dropped and the duplicates
+      return to exactly 2,967, same seeds.
+    - One sentence on why a periodic (not per-ack) commit brings back duplicates, bounded by the
+      records acked since the last commit.
+11. **Design:** a payments ledger that publishes `PaymentCaptured` exactly once to 5 teams,
     survives an AZ loss, and lets a new team backfill 90 days. Assume 500 captures/s on average
     (2,000/s peak) and 1 KB per event. One page with the
     [`../principal/`](../principal/) template: outbox or CDC, key, retention and tiering,
@@ -1473,7 +1523,7 @@ Answer each one out loud in under two minutes, then open the answer.
       cache keeps serving the live tail.
     - A schema policy (compatibility mode, owner, deprecation window) and a rollback plan for a
       bad producer deploy.
-11. **Design:** a job system for 50 million thumbnails a day with priorities and a 5-minute SLA
+12. **Design:** a job system for 50 million thumbnails a day with priorities and a 5-minute SLA
     after a 30-minute outage. Queue or log? Compute the headroom you need with section 7.
 
     Success criteria:

@@ -488,7 +488,11 @@ Failures in synchronous training come in four shapes, and only the first one is 
   - **Redundant computation on two replicas:** each step, one pair of DP replicas is fed the same
     micro-batches with deterministic kernels and compares its local gradients rank by rank, bitwise, before
     the reduce-scatter; a mismatch names one of two nodes, and a third replica breaks the tie.
-    Rotating the pair covers all 128 replicas every 64 steps (~7 min) for one replica's worth of
+    After the compare, the shadow replica's gradient is **zeroed** (it contributes nothing to the
+    reduce-scatter sum), so the step averages over 127 distinct replicas' micro-batches: the
+    gradient divisor and the global batch size count 127 replicas, not 128, and the data loader
+    assigns the shadow no new samples, so its micro-batches are neither double-counted nor skipped
+    from the data cursor. Rotating the pair covers all 128 replicas every 64 steps (~7 min) for one replica's worth of
     duplicated work, ~1/128 ≈ 0.8% of the job's compute; sample 1 step in 10 for 0.08% and ~70 min coverage.
   - **Known-answer tests:** at each fast checkpoint, every GPU runs a fixed GEMM and a fixed
     forward/backward batch with a golden output (seconds); fleet studies of defective CPU cores

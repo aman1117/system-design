@@ -944,8 +944,8 @@ cuts the power at a random durable action; recovery itself is cut at random poin
 again:
 
 ```
-  OK   ARIES: recovered == committed writes after every crash  (1,500 crashes, 3,755 commits, 1,769 aborts, 1,217 losers rolled back; 0 wrong)
-  OK   crashes during recovery are recovered from too (CLRs, idempotent redo)  (705 crashes inside recovery: 457 in checkpoint, 195 in undo, 53 in redo)
+  OK   ARIES: recovered == committed writes after every crash  (1,500 crashes, 3,755 commits, 1,769 aborts, 1,217 losers rolled back; 0 of 500 trials wrong)
+  OK   crashes during recovery are recovered from too (CLRs, idempotent redo)  (705 crashes inside recovery: 457 in checkpoint, 195 in undo, 53 in redo; 0 of 500 trials wrong)
 ```
 
 Recovering three times in a row equals recovering once (100 of 100 histories), redo replayed
@@ -1743,9 +1743,9 @@ Answer each one out loud in under two minutes, then open the answer.
    Four lines fail: the scenario's "redo from min recLSN ..." (redo starts at LSN 8 instead of 2,
    2 redone and 1 skipped instead of 3 and 3; in this small history every skipped change was
    already on disk, so "recovered == T1's writes only" still passes by luck); both random-crash
-   lines ("recovered == committed writes", 293 of 500 trials wrong, and "crashes during recovery
-   are recovered from too"); and "physical before/after images: even redo WITHOUT the pageLSN
-   test" (72 wrong): idempotent images do not help when redo never *visits* the change. recLSN
+   lines ("recovered == committed writes": 1,093 crashes, 293 of 500 trials wrong; "crashes
+   during recovery are recovered from too": the same 293 of 500); and "physical before/after
+   images: even redo WITHOUT the pageLSN test" (512 crashes, 72 of 200 trials wrong): idempotent images do not help when redo never *visits* the change. recLSN
    must be the first LSN that dirtied the page since it was last written; a later one makes redo
    skip committed changes that existed only in the lost pool.
 

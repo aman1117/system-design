@@ -143,7 +143,7 @@ Authorization: Bearer <token>
     "polyline": "u{~vHk|zpA...", "legs": [{"steps": [{"maneuver": "turn-right", "distance_m": 420, "street": "Unter den Linden"}]}],
     "traffic_spans": [{"from_idx": 0, "to_idx": 812, "level": "slow"}]
   }],
-  "route_token": "rt_v1.map=2026-11-18.1.traffic=1731942060.sig=...",
+  "route_token": "rt_v1.map=2026-11-18.1.traffic=1795014060.sig=...",
   "map_release": "2026-11-18.1"
 }
 ```
@@ -299,11 +299,11 @@ sequenceDiagram
     MM->>MM: Viterbi with 3-point fixed lag, emit segment traversals
     MM->>A: traversal segment, entry and exit times
     A->>A: 5 min sliding window every 60 s, watermark 60 s
-    A->>S: snapshot 1731942060, 10M changed segments
+    A->>S: snapshot 1795014060, 10M changed segments
     S->>CU: delta, about 20 MB compressed
     CU->>CU: re-customize overlay cells, about 1 s per continent on 12 cores
     CU->>CU: swap metric pointer atomically
-    CU-->>N: snapshot 1731942060 live on this replica
+    CU-->>N: snapshot 1795014060 live on this replica
     N->>N: re-evaluate ETA for active sessions, ask for better routes
 ```
 
@@ -400,8 +400,9 @@ probability falls off as a Gaussian of the GPS-to-road distance (they estimated 
 of about 4 m from their data); the transition probability favours candidate pairs whose *route*
 distance matches the straight-line distance between the two fixes; Viterbi picks the most likely
 road sequence. For live traffic, run it with a **fixed lag** (commit a point once 3 later points have
-arrived): ~30 s of latency instead of waiting for the trip to end. Cost: ~5 candidates per point and
-short local route computations, ~50 µs per point → 6M points/s × 50 µs = **300 busy vCPUs** at peak.
+arrived): at 1 Hz that is 3 s of lag on top of the 10 s upload batch, so ~13 s of latency instead
+of waiting for the trip to end. Cost: ~5 candidates per point and short local route computations,
+~50 µs per point → 6M points/s × 50 µs = **300 busy vCPUs** at peak.
 Partition the `probes` topic by pseudonymous trip id so a trajectory stays on one matcher.
 
 **From traversals to segment speeds.** The matcher emits traversals (segment, entry time, exit
@@ -426,11 +427,36 @@ decide the quality:
 Filter what is not traffic: a delivery van parked for 4 minutes, a pedestrian on the pavement, a bus
 in its own lane, the phone of someone at a red light whose window catches only the stop.
 
-**"Every minute" is not "one minute old".** Watermark 60 s + half of a 5-minute window + matching
-lag 30 s + customization ~15 s puts the centre of the evidence ~4–5 minutes behind real time. To
-see a fresh crash sooner, run a fast detector beside the windows: several traversals in a row far
-slower than the profile on a normally fast segment raise an incident candidate within ~1 minute,
-confirmed by user reports or partner feeds.
+**"Every minute" is not "one minute old".** Watermark 60 s + half of a 5-minute window (150 s) +
+matching lag ~13 s + customization ~15 s ≈ 240 s puts the centre of the evidence ~4 minutes behind
+real time. To see a fresh crash sooner, run a fast detector beside the windows: several traversals
+in a row far slower than the profile on a normally fast segment raise an incident candidate within
+~1 minute, confirmed by user reports or partner feeds.
+
+**Your reroutes are traffic.** Navigation is not a passive observer: pushing `BETTER_ROUTE` to every
+session behind a crash in the same traffic update herds them onto one detour. Say 300 sessions are
+queued behind it and half accept within 5 minutes: 1,800 vehicles/h land on an arterial already
+carrying 900 vehicles/h with a capacity of 1,500. The BPR volume-delay curve of transport planning,
+$t = t_0\,\bigl(1 + 0.15\,(v/c)^4\bigr)$, puts the arterial at $1 + 0.15 \times 1.8^4 \approx 2.6$
+times its free-flow time instead of $1.02$ times at $v/c = 0.6$, so a 10-minute detour becomes ~26
+minutes and the promised 240 s saving turns into a loss. Because the evidence is ~4 minutes old,
+the system sees that jam only after it has formed, while the motorway it emptied now looks fast:
+the next update sends everyone back, and routes oscillate. Mitigations:
+
+- **Count assigned flow.** The navigation service knows every active session's remaining path and
+  ETA per segment; aggregate expected entries per segment per minute and publish them with each
+  snapshot, so the router sees load that probes will only show minutes later.
+- **Add projected load to the metric:** cost the segment at the BPR time for observed flow plus
+  assigned flow (capacity estimated from road class and lanes, calibrated on historical peak flows),
+  not at the probe speed alone.
+- **Offer, do not broadcast.** Give the alternative to a randomized, staggered fraction of eligible
+  drivers per update (say 20%), re-evaluating with the new assigned flow before the next fraction,
+  with hysteresis: offer only when the saving exceeds max(2 minutes, 10%) and never offer the way
+  back unless it saves clearly more.
+- **Penalize through-traffic on residential road classes,** so detours stay on arterials that have
+  the capacity (and cities do not ban you).
+- **Measure realized versus predicted savings per reroute** (accepted trips against similar drivers
+  who stayed): realized well below predicted on a corridor means the herding controls are too loose.
 
 **ML correction.** Summing segment times misses intersection delays, turn penalties, and how a jam
 propagates over the trip's duration. Train a model on completed trips to predict the residual
@@ -507,12 +533,13 @@ render diff tests), then rolled out region by region with the previous release k
 
 **Offline maps.** A region pack contains vector tiles z0–14, the region's routing graph with a
 border margin and a CH hierarchy for on-device queries (CH was designed with mobile memory in mind:
-its space overhead is negative), compressed historical profiles, and an address and POI index. For a
-2,500 km² metro: ~50 MB tiles + ~30 MB graph + ~30 MB search ≈ **100–150 MB**. Packs are
-content-addressed chunks, so an update is a manifest diff: the device sends the release it has and
-downloads only changed chunks, typically a minority. Offline routing uses profiles, not live traffic;
-when connectivity returns, the app asks the server for a live route and keeps the offline one as the
-fallback. Packs expire after a bounded age so a closed bridge is not routed over forever.
+small space overhead, negative for the aggressive variant), compressed historical profiles, and an
+address and POI index. For a 2,500 km² metro: ~50 MB tiles + ~30 MB graph + ~30 MB search ≈
+**100–150 MB**. Packs are content-addressed chunks, so an update is a manifest diff: the device
+sends the release it has and downloads only changed chunks, typically a minority. Offline routing
+uses profiles, not live traffic; when connectivity returns, the app asks the server for a live
+route and keeps the offline one as the fallback. Packs expire after a bounded age so a closed
+bridge is not routed over forever.
 
 ## 7. Scaling and evolution
 
@@ -576,6 +603,7 @@ without the server; the server only makes it better.
 | Tile edge latency and system hit ratio | p99 < 100 ms; alert on hit-ratio drop | Bytes and origin load |
 | Release health | Routability suite pass rate; canary route-length deltas | Map regressions |
 | Reroute acceptance and "missed turn" rate | Baseline per city | Guidance quality |
+| Realized vs predicted saving per accepted reroute | Realized ≥ ~70% of predicted, per corridor | Detects herding onto detours (6.3) |
 
 Dashboards per city, not global averages; burn-rate alerts with
 [`slo.py`](../observability/slo.py). Replay a sample of yesterday's trips against today's release
@@ -629,7 +657,8 @@ Principal-only insights:
   separation a data structure, and it is why closures, truck profiles and personalization all
   become "just another metric".
 - **The refresh cadence is a product decision with a capacity price.** 5.2M navigators × 1/60 s is
-  the largest routing load; refreshing every 10 s would be 6x the fleet for data that changes once a
+  the largest routing load; refreshing every 10 s would be 6x the refresh load (260 → ~1,560 busy
+  vCPUs), ~4x the routing fleet (469 → ~1,770 busy vCPUs), for data that changes once a
   minute.
 - **Stable ids outlive every other design choice.** Traffic history, incident feeds and partner
   integrations reference segments; a release process that renumbers them silently destroys years of
@@ -774,6 +803,23 @@ Principal-only insights:
 
     </details>
 
+12. A crash blocks a motorway and the system pushes a faster route to every driver behind it. What
+    goes wrong, and how do you prevent it?
+    <details><summary>Answer</summary>
+
+    The reroutes become the traffic. Hundreds of drivers accepting the same detour within minutes
+    push an arterial past capacity: on the BPR curve $t = t_0\,(1 + 0.15\,(v/c)^4)$, going from
+    $v/c = 0.6$ to $1.8$ raises its travel time from 1.02x to ~2.6x free flow, so the promised
+    saving becomes a loss. The probes that reveal it arrive ~4 minutes later, when the motorway now
+    looks empty, and the next update sends everyone back: oscillation. Prevent it by counting the
+    assigned flow of active sessions per segment and adding that projected load to the metric (BPR
+    on observed plus assigned flow), offering the alternative to a randomized, staggered fraction
+    of drivers with hysteresis on the saving threshold, penalizing through-traffic on residential
+    road classes, and tracking realized versus predicted saving per reroute to tune those controls
+    per corridor.
+
+    </details>
+
 ### Variants to practice
 
 1. **The product adds truck routing: every vehicle has height, weight, length and hazardous-cargo
@@ -846,8 +892,9 @@ Principal-only insights:
 
 - **Geisberger, Sanders, Schultes and Delling, "Contraction Hierarchies: Faster and Simpler
   Hierarchical Routing in Road Networks"** (WEA 2008, Karlsruhe): node ordering by importance,
-  shortcuts, upward bidirectional search; on an 18M-node Western Europe graph, ~10 minutes of
-  preprocessing for ~0.2 ms queries and negative space overhead.
+  shortcuts, upward bidirectional search; on an 18M-node Western Europe graph, the "economical"
+  variant needs ~10 minutes of preprocessing for ~0.2 ms queries at +0.6 B/node of space overhead,
+  and the ~30-minute "aggressive" variant reaches a *negative* overhead (−2.7 B/node).
 - **Delling, Goldberg, Pajor and Werneck, "Customizable Route Planning"** (SEA 2011, Microsoft
   Research) and **"Customizable Route Planning in Road Networks"** (Transportation Science, journal
   version): metric-independent multi-level partition plus per-metric customization in about a

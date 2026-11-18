@@ -16,7 +16,8 @@ What it builds:
   - congestion control on a bottleneck with a deep buffer: a delay-based controller in the
     spirit of Google Congestion Control (back off when queueing delay GROWS) vs a loss-based
     AIMD controller that only backs off when the buffer overflows (and so keeps it full);
-  - TURN relay cost: the fraction of calls that cannot go peer-to-peer pays for relay egress.
+  - TURN relay cost: a third-party TURN service bills every relayed GB; TURN co-located with
+    the SFU adds no internet egress (its client leg replaces the SFU's); P2P 1:1 pays 2 streams.
 
 Key idea: real-time media trades completeness for timeliness. A packet that arrives after its
 playout time is as good as lost, so the system minimises delay (UDP, small buffers, delay-based
@@ -267,11 +268,24 @@ def cc_summary(trace: Dict[str, List[float]], warmup_s: float = 5.0) -> Dict[str
 # ----------------------------------------------------------------------------- TURN cost
 
 def turn_cost_per_month(meeting_minutes_per_day: float, participants: int, kbps_per_stream: float,
-                        relay_fraction: float, usd_per_gb: float) -> float:
-    """Relay egress bill of an SFU meeting service (egress is what clouds bill). A relayed
-    participant's TURN server forwards its one upload to the SFU AND the (n - 1) streams it
-    downloads from the SFU, so relay egress per relayed participant = (1 + (n - 1)) x kb/s.
+                        relay_fraction: float, usd_per_gb: float,
+                        deployment: str = "third_party") -> float:
+    """EXTRA billed egress per month that TURN relaying adds to a meeting service.
+
+    A relayed participant's relay carries its one upload AND the (n - 1) streams it downloads,
+    so relayed volume per relayed participant = (1 + (n - 1)) x kb/s; n = 2 is modelled as a
+    P2P 1:1 call (2 x kb/s), n > 2 as an SFU call. What that volume costs depends on where the relay sits:
+      "third_party": a TURN service billed per relayed GB, gross: (1 + (n - 1)) x kb/s.
+      "colocated":   TURN on the SFU host (or same zone). The relay->SFU leg is internal and
+                     the relay->client leg replaces the (n - 1) x kb/s downlink the SFU egresses
+                     anyway, so extra internet egress = 0 for SFU calls (n > 2): you pay relay
+                     capacity and internal transfer, not egress. A P2P 1:1 call (n = 2) has no
+                     SFU egress to replace, so it still pays 2 x kb/s.
     Bytes per stream-minute = kb/s x 1000 / 8 x 60."""
+    if deployment not in ("third_party", "colocated"):
+        raise ValueError(f"unknown deployment {deployment!r}")
+    if deployment == "colocated" and participants > 2:
+        return 0.0
     streams = 1 + (participants - 1)
     gb_per_participant_minute = streams * kbps_per_stream * 60 / 8 / 1e6
     gb = meeting_minutes_per_day * 30 * participants * relay_fraction * gb_per_participant_minute
@@ -279,9 +293,32 @@ def turn_cost_per_month(meeting_minutes_per_day: float, participants: int, kbps_
 
 
 def turn_relayed_kbps_from_flows(n: int, kbps: float) -> float:
-    """Brute force for turn_cost_per_month: kb/s the TURN relay of participant c0 sends out in an
+    """Brute force for turn_cost_per_month: kb/s the TURN relay of participant c0 carries in an
     n-person SFU call (every flow touching c0 passes through its relay exactly once)."""
     return sum(k for s, d, k in flows(n, "sfu", kbps) if "c0" in (s, d))
+
+
+def turn_extra_egress_kbps_from_flows(n: int, kbps: float, deployment: str,
+                                      bill_internal: bool = False) -> float:
+    """Brute force for turn_cost_per_month: EXTRA billed kb/s when participant c0 is relayed,
+    = billed egress of the call with c0 relayed - billed egress without a relay. Calls with
+    n > 2 use an SFU ("S"), n = 2 goes peer-to-peer. Each flow touching c0 becomes two legs via
+    relay "T"; a leg is billed when its sender is a server (S or T) and it leaves the data
+    centre: with a third-party relay every leg out of T is billed (the provider charges per
+    relayed GB) and S->T is SFU egress; co-located, T and S share a host so S<->T legs are
+    internal and unbilled (bill_internal=True wrongly bills them: the check's control)."""
+    mode = "sfu" if n > 2 else "mesh"
+
+    def billed(fl):
+        return sum(k for s, d, k in fl if s in ("S", "T")
+                   and not (deployment == "colocated" and not bill_internal
+                            and {s, d} == {"S", "T"}))
+
+    direct = flows(n, mode, kbps)
+    relayed = []
+    for s, d, k in direct:
+        relayed += [(s, "T", k), ("T", d, k)] if "c0" in (s, d) else [(s, d, k)]
+    return billed(relayed) - billed(direct)
 
 
 def main() -> None:
@@ -327,11 +364,15 @@ def main() -> None:
               f"{s['p50_ms']:5.0f} ms  p95 {s['p95_ms']:5.0f} ms  max {s['max_ms']:5.0f} ms")
 
     print(f"\n6. TURN relay cost: 1 M meeting-minutes/day, 4 participants, 1 Mb/s, $0.05/GB egress"
-          f"\n   (a relayed participant's relay sends 1 upload + 3 downloads = 4 streams)")
+          f"\n   (a relayed participant's relay carries 1 upload + 3 downloads = 4 streams)")
     for f in (0.05, 0.2):
-        print(f"   {f:.0%} of participants relayed: ${turn_cost_per_month(1e6, 4, 1000, f, 0.05):,.0f}"
-              " per month")
-
+        tp = turn_cost_per_month(1e6, 4, 1000, f, 0.05, "third_party")
+        co = turn_cost_per_month(1e6, 4, 1000, f, 0.05, "colocated")
+        print(f"   {f:.0%} relayed: third-party TURN billed per relayed GB ${tp:,.0f}/month;"
+              f" TURN co-located with the SFU ${co:,.0f} extra egress")
+    p2p = turn_cost_per_month(1e6, 2, 1000, 0.2, 0.05, "colocated")
+    print(f"   P2P 1:1 calls, 20% relayed, any deployment: ${p2p:,.0f}/month (2 streams, no SFU"
+          " egress to replace)")
 
 if __name__ == "__main__":
     main()

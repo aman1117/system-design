@@ -517,7 +517,7 @@ integers.
 - **Accept loss where it is cheap.** A few lost samples during an ingester crash are fine (RF and
   WAL make it rare); a stalled ruler is not. Spend reliability budget accordingly.
 - **Build vs buy is a TCO question dominated by people** at this scale: infrastructure is about
-  \$138k/month, the team \$200k, a vendor list price far more. Re-run the math as volumes grow.
+  \$144k/month, the team \$200k, a vendor list price far more. Re-run the math as volumes grow.
 - **Metrics answer "is it broken?", events answer "for whom?".** Pushing per-customer questions into
   labels is the root cause of most cardinality incidents.
 

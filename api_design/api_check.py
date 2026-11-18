@@ -19,10 +19,11 @@ also runs a deliberately broken variant (a negative control) to prove the test h
      reusing a field number or a positional format corrupts data; a BACKWARD schema registry
      admits drop-then-reuse, BACKWARD_TRANSITIVE rejects it; FULL_TRANSITIVE histories are
      pairwise compatible
-  6. GraphQL: DataLoader result == naive result with a constant number of queries; count_nodes ==
-     a level-by-level count; the static object bound is never below the real object count;
-     GitHub's connection-only node count reproduces GitHub's documented example; limits reject
-     expensive queries
+  6. GraphQL: DataLoader result == naive result with a constant number of queries; with `first`
+     applied per parent key it reads exactly the rows returned (plain IN + slice over-reads:
+     control); count_nodes == a level-by-level count; the static object bound is never below the
+     real object count; GitHub's connection-only node count reproduces GitHub's documented
+     example; limits reject expensive queries
 
 Run:
     python api_design/api_check.py
@@ -165,16 +166,20 @@ def check_pagination():
 
 def check_idempotency():
     print("\n2. Idempotency keys")
-    ok, runs = True, 0
+    ok, runs, multi, extra = True, 0, 0, 0
     for seed in range(150):
         n = 2 + seed % 7
         server, out = idem.run_concurrent_duplicates(n, seed)
         bodies = {json.dumps(r.body, sort_keys=True) for r in out}
-        ok &= len(server.processor.charges) == 1 and len(bodies) == 1
+        charges = len(server.processor.charges)
+        ok &= charges == 1 and len(bodies) == 1
         ok &= all(r.status == 201 for r in out) and len(out) == n
         runs += n
+        multi += charges > 1
+        extra += max(charges - 1, 0)
     report("N concurrent duplicates -> exactly one charge, identical 201 responses", ok,
-           f"150 races, {runs} requests, N = 2..8")
+           f"150 races, {runs} requests, N = 2..8; {multi} of 150 races charged more than once, "
+           f"{extra} extra charges")
 
     doubles = 0
     for seed in range(150):
@@ -420,6 +425,7 @@ def check_schema():
 def check_graphql():
     print("\n6. GraphQL N+1, DataLoader and cost limits")
     ok, naive_formula, bound_ok, count_ok, trials = True, True, True, True, 0
+    limit_ok, rows_plain, rows_limited, rows_needed, overread = True, 0, 0, 0, 0
     for seed in range(12):
         rng = random.Random(seed)
         q = gql.page_query(rng.randrange(1, 30), rng.randrange(1, 8), rng.randrange(1, 6))
@@ -432,11 +438,24 @@ def check_graphql():
         naive_formula &= a.queries == 1 + len(users) + len(posts) + len(comments)
         count_ok &= gql.count_nodes(ra) == sum(gql.count_direct(ra))
         bound_ok &= gql.count_nodes(ra) <= gql.max_objects(q)
+        c = gql.DB(seed, 200)
+        rc = gql.execute_batched(c, q, per_key_limit=True)
+        needed = len(users) + len(posts) + len(comments) + \
+            len({x["author"]["name"] for x in comments if x["author"]})
+        limit_ok &= rc == ra and c.queries == 4 and c.rows == needed
+        rows_plain, rows_limited, rows_needed = rows_plain + b.rows, rows_limited + c.rows, \
+            rows_needed + needed
+        overread += b.rows > needed
         trials += 1
     report("DataLoader result == naive result, always 4 queries (one per level)", ok,
            f"{trials} random queries")
     report("naive executor issues 1 + users + posts + comments queries (the N+1)",
            naive_formula)
+    report("per-key limit (ROW_NUMBER() OVER (PARTITION BY fk) <= first) reads exactly the rows "
+           "returned; plain `IN (...)` + slice in memory over-reads (control)",
+           limit_ok and overread > 0 and rows_plain > rows_limited,
+           f"{trials} random queries: rows read {rows_limited:,} with the per-key limit = "
+           f"{rows_needed:,} needed, {rows_plain:,} without ({overread} of {trials} over-read)")
     r = gql.execute_batched(gql.DB(), gql.QUERY)
     parts = gql.count_direct(r)
     report("count_nodes == users + posts + comments + authors counted level by level",

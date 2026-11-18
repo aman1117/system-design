@@ -203,7 +203,7 @@ user_features   (SSD-backed KV)                user_id -> {profile, aggregates, 
 realtime_feats  (in-memory KV, from streams)   user_id -> session vector, last 20 actions; item_id -> 5-min counters
 embeddings      (ANN index, versioned)         index_v7: item_id -> 64-d float32, HNSW graph
 co_visitation   (KV, batch + stream)           item_id -> top 100 [(item_id, score)]
-seen_filter     (KV)                           user_id -> daily Bloom slices of items shown in 30 days, sized by activity tier
+seen_filter     (KV)                           user_id -> 2 rotating 15-day Bloom filters (current, previous), 0.5% FPR each, sized by activity tier
 impressions     (Kafka -> lakehouse)           impression_id, request_id, user_id, item_id, position,
                                                source, model_version, experiment_ids, propensity, ts  (~150 B)
 feature_log     (object storage, TTL 3 days)   impression_id -> feature_snapshot (~2 KB), files by (hour, user bucket)
@@ -217,7 +217,7 @@ training_examples (lakehouse, by date/hour)    impression_id, features, labels{w
 | User features + history | 260k/s | `user_id` | SSD-backed KV (Cassandra/ScyllaDB/Aerospike-class) + RAM cache, ~5 ms p99 |
 | Item features | 1.3 × 10⁸ lookups/s | `item_id` | In-process L1 (top 1M items) → sharded item cache |
 | ANN query | 520k/s | user embedding | Replicated in-memory HNSW |
-| Seen check | 260k/s × 5,000 probes in memory | `user_id` | Bloom slices fetched once per request (5–53 KB by tier) |
+| Seen check | 260k/s × 5,000 probes in memory | `user_id` | Both Bloom filters fetched once per request (6.2 KB average, 62 KB at p99) |
 | Append impression rows | 2.6M/s × 150 B | `user_id` partition | Kafka |
 | Append engagement events | 2.6M/s × 150 B | `user_id` partition | Kafka |
 | Write feature snapshots | 2.6M/s × 2 KB = 5.2 GB/s | `(hour, user bucket)` files, `impression_id` inside | Object storage written from the orchestrator's own zone (no inter-zone charge), TTL 3 days |
@@ -229,17 +229,25 @@ RAM and in-process. Logs are partitioned by `user_id` so a user's impressions an
 the same partition, which makes the label join local and keeps a user's events ordered
 ([`messaging`](../messaging/) section 5). The **seen filter** is a Bloom filter
 ([`probabilistic`](../probabilistic/) section 3), and it must be sized for the **heavy tail, not
-the average user**. An average user sees ~150 items/day, 4,500 in 30 days; at 1% false-positive
-rate that is $m = -n \ln p / (\ln 2)^2 = 4{,}500 \times 4.6 / 0.48 \approx 43{,}000$ bits =
+the average user**. An average user sees ~150 items/day, 4,500 in 30 days; one 30-day filter at
+1% false-positive rate would need $m = -n \ln p / (\ln 2)^2 = 4{,}500 \times 4.6 / 0.48 \approx 43{,}000$ bits =
 5.3 KB with 7 hashes. A p99 user scrolling ~4 hours a day sees ~1,500 items/day, 45,000 in 30
 days: in that same 5.3 KB filter the false-positive rate is $(1 - e^{-7 \cdot 45{,}000 / 43{,}000})^7
 \approx 99.5\%$, so 5,000 candidates shrink to ~25 and the most engaged users get an empty
-feed. Size per **activity tier** (recomputed weekly: 5.3 KB average, 53 KB at p99, $m$ is
-linear in $n$), or use a **scalable Bloom filter** that adds a slice with a tighter FPR whenever
-the current one reaches its design count ([`probabilistic`](../probabilistic/) section 4,
-`ScalableBloomFilter`; its total FPR stays bounded because the slices' FPRs form a geometric
-series). If heavy users are ~10% of requests, the fetch is 260k/s × (0.9 × 5.3 + 0.1 × 53) KB ≈
-**2.6 GB/s**, so co-locate it with the user-feature row. The error direction is the right one: a
+feed. So size per **activity tier** (recomputed weekly; $m$ is linear in $n$). Entries must also
+**age out**, and a Bloom filter cannot delete, so each user has **two rotating 15-day filters**:
+inserts go to the current one, a lookup checks both, and every 15 days the previous one is
+dropped and an empty one starts, so the last 15–30 days are always covered. A lookup is a false
+positive if either filter says yes, so the FPRs add and each filter is built for 0.5%: an
+average user puts 15 × 150 = 2,250 items in one, $m = 2{,}250 \times \ln 200 / (\ln 2)^2 \approx
+2{,}250 \times 5.3 / 0.48 \approx 24{,}800$ bits ≈ 3.1 KB with 8 hashes, **6.2 KB per user** for the
+pair; a p99 user puts 22,500 in one, 31 KB each, **62 KB at p99**. (Inside a period, a
+**scalable Bloom filter** that adds a slice with a tighter FPR whenever the current one reaches
+its design count avoids mis-tiering a user whose activity jumps; see
+[`probabilistic`](../probabilistic/) section 4, `ScalableBloomFilter`; its total FPR stays bounded
+because the slices' FPRs form a geometric series.) If heavy users are ~10% of requests, the fetch
+is 260k/s × (0.9 × 6.2 + 0.1 × 62) KB = 260k/s × 11.8 KB ≈ **3.1 GB/s**, so co-locate it with the
+user-feature row. The error direction is the right one: a
 false positive hides an unseen item (harmless while the rate stays near 1%), a false negative
 would re-show a seen one (never happens).
 
@@ -790,12 +798,16 @@ for training storage.
 5. How do you avoid showing the same item twice?
    <details><summary>Answer</summary>
 
-   A per-user Bloom filter of items served in the last 30 days, sized by activity tier (5.3 KB for
-   an average user, 53 KB at p99, at 1% FPR; one size for all would hand the heaviest users a
-   ~99% FPR and an empty feed), checked for every candidate in memory; a false positive drops an
-   unseen item, which is harmless. Update it at serving time (served items), not only on viewable
-   events, so two concurrent requests from two devices do not race. Rotate two filters (current and previous
-   period) to age entries out, each sized for its period, since the FPRs of the two add.
+   Per user, two rotating 15-day Bloom filters of items served (current and previous period; every
+   15 days the previous one is dropped and an empty one starts, so the last 15–30 days are
+   covered). A lookup checks both, so their FPRs add: each is built for 0.5%, ~1% combined. Size
+   them by activity tier: 2,250 items per period for an average user is ~3.1 KB per filter,
+   **6.2 KB** per user; 22,500 at p99 is ~31 KB per filter, **62 KB**. One size for all would hand
+   the heaviest users a ~99% FPR and an empty feed. Both are fetched once per request
+   (~3.1 GB/s at peak, co-located with the user-feature row) and every candidate is checked in
+   memory; a false positive drops an unseen item, which is harmless. Update the current filter at
+   serving time (served items), not only on viewable events, so two concurrent requests from two
+   devices do not race.
 
    </details>
 

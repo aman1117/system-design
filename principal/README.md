@@ -93,9 +93,11 @@ not expected to know more facts than staff candidates, nor to reframe all seven 
 minutes; they are expected to **reframe** the problem where it matters (a 4 means "changed the
 framing", for example "the real constraint here is egress cost, not QPS"; the per-signal level-4
 anchors are in `templates/interview_scorecard.md`). For senior and staff, `level_from_scores()`
-grants a level when no signal is more than one point below its bar and the total meets the
-bar's total; principal has no slack, so depth cannot be bought back with polish:
-`--grade 4,4,4,2,4,4,4` reads as staff, while `--grade 4,3,4,3,4,3,4` reads as principal.
+grants a level when at most one signal is one point below its bar and the total meets the bar's
+total; staff never takes that point on technical depth or drive, and principal has no slack at
+all, so depth cannot be bought back with polish: `--grade 4,4,4,2,4,4,4` and
+`--grade 4,2,4,2,4,2,4` read as senior, `--grade 3,2,3,3,4,3,3` as staff, and
+`--grade 4,3,4,3,4,3,4` as principal.
 `principal_check.py` proves the mapping monotone over all $4^7 = 16{,}384$ score vectors.
 
 The three sentences that summarize the levels:
@@ -542,16 +544,17 @@ never depend on fan-out succeeding, so posting stays available.
 
 **[38:10] You:** Don't maintain their timelines at all. If, say, a third of registered users are
 inactive, skipping them cuts fan-out writes and cache memory proportionally; on their return we
-build the timeline by pulling once (~200 reads) and mark them active. That is probably the
-single largest cost lever in what we've drawn (media delivery, which I put out of scope, would
+build the timeline by pulling once (~200 reads) and mark them active. That is one of the main
+cost levers in what we've drawn (media delivery, which I put out of scope, would
 dwarf it: in the full design of `05-news-feed.md` the media CDN is ~60% of the bill).
 
 *Signal: cost raised unprompted, with the mechanism.*
 
 **[40:00] You (wrap-up):** SLOs: feed p99 < 300 ms at 99.95%; posts visible to followers within
 5 s for 99% of posts; alerts on burn rate of both (see [`../observability/`](../observability/)).
-Top risks: fan-out lag during viral events, and hot keys. Cost: the cache fleet and the workers
-dominate; the inactive-user policy is the main lever. At 10x I would split ranking into its own
+Top risks: fan-out lag during viral events, and hot keys. Cost: the posts DB and the timeline
+cache dominate, then the feed servers; the fan-out workers are small; the inactive-user policy is
+a main lever in scope. At 10x I would split ranking into its own
 service with a candidate-generation step, and shard the follower graph more finely. If I had
 another week, I'd load-test the celebrity merge path, because it is the only read path that
 fans out.
@@ -561,7 +564,7 @@ fans out.
 Why it is strong: scope cut in minute one, consistency per path, every estimate used, the hard
 part chosen from the numbers, three level-3 deep dives, cost and failure unprompted, the clock
 never rescued. Why it reads as *principal*: the celebrity threshold derived from a budget and
-made a two-way door, and inactive users identified as the dominant cost lever.
+made a two-way door, and inactive users identified as a main cost lever in scope.
 
 ## 9. Same question, three levels of answer
 
@@ -697,8 +700,8 @@ The rest of this section and question 7 show both. Per-server capacity is the th
 
 ```
 4. The headroom tax at 50,000 QPS peak (1,000 QPS per server):
-   no headroom, N+0, 1 zone                 50 servers (headroom + spares)
-   60% target, N+0, 1 zone                  84 servers (headroom + spares)
+   no headroom, N+0, 1 zone                               50 servers (headroom + spares)
+   60% target, N+0, 1 zone                                84 servers (headroom + spares)
    60% target, N+2, 1 zone                                86 servers (headroom + spares)
    60% target, N+2, 3 zones, policy B (85% after loss)    90 servers (zone loss; 83% after a zone loss)
    60% target, N+2, 2 zones, policy B (85% after loss)   118 servers (zone loss; 85% after a zone loss)
@@ -1162,7 +1165,7 @@ Answer each one out loud in under two minutes, then open the answer.
     the budget, so pick the budget from the SLO that binds, then check reads: users follow ~20
     pull accounts, so the merge is cheap. It is a tunable config: a two-way door.
 
-    **Follow-up:** During the World Cup final, 300 pull-mode accounts post in the same minute. What breaks? — Not fan-out (pull costs one append each) but the read side: each `recent:{author}` list becomes a hot key at ~174k reads/s. An in-process L1 with a ~1 s TTL turns that into ~one fetch per feed server per second per key; lower the push threshold temporarily only if fan-out has headroom.
+    **Follow-up:** During the World Cup final, 300 pull-mode accounts post in the same minute. What breaks? — Not fan-out (pull costs one append each) but the read side: each `recent:{author}` list becomes a hot key at up to ~174k reads/s (≈35k/s at 20% follower reach). An in-process L1 with a ~1 s TTL turns that into ~one fetch per feed server per second per key; lower the push threshold temporarily only if fan-out has headroom.
 
     </details>
 15. [Senior] The interviewer says "it's up to you". What now?

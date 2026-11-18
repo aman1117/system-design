@@ -24,7 +24,8 @@ the per-signal anchor below, and do not give a 4 for "a very good 3".
 | 7 | Operability & cost | | | 2 | 3 | 3 |
 
 **How the bars combine** (`level_from_scores()` in `mock_interview.py`): senior and staff may be
-one point below the bar on a signal if the total still meets the bar's total. **Principal** has no
+one point below the bar on at most one signal if the total still meets the bar's total; staff
+never on technical depth or drive. **Principal** has no
 slack: 4 on scope and trade-offs, nothing below 3, **plus any two other signals at 4** (e.g.
 4,3,4,3,3,4,4). Nobody reframes all seven signals in 45 minutes.
 

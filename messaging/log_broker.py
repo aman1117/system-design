@@ -105,8 +105,9 @@ class PartitionLog:
     or compaction remove records (consumers just see gaps)."""
 
     def __init__(self, segment_bytes: int = 1024, retention_ms: Optional[float] = None,
-                 retention_bytes: Optional[int] = None):
+                 retention_bytes: Optional[int] = None, segment_ms: Optional[float] = None):
         self.segment_bytes = segment_bytes
+        self.segment_ms = segment_ms
         self.retention_ms = retention_ms
         self.retention_bytes = retention_bytes
         self.segments: List[Segment] = [Segment(0)]
@@ -143,8 +144,10 @@ class PartitionLog:
                 raise OutOfOrderSequence(f"pid {pid}: expected seq {last_seq + 1}, got {seq}")
         rec = Record(self.next_offset, key, value, timestamp, epoch, pid, seq)
         active = self.segments[-1]
-        if active.records and active.size + rec.size() > self.segment_bytes:
-            active = Segment(self.next_offset)              # roll a new segment
+        too_long = (self.segment_ms is not None and active.records
+                    and rec.timestamp - active.records[0].timestamp > self.segment_ms)
+        if active.records and (active.size + rec.size() > self.segment_bytes or too_long):
+            active = Segment(self.next_offset)              # roll (segment.bytes / segment.ms)
             self.segments.append(active)
         active.records.append(rec)
         active.offsets.append(rec.offset)
@@ -179,17 +182,23 @@ class PartitionLog:
 
     # --- cleanup: retention and compaction
     def enforce_retention(self, now: float) -> int:
-        """Delete whole closed segments that are too old or over the size budget. The active
-        (last) segment is never deleted. Returns the number of segments deleted."""
+        """Delete whole segments, oldest first, whose newest record is older than retention_ms,
+        or while the rest of the log still holds retention_bytes. Like Kafka's UnifiedLog, an
+        expired *active* segment is deleted too: an empty active segment is rolled at the log
+        end offset first, so offsets are never reused (Kafka also waits for the high watermark
+        to cover it; this single-replica log has none). Size retention never deletes the active
+        segment. Returns the number of segments deleted."""
         deleted = 0
-        while len(self.segments) > 1:
+        while self.segments[0].records:
             oldest = self.segments[0]
             too_old = (self.retention_ms is not None
                        and oldest.max_timestamp() < now - self.retention_ms)
-            too_big = (self.retention_bytes is not None
+            too_big = (len(self.segments) > 1 and self.retention_bytes is not None
                        and self.size() - oldest.size >= self.retention_bytes)
             if not (too_old or too_big):
                 break
+            if len(self.segments) == 1:
+                self.segments.append(Segment(self.next_offset))   # roll, then delete the old one
             self.segments.pop(0)
             deleted += 1
         return deleted
@@ -250,6 +259,28 @@ class PartitionLog:
             return -1, self.log_start_offset
         end = starts[best + 1][1] if best + 1 < len(starts) else self.log_end_offset
         return starts[best][0], end
+
+
+def record_lifetime(write_every: Optional[int], retention: float = 168.0,
+                    segment_ms: float = 168.0, closed_only: bool = False,
+                    horizon: int = 5000) -> Optional[int]:
+    """Hours until record 0 (written at t=0) is deleted, with retention checked every hour.
+    `write_every` = hours between later writes (None = the partition goes idle after t=0).
+    `closed_only=True` is the broken rule "retention never deletes the active segment" (a
+    negative control). Returns None if the record outlives `horizon` hours."""
+    log = PartitionLog(segment_bytes=1 << 30, retention_ms=retention, segment_ms=segment_ms)
+    for t in range(horizon):
+        if t == 0 or (write_every and t % write_every == 0):
+            log.append("k", "v", timestamp=float(t))
+        if closed_only:
+            while (len(log.segments) > 1
+                   and log.segments[0].max_timestamp() < t - retention):
+                log.segments.pop(0)
+        else:
+            log.enforce_retention(now=float(t))
+        if log.log_start_offset > 0:
+            return t
+    return None
 
 
 def divergence_offset(follower: PartitionLog, leader: PartitionLog) -> int:
@@ -588,6 +619,9 @@ def main() -> None:
     deleted = log.enforce_retention(now=200.0)
     print(f"  retention at t=200 ms (retention.ms=50): {deleted} segment(s) deleted, "
           f"log start offset {log.log_start_offset}")
+    idle, trickle = record_lifetime(None), record_lifetime(1)
+    print(f"  retention.ms = segment.ms = 7 d: the first record lives {idle / 24:.1f} d if the "
+          f"partition then goes idle, {trickle / 24:.1f} d under one write per hour")
 
     print("\nRetries over a lossy network (300 messages, 5 in flight, 5% request/response loss):")
     for idem in (False, True):

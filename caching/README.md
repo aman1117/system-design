@@ -621,7 +621,7 @@ expired (Redis 6 and later; the older documentation describes a 25% rule), but n
 runs 1 ms fast cycles from the event loop, at most every 2 ms (`expire.c`; raising
 `active-expire-effort` from 1 toward 10 tests more keys, allows more time and accepts fewer stale
 keys). `expiry.py` simulates that loop, sampling at random where Redis 6+ walks the table with a
-cursor, at 1 µs per tested key (an assumption):
+cursor (the hedge below the table says what that changes), at 1 µs per tested key (an assumption):
 
 ```python
 # expiry.py, ExpiringStore.active_cycle (abridged)
@@ -649,6 +649,15 @@ are never read again):
 So **budget 10–20% of TTL'd memory for keys that are already dead** at high expiry rates, and do
 not size a cache from "live keys × value size". Replicas do not expire keys on their own: they
 wait for the primary's `DEL`, so their memory follows the primary's sampler.
+
+**Hedge: Redis samples with a cursor, not at random.** Since Redis 6 the active cycle walks the
+expires table incrementally with a cursor, visiting every key once per pass of about
+$N / (hz \cdot k)$ seconds. At low rates an expired key therefore waits for the cursor to reach it,
+about half a pass on average and at most about one, instead of the random sampler's geometric
+wait with mean $N / (hz \cdot k)$. Expect a stale fraction nearer $E / (2 \cdot hz \cdot k)$
+(~1.25% in the first row, not 2.50%) and a never-read key gone within ~$N/200$ s. The 2,000 keys/s
+rows are set by the stop rule and the CPU budget, not by how keys are picked, so treat them as the
+order of magnitude.
 
 **Expiry storms.** Write 500,000 keys with the same 60 s TTL (a warm-up, a batch import, a
 synchronized refresh) and at t = 60 s the slow cycle runs into its 25 ms budget 9 times in a row,
@@ -1330,9 +1339,9 @@ Answer each one out loud in under two minutes, then open the answer.
    Predict the stale count for `lease` with 1 reader + 1 writer, then run the check.
    <details><summary>Observed</summary>
 
-   Only "lease: zero stale outcomes in every
-   interleaving" fails: 1 of 10 interleavings ends stale with 1 reader + 1 writer (the same as
-   plain cache-aside), 70 of 560 with 2R+1W, 24 of 210 with 1R+2W, 3,404 of 25,200 with 2R+2W. A
+   Only "lease: zero stale outcomes in every interleaving" fails, and the check prints the stale
+   counts: `1R+1W: 1 stale of 10, 2R+1W: 70 stale of 560, 1R+2W: 24 stale of 210, 2R+2W: 3,404
+   stale of 25,200`. With 1 reader + 1 writer that is the same 1 of 10 as plain cache-aside. A
    lease that survives the delete lets the late `set` through.
 
    </details>

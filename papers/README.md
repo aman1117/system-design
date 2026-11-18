@@ -95,7 +95,7 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Lamping & Veach (2014), *A Fast, Minimal Memory, Consistent Hash Algorithm*, arXiv | Jump consistent hash in a few lines, $O(\ln n)$ time and no memory; verify uniformity and minimal movement when buckets are added at the end. | ✅ `partitioning/hashing.py` (`jump_hash`) |
 | [ ] | Eisenbud et al. (2016), *Maglev: A Fast and Reliable Software Network Load Balancer*, NSDI | Lookup-table population from per-backend permutations (prime table size): near-perfect balance, small disruption when a backend leaves. | ✅ `partitioning/hashing.py` (`Maglev`), `networking/lb.py` (`maglev_table`) |
 | [ ] | Mirrokni, Thorup & Zadimoghaddam (2018), *Consistent Hashing with Bounded Loads*, SODA | Cap every node at $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$ and let keys walk on; verify max/mean $\le 1+\varepsilon$ and measure the extra movement. | ✅ `networking/lb.py` (`BoundedLoadHash`); 🛠 `partitioning/` exercise 4 (on the ring) |
-| [ ] | DeCandia et al. (2007), *Dynamo: Amazon's Highly Available Key-value Store*, SOSP | The system-architecture section: preference lists on a ring, N/R/W, vector-clock siblings, sloppy quorum + hinted handoff, read repair, Merkle-tree anti-entropy. Then the same-coordinator lost update and its fix. | ✅ `replication/leaderless.py` (`Cluster`), `replication/merkle.py`; 🛠 `replication/` exercise 4 |
+| [ ] | DeCandia et al. (2007), *Dynamo: Amazon's Highly Available Key-value Store*, SOSP | The system-architecture section: preference lists on a ring, N/R/W, vector-clock siblings, sloppy quorum + hinted handoff, read repair, Merkle-tree anti-entropy. Then the same-coordinator lost update and its fix. | ✅ `replication/leaderless.py` (`Cluster`), `replication/merkle.py`; 🛠 `replication/` exercise 5 |
 | [ ] | Lakshman & Malik (2010), *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS Operating Systems Review | Failure detection: the $\Phi$ accrual detector Cassandra adopted (introduced by Hayashibara et al., SRDS 2004) outputs a suspicion level from heartbeat inter-arrival times instead of a boolean; measure detection time vs false suspicions as the threshold moves. | ✅ `replication/membership.py` (`PhiAccrual`); 🛠 wire it into `leaderless.py` |
 | [ ] | Bailis, Venkataraman, Franklin, Hellerstein & Stoica (2012), *Probabilistically Bounded Staleness for Practical Partial Quorums*, VLDB | The WARS model: the probability that a read $t$ ms after a commit sees it, for each N, R, W; simulation vs closed form. | ✅ `replication/leaderless.py` (`pbs_consistency`, `pbs_no_propagation_closed_form`) |
 | [ ] | Shapiro, Preguiça, Baquero & Zawirski (2011), *Conflict-free Replicated Data Types*, SSS | State-based CRDTs: merge is commutative, associative and idempotent. G-Counter, PN-Counter, LWW and MV registers, OR-Set; convergence under random gossip; a non-idempotent merge as the negative control. | ✅ `replication/crdt.py` |
@@ -120,8 +120,8 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Dean & Ghemawat (2004), *MapReduce: Simplified Data Processing on Large Clusters*, OSDI | Map, partition, sort, combine, merge, reduce; re-execution after worker death; backup tasks for stragglers (the paper's sort ran 44% longer without them: reproduce the effect with the makespan simulation). | ✅ `stream_processing/mapreduce.py` (`run_job`, `simulate_makespan`) |
 | [ ] | Chandy & Lamport (1985), *Distributed Snapshots: Determining Global States of Distributed Systems*, ACM TOCS | The marker algorithm on FIFO channels, and why a consistent cut must record in-flight messages. Map it onto checkpoint barriers. | ✅ `stream_processing/checkpoint.py` (aligned barriers) |
 | [ ] | Akidau et al. (2013), *MillWheel: Fault-Tolerant Stream Processing at Internet Scale*, VLDB | Low watermarks (a bound on the event times still to come) and exactly-once processing by deduplicating records with unique IDs. | ✅ `stream_processing/stream.py` (`WindowOperator` watermark), `stream_processing/checkpoint.py` (idempotent sink) |
-| [ ] | Akidau et al. (2015), *The Dataflow Model*, VLDB | What / where / when / how: event-time windows (fixed, sliding, sessions), triggers (early, on-time, late), allowed lateness, accumulation modes. Then retracting mode. | ✅ `stream_processing/stream.py` (`WindowOperator`, `SessionWindows`); 🛠 `stream_processing/` exercise 6 |
-| [ ] | Carbone et al. (2015), *Lightweight Asynchronous Snapshots for Distributed Dataflows*, arXiv | Asynchronous barrier snapshotting: barriers aligned at each operator, state snapshot, replay from source offsets; exactly-once under a crash at any step. Then unaligned checkpoints. | ✅ `stream_processing/checkpoint.py` (`Job`, `exactly_once`); 🛠 `stream_processing/` exercise 5 |
+| [ ] | Akidau et al. (2015), *The Dataflow Model*, VLDB | What / where / when / how: event-time windows (fixed, sliding, sessions), triggers (early, on-time, late), allowed lateness, accumulation modes. Then retracting mode. | ✅ `stream_processing/stream.py` (`WindowOperator`, `SessionWindows`); 🛠 `stream_processing/` exercise 8 |
+| [ ] | Carbone et al. (2015), *Lightweight Asynchronous Snapshots for Distributed Dataflows*, arXiv | Asynchronous barrier snapshotting: barriers aligned at each operator, state snapshot, replay from source offsets; exactly-once under a crash at any step. Then unaligned checkpoints. | ✅ `stream_processing/checkpoint.py` (`Job`, `exactly_once`); 🛠 `stream_processing/` exercise 6 |
 | [ ] | Armbrust et al. (2020), *Delta Lake: High-Performance ACID Table Storage over Cloud Object Stores*, PVLDB | A log of add/remove actions committed with put-if-absent; optimistic concurrency with conflict checks; checkpoints, time travel, compaction and min/max data skipping. | ✅ `stream_processing/lakehouse.py` (`DeltaTable`, `Transaction.commit`, `run_concurrent`) |
 
 ### Reliability and operations
@@ -229,12 +229,40 @@ negative control.
 
 ### A suggested order
 
-Follow the modules: after finishing a module, do its ✅ rows (fast: the code exists, you are
-checking your understanding against the paper), then one 🛠 row. Two rows a week is a pace you
-can keep for a year. The first twelve weeks:
+Follow the root README's [24-week plan](../README.md#how-to-study-a-24-week-plan): **one row a
+week**, from the module you are studying that week (in the practice weeks, from that week's
+problems). Prefer ✅ rows while you are learning a module (fast: the code exists, you are checking
+your understanding against the paper); save the 🛠 jobs for the optional tracks or after the plan,
+when you can take the rest of each module's group at your own pace.
 
-| Weeks | Rows | Why this order |
-|-------|------|----------------|
+| Week | Module (or problems) | Row | Why this one |
+|------|----------------------|-----|--------------|
+| 1 | `estimation` | Dean & Barroso, *The Tail at Scale* | Why the p99 of a fan-out is the median of something else: the tail math of the module, at Google scale. |
+| 2 | `networking` | Eisenbud et al., *Maglev* | A load balancer as a hashing problem: the lookup table behind the module's sections 7–9. |
+| 3 | `api_design` | Helland, *Life beyond Distributed Transactions* (section 3) | Entities, idempotent messages and workflows: the reason idempotency keys exist. |
+| 4 | `storage_engines` | O'Neil et al., *The Log-Structured Merge-Tree* | The write path every modern KV store copies. |
+| 5 | `databases` | Berenson et al., *A Critique of ANSI SQL Isolation Levels* | The anomalies, named precisely; why "repeatable read" lies. |
+| 6 | `caching` | Nishtala et al., *Scaling Memcache at Facebook* | Leases, invalidation and regional pools: the module's races in production. |
+| 7 | `partitioning` | Karger et al., *Consistent Hashing and Random Trees* | Where the ring comes from, and the movement bound it proves. |
+| 8 | `replication` | DeCandia et al., *Dynamo* | N/R/W, vector clocks, hinted handoff and anti-entropy in one system. |
+| 9 | `consensus` | Ongaro & Ousterhout, *In Search of an Understandable Consensus Algorithm* | Raft: the election restriction and why commit needs the current term. |
+| 10 | `messaging` | Kreps, Narkhede & Rao, *Kafka* | The log as the unit of scale: partitions, offsets, pull consumers. |
+| 11 | `stream_processing` | Akidau et al., *The Dataflow Model* | Event time, windows, triggers and accumulation as four separate questions. |
+| 12 | `reliability` | Bronson et al., *Metastable Failures in Distributed Systems* | Overload that outlives its trigger: why retries and caches can keep a system down. |
+| 13 | `observability` | Sigelman et al., *Dapper* | Tracing at low overhead: propagation, sampling and the span model. |
+| 14 | `security` | Pang et al., *Zanzibar* | Relationship-based authorization with consistency tokens. |
+| 15 | `probabilistic` | Flajolet et al., *HyperLogLog* | Counting distincts in kilobytes: the estimator and its error bound. |
+| 16 | `search_geo` | Malkov & Yashunin, *HNSW* | The graph index behind most vector search: recall vs memory vs latency. |
+| 17 | `blob_storage` | Huang et al., *Erasure Coding in Windows Azure Storage* | Local reconstruction codes: durability and repair cost per byte stored. |
+| 18 | `architecture` | Garcia-Molina & Salem, *Sagas* | Business transactions without 2PC: compensation as a design tool. |
+| 19 | `principal` | Elhemali et al., *Amazon DynamoDB* (2022) | A decade of a production system's trade-offs, told as decisions and their revisit triggers. |
+| 20 | 12, 22, 29, 09 | Brin & Page, *The Anatomy of a Large-Scale Hypertextual Web Search Engine* | The crawler and the search engine of this week's problems, as first built. |
+| 21 | 27, 28, 36, 23 | Beaver et al., *Finding a Needle in Haystack* | The photo store behind problem 27: metadata in RAM, one disk read per photo. |
+| 22 | 31, 33, 34, 35 | Armbrust et al., *Delta Lake* | Problem 34's core: ACID commits on an object store with put-if-absent. |
+| 23 | 37, 38, 39, 40 | Sculley et al., *Hidden Technical Debt in Machine Learning Systems* | What breaks in the ML-backed systems of this week (ads, fraud, moderation) after launch. |
+| 24 | 41, 42, 43, 32 | Verma et al., *Borg* | Problem 43 as Google built it: cells, priorities, quotas and preemption. |
+
+-------|------|----------------|
 | 1–2 | Lamport 1978, Herlihy & Wing, FLP, Gilbert & Lynch, Abadi | The vocabulary every later paper uses: happened-before, linearizability, impossibility, CAP and PACELC. |
 | 3–4 | Bayer & McCreight, O'Neil, Bigtable, Berenson, Cahill / Ports | How one node stores bytes and isolates transactions. |
 | 5–6 | Karger, Dynamo, Bailis, Shapiro, Ongaro & Ousterhout, Chubby | How many nodes split, copy and agree. |

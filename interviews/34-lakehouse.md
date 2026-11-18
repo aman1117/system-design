@@ -226,7 +226,7 @@ prints one:
 | Streaming append | 1.16 M events/s peak | Stream writers, 1-minute commits | Append-only, no conflicts |
 | CDC upsert | 200k changes/s peak | MERGE every 5 min, merge-on-read | Key column scan + small writes |
 | Time travel | Rare | Old snapshot's metadata | Metadata reads only |
-| Erasure | ~10k users/month | Identity delete + deletion vectors + rolling 21-day purge (bronze change logs age out at 21 days) | Section 6.5 |
+| Erasure | ~10k users/month | Identity delete + daily deletion vectors (silver and bronze change logs) + rolling 21-day purge (bronze change logs age out at 21 days) | Section 6.5 |
 
 ## 5. High-level design
 
@@ -542,7 +542,8 @@ day they were active, so a monthly batch touches nearly every file of the 3.1 PB
 | Crypto-shredding | Encrypt per-user fields with per-user keys; delete the key ([`security`](../security/) section 12) | Erases copies everywhere, including backups | Encrypted columns cannot be filtered or compressed; keys for 10^8–10^9 users | Free-text PII, backups |
 
 **Choice: all three bold rows.** Delete the identity row immediately; add `user_sk` to the
-erasure queue, applied daily with deletion vectors (invisible within 24 h); rewrite each day's
+erasure queue, applied daily with deletion vectors to every personal table, bronze change logs
+included (invisible within 24 h); rewrite each day's
 partition every 21 days on a rolling schedule (1/21 of the table per day); expire snapshots 7
 days after a rewrite, so deleted bytes are physically gone within 21 + 7 = 28 days, inside the
 30-day promise. The arithmetic says rewrite compute is not the problem: rewriting 3.1 PB every 21
@@ -555,7 +556,7 @@ fire anyway. So **purge-eligible tables stay in Standard**; infrequent access is
 erasure scope (anonymized history, see below, and tables without personal data). The
 alternative, re-clustering cold partitions by `hash(user_sk)` bucket so a purge rewrites only the
 buckets holding erased users, helps only with far more buckets than erasures per pass: ~7,000
-users per 21-day pass, if active that day, hit  - e^{-7{,}000/4{,}200} \approx 81\%$ of a day's
+users per 21-day pass, if active that day, hit $1 - e^{-7{,}000/4{,}200} \approx 81\%$ of a day's
 4,200 one-GB bucket files, so it is a weaker lever here.
 **Storage of superseded files** is the other cost: at any moment 7/21 of the table (~1 PB) waits
 for expiry, ~\$21.7k/month in Standard, which is why the retention window after purge rewrites
@@ -568,8 +569,10 @@ tables without personal data, or are re-created after each purge.
 `user_sk` or `pii`, discovered through lineage: `identity.users` (row delete); silver events and
 CDC mirrors (deletion vectors + rolling purge); **bronze CDC change logs**, which append every
 historical version of a customer row "forever" and so escape a purge that only targets silver:
-give bronze change logs a 21-day retention (they exist to replay recent merges into silver, which
-holds current state) so with 7-day expiry they are gone in 28 days, or include them in the purge set;
+include them in the daily deletion-vector `DELETE` (so erased rows are invisible there within
+24 h too, and a replay of bronze into silver cannot resurrect them), and give them a 21-day
+retention (they exist to replay recent merges into silver, which holds current state) so with
+7-day expiry they are physically gone in 28 days;
 Kafka topics (7-day retention, so they age out); gold tables at user grain and ML feature
 tables (purge, or rebuild from purged silver); exports and query-result caches (TTL); and
 backups (crypto-shredding of per-user keys where restores are possible). The job fails closed:

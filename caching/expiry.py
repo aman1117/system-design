@@ -18,16 +18,19 @@ Consequences you can compute:
         stale fraction ~= E / (hz * k)          while that is below the 10% threshold
 
     and a never-read key lingers N / (hz * k) seconds on average (10,000 keys -> ~50 s)
-  * above that rate the cycle loops until a sample is <= 10% expired: memory held by expired
-    keys stays near 10% of the keys with a TTL, and the CPU spent rises to ~ E * cost / 10%
+  * above that rate the cycle loops until a sample is <= 10% expired, yet the stale share
+    settles well above 10%: main() prints 30.7% with the slow cycle alone and 14.4% with fast
+    cycles (2,000 expiries/s), and the CPU spent is ~ E * cost / stale fraction
   * many keys with the same TTL (a cache warm-up, a batch job) expire together: the slow cycle
     hits its 25 ms budget every 100 ms until the backlog is gone (an expiry storm that adds up
     to 25 ms to command latency); TTL jitter spreads the same deletions over many seconds
 
-Simplifications: random sampling (Redis 6+ scans the expires table incrementally with a cursor,
-which visits every key once per pass), a simplified fast cycle (1 ms, run when the last slow
-cycle ran out of time or the stale estimate is above the threshold), one database, a fixed cost
-per tested key.
+Simplifications: random sampling. Redis 6+ instead scans the expires table incrementally with a
+cursor, visiting every key once per pass of N / (hz*k) seconds, so at low rates an expired key
+waits about half a pass rather than a geometric N / (hz*k): expect a stale fraction nearer
+E / (2*hz*k), and a never-read key gone within one pass. Also a simplified fast cycle (1 ms, run
+when the last slow cycle ran out of time or the stale estimate is above the threshold), one
+database, a fixed cost per tested key.
 
 Run:
     python caching/expiry.py
@@ -123,7 +126,8 @@ class ExpiringStore:
 
 
 def expected_stale_fraction(expire_rate: float, hz: int = 10, keys_per_loop: int = 20) -> float:
-    """Low-rate regime: each stale key is found at rate hz*k/N, so stale/N = E/(hz*k)."""
+    """Low-rate regime of the random-sampling model: each stale key is found at rate hz*k/N,
+    so stale/N = E/(hz*k). Redis 6+'s cursor scan finds it after ~half a pass: ~E/(2*hz*k)."""
     return expire_rate / (hz * keys_per_loop)
 
 

@@ -360,10 +360,15 @@ def check_mock():
     cases = [([4, 3, 4, 3, 4, 3, 4], "principal"),   # scope + trade-offs + two others at 4
              ([4, 3, 4, 3, 4, 3, 3], "staff"),       # only one extra 4
              ([3, 4, 4, 4, 4, 4, 4], "staff"),       # six 4s but scope at 3
-             ([4, 4, 4, 2, 4, 4, 4], "staff"),       # depth cannot be bought back
+             ([4, 4, 4, 2, 4, 4, 4], "senior"),      # depth cannot be bought back, even at staff
+             ([3, 2, 3, 3, 4, 3, 3], "staff"),       # one 2 off depth/drive, total made up
+             ([3, 3, 3, 3, 4, 2, 3], "senior"),      # drive at 2 is not staff
+             ([4, 2, 4, 2, 4, 2, 4], "senior"),      # three 2s (incl. depth) despite four 4s
+             ([4, 2, 4, 3, 4, 3, 2], "senior"),      # slack on two signals at once
              ([3, 2, 2, 3, 3, 2, 2], "senior"), ([2, 2, 2, 2, 2, 2, 2], "below senior")]
     got = [mi.level_from_scores(s) for s, _ in cases]
-    report("principal bar: 4 on scope and trade-offs + two others, nothing below 3",
+    report("level bars: principal 4 on scope and trade-offs + two others, nothing below 3; staff "
+           "slack on one signal only, never depth or drive",
            got == [want for _, want in cases],
            ", ".join(f"{''.join(map(str, s))}->{g}" for (s, _), g in zip(cases, got)))
     sched = mi.deep_dive_schedule()

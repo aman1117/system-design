@@ -434,7 +434,6 @@ Provisioning 2x peak is what turns a 30-minute outage into a 10-minute catch-up.
 | Freshness: minute visible in OLAP after minute end | 99% < 30 s | Watermark lag > 60 s, consumer lag |
 | Checkpoint success and duration | 100% success, < 5 s | 3 consecutive failures |
 | Stream vs batch difference per advertiser-day | < 0.1% | Any advertiser above |
-| Spool depth on trackers | 0 at steady state | > 0 for 5 min |
 | Pending (spooled, not yet Kafka-acked) clicks: count, oldest age, and clicks lost with a host | < 1,000 pending, oldest < 60 s; 0 lost | Any loss; pending > 100k (Kafka incident) |
 | Invalid-click rate | Baseline per publisher | Sudden change (attack or model bug) |
 | Late events to side output | < 0.01% | Above (upstream lag or clock problem) |

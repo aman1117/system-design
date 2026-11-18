@@ -7,10 +7,12 @@ floods the queue takes almost all of the capacity and makes everyone wait behind
 queue per tenant and visits the non-empty queues in round robin; on each visit a tenant earns a
 `quantum` (times its weight) of credit, its "deficit", and may dequeue requests while their cost
 fits in the credit. Unused credit carries over while the tenant stays backlogged, so requests of
-different costs are handled fairly in O(1) per request. The result is max-min fairness: tenants
-asking for less than their share get everything they ask for, and the rest is split by weight.
-Over any interval in which two tenants stay backlogged, their weight-normalised service differs
-by at most quantum + 2 x (max request cost) (the check verifies it by brute force).
+different costs are handled fairly in O(1) per request (when quantum x weight >= the largest
+request cost, the paper's condition; smaller quanta cost extra rounds). The result is max-min
+fairness: tenants asking for less than their share get everything they ask for, and the rest is
+split by weight. Over any interval in which two tenants stay backlogged, their weight-normalised
+service differs by at most quantum + 2 x (max request cost) (the check verifies it by brute
+force).
 
 Run:
     python reliability/fair_queue.py
