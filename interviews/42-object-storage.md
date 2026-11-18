@@ -338,8 +338,10 @@ version so a split during pagination is detected). With `delimiter=/`, the scan 
 the next delimiter into `CommonPrefixes` and **skips** the rest of that subtree by seeking to
 `prefix + child + '/' + 0xFF`: cost grows with the number of distinct children, not keys, which is
 how a "directory" with a billion objects lists its 30 subfolders in one page. Each page is served by
-the partition leader (or a follower after a ReadIndex round that returns the leader's *visible*
-index, the highest log index at or below which every write has completed its witness bump,
+the partition leader (or a follower after a ReadIndex round in which the leader notes its commit
+index and replies only once its *visible* index, the highest log index at or below which every
+write has completed its witness bump, has reached it; bumps complete out of order, so an
+acknowledged write can sit above the current visible index,
 [`consensus`](../consensus/) section 9), so it includes every write acknowledged before the page
 was requested and none that a GET cannot see yet; a multi-page LIST is **not** a snapshot across pages. Versioned buckets make LIST
 skip non-current versions and delete markers, so a key with a million versions or a prefix full of
@@ -407,11 +409,15 @@ safe form:
 - **Witness replication: epochs with a recorded replica set.** Each epoch of a partition's witness
   is recorded in the consensus store with its replica set, and every replica's counters for that
   partition start together at that epoch, so replicas of one epoch differ only while a bump is in
-  flight, when its write is not yet visible. **Only the partition's Raft leader writes the epoch
-  record** (a compare-and-set on the previous epoch) and it sends every bump to the replica set it
+  flight, when its write is not yet visible. **Only the partition's Raft leader writes the epoch record** (a compare-and-set on the previous
+  epoch that also carries the leader's Raft term and is rejected for a term lower than the recorded
+  one, so a deposed leader cannot overwrite its successor's epoch and replica set; a leader whose
+  CAS fails steps down if superseded) and it sends every bump to the replica set it
   wrote; a replica answers reads only while it holds a short **lease** (e.g. 2 s) on the partition's
-  current epoch from the consensus store. A bump goes to **every** replica of the current epoch
-  (write-all/read-one). **Every epoch advance follows one rule:** the leader writes the new epoch and
+  current epoch from the consensus store. A bump goes to **every** replica of the current epoch (write-all/read-one)
+  and carries that epoch and the write's log index; a replica ignores a bump for any other epoch and
+  sets the bucket's counter to max(counter, index), so a late or duplicated bump can never make
+  replicas of one epoch diverge. **Every epoch advance follows one rule:** the leader writes the new epoch and
   replica set (one consensus write, which also stops lease renewals for the old epoch), then **holds
   the acknowledgement and the visibility of every write to that partition**, including writes already
   committed, until the old epoch's leases have expired: the advance time plus the maximum lease plus
@@ -427,8 +433,15 @@ safe form:
   and before, or midway through, a bump, leaving the token unchanged or the replicas disagreeing.
   Before it serves any read, precondition check or acknowledgement, the new leader advances the
   witness epoch and waits out the old epoch's leases, by the rule above. Every cached token for the
-  partition is then stale and refills through the leader; the ~2.5 s wait overlaps the election's
-  `503` window.
+  partition is then stale and refills through the leader; the wait (consensus write + lease + drift, ~2.3 s) starts after the
+  election, because old leases renew until the new epoch is written, so the partition's blip grows
+  from ~1–2 s to ~3.5–4.5 s.
+- **Splits and merges advance the epoch too.** A hit never reaches the leader, so it never gets the
+  "moved" reply that would reveal a split: the front end would keep checking the source
+  partition's token while writes to the key bump the new partition's. A split or merge therefore
+  advances every source partition's epoch by the rule above, new partitions take their first epoch
+  from the same consensus-store sequence (epoch values never repeat across partitions), and a
+  stale-map hit sees a new epoch, misses, and is redirected on refill.
 - Delete is a write like any other: a GET after DELETE sees a different witness token, reads the
   leader and returns `404`.
 - Prove it, do not argue it: S3's team reported model checking and proofs for its protocol; in an
@@ -609,7 +622,7 @@ so keep each key written in one region.
 | Storage node or rack loss | Heartbeats | Degraded reads decode from others; repair | Slower reads for affected objects |
 | AZ outage | Multi-signal health | Raft majority in 2 AZs keeps writing; degraded reads; shed background work | Higher latency, possible `503`s |
 | AZ destroyed | As above, permanent | RS(10,8) tolerates 2 more per stripe; rebuild capacity over months | None if capacity is restored in time |
-| Partition leader dies | Raft election timeout | New leader in ~1–2 s; it advances the witness epoch and waits out the old leases (~2.5 s) before serving, because it cannot know which bumps its predecessor finished; front ends retry | Brief `503` on that key range; that partition's cache entries all miss once |
+| Partition leader dies | Raft election timeout | New leader in ~1–2 s; it advances the witness epoch and waits out the old leases (~2.3 s, after the election) before serving, because it cannot know which bumps its predecessor finished; front ends retry | ~3.5–4.5 s of `503`s and held requests on that key range; that partition's cache entries all miss once |
 | Hot prefix | Partition budget exceeded | Load-based split, `503 Slow Down`, client backoff | Throttled writer only |
 | Witness unavailable | Health checks | Bypass cache, read leaders | Higher leader load, no stale reads |
 | Witness replica lags or is partitioned | Bump not acknowledged within the timeout (write latency = timeout + consensus write + max lease + drift) | Leader advances the partition's witness epoch without that replica, holds acks and visibility of the partition's writes until the old leases expire, then acknowledges; the lagging replica stops answering and rejoins through a later epoch | That partition's cache entries all miss once; no stale reads |
@@ -858,7 +871,7 @@ Principal-only insights:
     If the new leader served it at once, a cache miss would return the new value while another front
     end's hit still matched the old token and returned the old one: new, then old. The new leader
     does not know which bumps finished, so before serving it advances the partition's witness epoch
-    and waits out the old epoch's leases (lease + drift, ~2 s, inside the election's `503` window).
+    and waits out the old epoch's leases (consensus write + lease + drift, ~2.3 s, added after the ~1–2 s election).
     Every cached entry for the partition then misses once and refills through the leader.
 
     </details>
