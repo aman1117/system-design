@@ -227,15 +227,23 @@ def check_tail():
     lo = tail.cluster_sim(20, 0.3, svc, 20_000, 3)
     lo_h = tail.cluster_sim(20, 0.3, svc, 20_000, 3, hedge_delay=lo["p95"])
     hi = tail.cluster_sim(20, 0.85, svc, 50_000, 3)
-    hi_h = tail.cluster_sim(20, 0.85, svc, 50_000, 3, hedge_delay=hi["p95"])
-    hi_b = tail.cluster_sim(20, 0.85, svc, 50_000, 3, hedge_delay=hi["p95"], budget=0.05)
+    hi_h = tail.cluster_sim(20, 0.85, svc, 50_000, 3, hedge_delay=hi["p95"], windows=10)
+    hi_b = tail.cluster_sim(20, 0.85, svc, 50_000, 3, hedge_delay=hi["p95"], budget=0.05,
+                            windows=10)
     report("cluster with queues: hedging helps at 30% load", lo_h["p99"] < 0.7 * lo["p99"],
            f"p99 {lo['p99']:.1f} -> {lo_h['p99']:.1f} ms, +{lo_h['extra']:.1%} load")
-    report("negative control: unbudgeted hedging at 85% load triggers a hedge storm",
-           hi_h["extra"] > 0.3 and hi_h["p99"] > 5 * hi["p99"],
-           f"p99 {hi['p99']:.0f} -> {hi_h['p99']:.0f} ms, +{hi_h['extra']:.0%} load")
-    report("...and a 5% hedge budget prevents it", hi_b["extra"] <= 0.051 and
-           hi_b["p99"] < 2 * hi["p99"], f"p99 {hi_b['p99']:.0f} ms, +{hi_b['extra']:.1%} load")
+    grow = hi_h["window_mean"][-1] / hi_h["window_mean"][1]
+    report("negative control: unbudgeted hedging at 85% load is unstable (rho_eff > 1, the "
+           "backlog grows for the whole run)",
+           hi_h["window_rho_eff"][-1] > 1 and grow > 5,
+           f"last-tenth rho_eff = 0.85 x {hi_h['window_rho_eff'][-1] / 0.85:.2f} = "
+           f"{hi_h['window_rho_eff'][-1]:.2f}; mean latency {hi_h['window_mean'][1]:.0f} -> "
+           f"{hi_h['window_mean'][-1]:,.0f} ms from the 2nd to the 10th tenth (x{grow:.0f})")
+    bgrow = hi_b["window_mean"][-1] / hi_b["window_mean"][1]
+    report("...and a 5% hedge budget keeps it stable", hi_b["extra"] <= 0.051 and
+           hi_b["window_rho_eff"][-1] < 1 and bgrow < 2 and hi_b["p99"] < 2 * hi["p99"],
+           f"rho_eff {hi_b['rho_eff']:.2f}, latency x{bgrow:.1f} over the run, p99 "
+           f"{hi_b['p99']:.0f} ms vs {hi['p99']:.0f} without hedging, +{hi_b['extra']:.1%} load")
 
     train, _ = tail.hedged_sim(leaf2, float("inf"), 20_000, 10)
     truth = qs.percentile(base, 99)

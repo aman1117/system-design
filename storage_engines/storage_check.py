@@ -16,6 +16,10 @@ tombstones too early and a B+tree that never rebalances must all FAIL the same t
      leaves at one depth, occupancy, leaf chain); fill factor ~= ln 2; bulk load; height bound
   6. Column store (columnar.py): encodings round-trip; column query == row query, fewer bytes
   7. Real files: the LSM on RealDisk survives a close/reopen
+  8. LSM snapshots (lsm_snapshots.py): reads at a snapshot == a copy taken then; compaction keeps
+     exactly the versions some snapshot can see; ignoring snapshots breaks them (negative control)
+
+ARIES-style recovery of an update-in-place page store has its own check: recovery_check.py.
 
 Run:
     python storage_engines/storage_check.py
@@ -35,6 +39,7 @@ from columnar import (ColumnStore, RowStore, bitpack, bitunpack, delta_varint_de
 from disk import Crash, RealDisk, SimDisk
 from log_kv import LogKV
 from lsm import TOMB, LSMTree
+from lsm_snapshots import SnapshotLSM
 
 RESULTS = []
 CRASH_SITES = {}
@@ -397,6 +402,81 @@ def check_real_files():
            f"{len(model)} keys, {files} files on disk at reopen")
 
 
+# --------------------------------------------------------------------------- 8
+def expected_versions(history: list, snaps: list) -> int:
+    """Brute force: versions a full compaction must keep = per key, the distinct versions that
+    some open snapshot or the latest read sees, minus tombstones with nothing older kept."""
+    by_key = {}
+    for k, seq, v in history:
+        by_key.setdefault(k, []).append((seq, v))
+    total = 0
+    for vers in by_key.values():
+        seen = []
+        for r in sorted(snaps) + [float("inf")]:
+            vis = max((sv for sv in vers if sv[0] <= r), default=None)
+            if vis is not None and (not seen or seen[-1] != vis):
+                seen.append(vis)
+        while seen and seen[0][1] is None:      # leading (oldest) tombstones are dropped
+            seen.pop(0)
+        total += len(seen)
+    return total
+
+
+def snapshot_run(seed: int, ignore: bool = False) -> tuple:
+    rng = random.Random(seed)
+    db = SnapshotLSM(memtable_limit=16, ignore_snapshots=ignore)
+    model, history, snaps, bad, reads = {}, [], {}, 0, 0
+    for _ in range(3000):
+        r = rng.random()
+        k = "k%03d" % rng.randrange(60)
+        if r < 0.55:
+            v = "v%d" % rng.randrange(10 ** 6)
+            history.append((k, db.put(k, v), v))
+            model[k] = v
+        elif r < 0.70:
+            history.append((k, db.delete(k), None))
+            model.pop(k, None)
+        elif r < 0.73:
+            snaps[db.snapshot()] = dict(model)
+        elif r < 0.77 and snaps:
+            s = rng.choice(sorted(snaps))
+            db.release(s)
+            if s not in db.open:
+                del snaps[s]
+        elif r < 0.90 and len(db.runs) > 1:
+            i = rng.randrange(len(db.runs) - 1)
+            db.compact(i, rng.randrange(i + 1, len(db.runs)))
+        elif r < 0.93:
+            for s, view in snaps.items():
+                for key in ("k%03d" % j for j in range(0, 60, 7)):
+                    reads += 1
+                    bad += db.get(key, s) != view.get(key)
+    db.compact_all()
+    for s, view in list(snaps.items()) + [(float("inf"), model)]:
+        for key in ("k%03d" % j for j in range(60)):
+            reads += 1
+            bad += db.get(key, s) != view.get(key)
+    return db, bad, reads, len(snaps), expected_versions(history, list(db.open))
+
+
+def check_snapshots():
+    print("\n8. LSM snapshots and sequence numbers (lsm_snapshots.py)")
+    bad = reads = snaps = kept = want = dropped = 0
+    for seed in range(4):
+        db, b, r, n, e = snapshot_run(seed)
+        bad, reads, snaps, kept, want = bad + b, reads + r, snaps + n, kept + db.versions(), want + e
+        dropped += db.dropped
+    report("reads at every open snapshot == a dict copied when it was taken",
+           bad == 0, f"{reads:,} snapshot reads through random flushes and partial compactions, "
+                     f"{snaps} snapshots open at the end, {bad} wrong")
+    report("full compaction keeps exactly the versions some snapshot (or the latest) can see",
+           kept == want and dropped > 0,
+           f"{kept:,} versions kept vs {want:,} by brute force; {dropped:,} dropped")
+    bad = sum(snapshot_run(seed, ignore=True)[1] for seed in range(4))
+    report("negative control: compaction that ignores snapshots breaks snapshot reads",
+           bad > 0, f"{bad:,} wrong snapshot reads")
+
+
 def main():
     t0 = time.time()
     check_bloom()
@@ -406,6 +486,7 @@ def main():
     check_btree()
     check_columnar()
     check_real_files()
+    check_snapshots()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Storage engines check", "PASSED" if ok else "FAILED")

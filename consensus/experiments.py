@@ -210,7 +210,7 @@ def main():
 
     print("\nThroughput while draining a backlog (RTT 0.5 ms, fsync 1 ms, 1 Gb/s leader uplink)")
     print(f"  {'batch':>6s} " + " ".join(f"{f'n={n}':>12s}" for n in (3, 5, 7)))
-    for batch in (1, 4, 16, 64, 256, 1024):
+    for batch in (1, 4, 16, 64, 256, 1024, 4096):
         row = [drain_throughput(n, batch) for n in (3, 5, 7)]
         print(f"  {batch:6d} " + " ".join(f"{x:10,.0f}/s" for x in row))
 

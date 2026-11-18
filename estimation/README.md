@@ -30,11 +30,11 @@ this README against a simulation.
 |------|-----------------|
 | `estimate.py` | Units and formatters (`human_bytes`, `human_time`, `human_bits`) with their inverse `parse_quantity`; the classic and 2020s latency tables; `min_rtt_ms` (light in fiber); rules of thumb with their error; `servers_needed` (utilization target, zone loss, N+2); `usl`/`usl_peak` (Amdahl and the Universal Scalability Law); `Calc`, a recorded estimate, and three worked examples (`twitter_like`, `chat_app`, `video_site`). |
 | `queue_sim.py` | `Dist` (exponential, deterministic, Erlang, hyperexponential, lognormal with a chosen cv); closed forms `mm1`, `erlang_c`, `mmc_wq`, `mg1_wq` (Pollaczek-Khinchine), `kingman_wq` and the inverse `max_load_for_slo`; two simulators: `fcfs_waits` (Lindley's recursion) and `event_sim` (event heap, FIFO/LIFO, integrates n(t) for Little's law). |
-| `tail.py` | `Leaf` (lognormal body + rare slow mode), `p_any_slow`, `fanout_quantile`, `fanout_sim`, `hedged_sim` (independent copies), `cluster_sim` (20 FCFS servers, hedging with an optional budget), and the naive p99 estimators used as negative controls. |
+| `tail.py` | `Leaf` (lognormal body + rare slow mode), `p_any_slow`, `fanout_quantile`, `fanout_sim`, `hedged_sim` (independent copies), `cluster_sim` (20 FCFS servers, hedging with an optional budget, the effective load `rho_eff` and per-slice latency so you can watch a hedge storm's backlog grow), and the naive p99 estimators used as negative controls. |
 | `availability.py` | The nines (`downtime`), `series`/`parallel`/`k_of_n`, block diagrams evaluated by formula (`availability`) and over all 2^n states (`brute_force`), `steady_state`, durability (`mttdl_exact`, `mttdl_approx`, `simulate_mttdl`) and correlated loss (`p_loss_random` vs `p_loss_copysets`). |
-| `estimation_check.py` | 31 checks in ~10 s: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
+| `estimation_check.py` | 31 checks in ~7 s: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
 | `queue_visual.py` | Terminal walkthrough: an M/M/1 queue event by event, a Gantt chart, Little's law checked on that run, the hockey stick, pooling. |
-| `make_figures.py` → `images/` | Draws the eight figures in this README from the code above (~50 s). |
+| `make_figures.py` → `images/` | Draws the nine figures in this README from the code above (~60 s). |
 
 ### Suggested order
 
@@ -46,10 +46,10 @@ this README against a simulation.
    queue, event by event, and Little's law on the spot. Then read section 5.
 4. Read sections 6–8 and run `python estimation/queue_sim.py` (~10 s); read `queue_sim.py`:
    formulas, then `fcfs_waits`, then `event_sim`.
-5. Read section 9 and run `python estimation/tail.py` (~10 s): fan-out, hedging, the hedge
-   storm.
+5. Read section 9 and run `python estimation/tail.py` (~15 s): fan-out, hedging, the hedge
+   storm and why its p99 depends on how long you run it.
 6. Read sections 10–11 and run `python estimation/availability.py` (<1 s).
-7. Run `python estimation/estimation_check.py`: every claim so far, verified in ~10 s.
+7. Run `python estimation/estimation_check.py`: every claim so far, verified in ~7 s.
 8. Read section 12 (capacity planning), then the case studies and the principal-level lens
    (sections 13–14).
 9. Answer the interview questions (section 16) out loud, then do the exercises (section 17).
@@ -128,8 +128,9 @@ cross-region writes, every write pays it (the cost of consensus across regions i
 of 30 image thumbnails of 256 KB each from disk. Design A reads them one after another:
 30 seeks × 10 ms + 30 × 256 KB / 30 MB/s ≈ 300 + 256 ms ≈ **560 ms**. Design B issues all 30
 reads in parallel to different disks: one seek + one transfer ≈ 10 + 8.5 ms ≈ **18 ms**. Thirty
-seconds of arithmetic, a 30× difference, no code. (Design C caches thumbnails in memory and does even better; estimating the cache size is
-section 4's job.)
+seconds of arithmetic, a 30× difference, no code. (Design C caches thumbnails in memory and does
+even better; sizing that cache from the working set and a hit-ratio curve is done in
+[`../caching/`](../caching/), in its sizing section on working sets and Mattson's curves.)
 
 **When not to trust the table:** when you can benchmark. These are planning numbers; a loaded
 NVMe device, a noisy neighbour or a GC pause can be 10× off. Measure, then use the table to
@@ -668,28 +669,62 @@ fast mode**, and the extra load equals the fraction of requests slower than the 
 
 The independent-copies model ignores that a hedge consumes a server. `cluster_sim()` puts 20
 FCFS servers with lognormal service times (mean 1 ms, cv 2) behind random dispatch, and hedges
-after the no-hedge p95 at each load, with copies never cancelled:
+after the no-hedge p95 at each load, with copies never cancelled. Every hedge is a full extra
+request, so the load the servers really carry is
 
-| Utilization | p99, no hedging | p99, hedged | extra load | p99, hedged + 5% budget |
+```math
+\rho_{\text{eff}} = \rho \cdot (1 + h), \qquad h = \text{hedges per request}
+```
+
+and as soon as $\rho_{\text{eff}} > 1$ there is no steady state (section 6):
+the backlog grows for as long as the overload lasts and *any* percentile you measure depends on
+how long you measured. From `python estimation/tail.py` (60,000 requests per run; $\rho_{\text{eff}}$
+measured on the last tenth of the run):
+
+| Utilization | p99, no hedging | p99, hedged (no budget) | extra load, $\rho_{\text{eff}}$ | p99, hedged + 5% budget |
 |---|---|---|---|---|
-| 30% | 19.2 ms | **9.8 ms** | +5% | 9.9 ms (+5%) |
-| 50% | 28.8 ms | 17.4 ms | +6% | 18.4 ms (+5%) |
-| 70% | 46.2 ms | 34.0 ms | +7% | 39.1 ms (+5%) |
-| 85% | 72.4 ms | **1,628 ms** | **+69%** | 85.0 ms (+5%) |
+| 30% | 19.2 ms | **9.8 ms** | +5%, 0.32 | 9.9 ms (+5%) |
+| 50% | 28.8 ms | 17.4 ms | +6%, 0.54 | 18.4 ms (+5%) |
+| 70% | 46.2 ms | 34.0 ms (this run; see below) | +7%, 0.78 | 39.1 ms (+5%) |
+| 75% | 53.2 ms | **unbounded** ($\rho_{\text{eff}} > 1$) | +27%, 1.50 | 48.5 ms (+5%) |
+| 85% | 72.4 ms | **unbounded** ($\rho_{\text{eff}} \approx 0.85 \times 2.0 = 1.70$) | +69%, 1.70 | 85.0 ms (+5%) |
+
+"Unbounded" is literal. At 85% with a fixed 43.6 ms hedge delay, the unbudgeted p99 is 70 ms
+after 20,000 requests (the storm has not started yet), **1,667 ms** after 60,000, **3,774 ms**
+after 120,000 and **9,120 ms** after 240,000 (14 s of simulated traffic); the budgeted run stays
+at 80–118 ms with $\rho_{\text{eff}} = 0.89$ at every length. Once the storm runs
+($\rho_{\text{eff}} \approx 1.7$), each server receives ~1.7 s of work per second of time, so the
+wait climbs by ~0.7 s for every simulated second. Any single p99 number for an unstable
+configuration is an artifact of the run length, which is why the table refuses to print one.
 
 ![Hedged requests](images/hedging.png)
 
 **What to look at:** left, the independent-replica model: p99 and p99.9 stay around 20–50 ms
 for any hedge delay up to the p97 and jump back to ~1 s once the delay enters the slow mode,
 while the extra-request line falls from 50% (hedging at the median) to 1%. Right, the cluster
-with real queues: hedging halves the p99 at 20–40% load, still helps at 70%, and at 80–85% the
-unbudgeted curve (red) explodes to ~1 s. Hedges add load, load raises latency, more requests
-cross the hedge delay, more hedges are sent: a positive feedback loop that `estimation_check.py`
-uses as a negative control (at 85%: p99 74 → 1,082 ms, +58% load). Capping hedges at 5% of
-requests (green, a **hedge budget**, the same idea as a retry budget in
-[`../reliability/`](../reliability/)) removes the storm (+5.0% load, p99 86 ms); near
-saturation even budgeted hedging is slightly worse than none, because there is no spare
-capacity to spend.
+with real queues: hedging halves the p99 at 20–40% load and still helps at 60–70%. From 80% the
+unbudgeted runs (red ×) are unstable: those points are wherever the 40,000-request run happened
+to stop, not steady-state values. The green line (a **hedge budget** capping hedges at 5% of
+requests, the same idea as a retry budget in [`../reliability/`](../reliability/)) stays finite
+at every load; near saturation even budgeted hedging is slightly worse than none, because there
+is no spare capacity to spend.
+
+![The hedge storm](images/hedge_storm.png)
+
+**What to look at:** left, one 120,000-request run at 85%: the mean latency of each slice of
+arrivals. Without hedging (grey) and with a budget (green) it wanders between 10 and 30 ms for
+the whole run; without a budget (red) it tracks the others for ~1.5 s, then a burst pushes enough
+requests past the hedge delay that the hedges themselves create the next burst, and the backlog
+grows without stopping (3.6 s of mean latency by the end of the run). Right, $\rho_{\text{eff}}$ at the end of
+100,000-request runs, 5 seeds per load: up to 65% every unbudgeted run stays stable; at 70%, 4
+of 5 runs tip over; from 75% every run does, and once tipped nearly every request is hedged, so
+$\rho_{\text{eff}}$ sits on the $2\rho$ line. With a 5% budget $\rho_{\text{eff}} \le 1.05\rho$
+by construction and every run stays below 1. So: **unbudgeted hedging is unstable above about
+70% load here** (the threshold moves with the service-time variance and the hedge delay), and
+it is *metastable* near the threshold: a run can look healthy for seconds and then tip. `estimation_check.py` uses
+this as a negative control (at 85%: $\rho_{\text{eff}}$ = 1.70 and the mean latency grows 73×
+from the 2nd to the 10th tenth of the run, while the budgeted run has $\rho_{\text{eff}}$ = 0.89
+and a p99 of 86 ms vs 74 ms without hedging).
 
 **When not to hedge:** non-idempotent writes (a double charge unless the API is idempotent,
 [`../api_design/`](../api_design/)), saturated servers, slowness correlated across replicas,
@@ -948,7 +983,8 @@ databases, stateful services, GPU fleets.
 - **Trade-off / what it cost:** extra load, cancellation logic, idempotency requirements; useless
   when slowness is correlated across replicas.
 - **Lesson for your interviews:** "With fan-out $n$ the request's p99 is the leaf's
-  $p(99^{1/n})$, so I design for the leaf's p99.9 or hedge with a budget."
+  $0.99^{1/n}$ quantile (p99.99 for $n = 100$), so I design for the leaf's p99.99 or hedge with
+  a budget."
 - **Source:** Jeffrey Dean and Luiz André Barroso, "The Tail at Scale", Communications of the
   ACM, 2013.
 
@@ -1095,167 +1131,291 @@ databases, stateful services, GPU fleets.
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. Convert 1 billion requests per day to average and peak QPS.
+1. [Senior] Convert 1 billion requests per day to average and peak QPS.
    <details><summary>Answer</summary>
 
    10^9 / 86,400 ≈ 11,600 QPS (≈ 10^4 with the 10^5 s/day rule, 16% low). Diurnal peak ×2–3 ≈
    25–35k QPS; for event-driven traffic say so and use a larger factor.
 
+   **Follow-up:** Your product is global, not one region. How does the peak factor change? —
+   Overlapping time zones flatten the global curve (peak/average closer to 1.3–2×), but each region
+   still sees its own local evening peak of 2–3×. Size every region for its local peak plus the
+   traffic it absorbs when a neighbouring region fails, not for the flattened global average.
+
    </details>
-2. How long does it take to read 1 GB sequentially from memory, an NVMe SSD and a hard disk?
+2. [Senior] How long does it take to read 1 GB sequentially from memory, an NVMe SSD and a hard disk?
    <details><summary>Answer</summary>
 
    Memory (~10–20 GB/s): 50–100 ms. NVMe (~3–5 GB/s): 0.2–0.3 s. HDD (~200 MB/s): ~5 s. A random
    4 KB read: ~100 ns, ~50–100 µs, ~5–10 ms.
 
+   **Follow-up:** Now read the same 1 GB as random 4 KB blocks from NVMe. Still 0.3 s? — No: 262,144
+   reads issued one at a time at ~80 µs each take ~21 s. NVMe reaches its throughput only with deep
+   queues; at ~500k IOPS with many reads in flight (async I/O, io_uring, parallel workers) it is
+   ~0.5 s. Either issue I/O in parallel or lay the data out sequentially.
+
    </details>
-3. What is the minimum round trip between New York and London, and why can't software beat it?
+3. [Senior] What is the minimum round trip between New York and London, and why can't software beat it?
    <details><summary>Answer</summary>
 
    ~5,570 km at ~200 km/ms in fiber: 2 × 5,570 / 200 ≈ 56 ms (real paths ~70–80 ms). Physics:
    only moving data closer (replicas, CDNs) helps.
 
+   **Follow-up:** A trading firm needs New York to London in under 25 ms one way. Possible? — Not
+   over fiber: the floor is ~28 ms one way on the great-circle path, and real cables are longer.
+   Radio propagates in air at almost c (~19 ms for 5,570 km), which is why latency-sensitive traders
+   have used microwave links over land and shortwave radio across oceans; no software change helps.
+
    </details>
-4. State Little's law and size a thread pool for 5,000 QPS at 40 ms latency.
+4. [Senior] State Little's law and size a thread pool for 5,000 QPS at 40 ms latency.
    <details><summary>Answer</summary>
 
    L = λW = 5,000 × 0.04 = 200 in flight, so ≥ 200 threads plus burst headroom (Erlang C). If a
    dependency slows to 400 ms you need 2,000: use async I/O and timeouts.
 
+   **Follow-up:** The p50 is 40 ms but the p99 is 400 ms. Do you size the pool on the p50? —
+   Little's law needs the mean, which a heavy tail pulls up (say 60 ms → 300 in flight on average),
+   and the number in flight fluctuates around that mean. Size for the mean plus a margin that grows
+   like the square root of the load (section 7), and cap the tail with timeouts, because a slow
+   dependency multiplies concurrency.
+
    </details>
-5. Derive the mean time in system of an M/M/1 queue.
+5. [Senior] Derive the mean time in system of an M/M/1 queue.
    <details><summary>Answer</summary>
 
    Balance λP_n = μP_{n+1} gives P_n = (1−ρ)ρ^n, so L = ρ/(1−ρ) and, by Little, W = 1/(μ−λ) =
    (1/μ)/(1−ρ); W_q = ρ/(μ−λ). Time in system is exponential, so p99 = ln(100)/(μ−λ).
 
+   **Follow-up:** Add a finite buffer of K requests (drop when full). What changes? — M/M/1/K: $P_n
+   = (1-\rho)\rho^n/(1-\rho^{K+1})$ for $n \le K$, it is stable at any load, latency is bounded by
+   about $K/\mu$, and the price is a drop probability $P_K$. That is the queue-length cap in
+   [`../reliability/`](../reliability/): trade unbounded latency for explicit rejections.
+
    </details>
-6. A service has a 2 ms service time at 90% utilization. Mean and p99 latency (M/M/1)?
+6. [Senior] A service has a 2 ms service time at 90% utilization. Mean and p99 latency (M/M/1)?
    <details><summary>Answer</summary>
 
    W = 2 / (1 − 0.9) = 20 ms; p99 ≈ 4.6 × 20 = 92 ms. At 50% load: 4 ms and 18 ms.
 
+   **Follow-up:** The same load runs on one 8-core server with a shared run queue (M/M/8 at 90%).
+   Recompute. — Erlang C gives P(wait) = 0.70 and a mean wait of 0.88 service times, so the mean
+   latency is ~3.8 ms instead of 20 ms and the p99 queueing delay ~11 ms. Pooling, not the
+   utilization number, decides how hot you can run.
+
    </details>
-7. Why does latency explode near 100% utilization even though the server isn't full?
+7. [Senior] Why does latency explode near 100% utilization even though the server isn't full?
    <details><summary>Answer</summary>
 
    Waiting comes from variability: bursts build a queue that only spare capacity (1 − ρ) can
    drain. Drain time scales as 1/(1−ρ): at 95% a burst takes 4× longer to clear than at 80%, and
    bursts overlap.
 
+   **Follow-up:** Then why not run everything at 50%? — Because 50% instead of 80% is 1.6× the
+   fleet. Big pools tolerate 80–95% (Erlang C), batch tiers run at 90%+ behind queues, and only
+   small, latency-critical pools need low targets: compute the target per tier from the SLO with
+   `max_load_for_slo`, not one number for the company.
+
    </details>
-8. Four servers at 80%: separate queues or one shared queue? Quantify.
+8. [Staff] Four servers at 80%: separate queues or one shared queue? Quantify.
    <details><summary>Answer</summary>
 
    Separate M/M/1 queues wait 4.0 service times; one M/M/4 queue waits 0.75 (Erlang C, P(wait) =
    0.60): no server idles while another has a line. Keep separate queues only for isolation or
    very heterogeneous work.
 
+   **Follow-up:** A truly shared queue lives in one place and becomes a bottleneck. What do you do
+   in a real fleet? — Approximate it: least-outstanding or power-of-two-choices balancing sends work
+   to a short queue without global state ([`../networking/`](../networking/) section 8), and work
+   stealing does the same between cores. P2C gets most of the pooling benefit with stale
+   information.
+
    </details>
-9. What is Erlang C and where would you use it at work?
+9. [Senior] What is Erlang C and where would you use it at work?
    <details><summary>Answer</summary>
 
    P(an arrival waits) in M/M/c with load a = λ/μ; W_q = C/(cμ − λ). Sizing connection, worker
    or GPU pools: 2,000 queries/s at 5 ms (a = 10) needs ~15–17 connections for P(wait) of 3–10%.
 
+   **Follow-up:** Erlang C assumes callers wait forever. Your clients time out after 100 ms. — That
+   is Erlang A (abandonment). Worse, a timed-out request the server still executes is pure waste, so
+   goodput collapses near saturation; propagate deadlines and drop expired requests at dequeue so
+   the pool only works on requests that can still succeed.
+
    </details>
-10. Two services have the same mean service time and load, but one is much slower. Why?
+10. [Staff] Two services have the same mean service time and load, but one is much slower. Why?
     <details><summary>Answer</summary>
 
     Kingman: W_q ≈ ρ/(1−ρ) · (c_a² + c_s²)/2 · E[S]. Service-time variance or bursty arrivals
     multiply the wait: at 80%, cv 0 → 2, cv 1 → 4, cv 2 → 10 service times.
 
+    **Follow-up:** How do you get $c_a$ and $c_s$ from production? — $c_s$ from per-request service
+    time (handler time without queueing, from traces); $c_a$ from inter-arrival times at fine
+    resolution (per-second counts hide sub-second bursts). Plug them into Kingman to predict the
+    wait at the target load, then confirm with an open-loop load test.
+
     </details>
-11. Why does M/D/1 wait exactly half as long as M/M/1?
+11. [Senior] Why does M/D/1 wait exactly half as long as M/M/1?
     <details><summary>Answer</summary>
 
     Pollaczek-Khinchine: W_q = ρ/(1−ρ) · (1 + c_s²)/2 · E[S]; deterministic c_s = 0 gives ½,
     exponential c_s = 1 gives 1. The check measures 0.48 on the same arrivals.
 
+    **Follow-up:** So should you make every request take the same time? — You can't, but you can
+    shrink $c_s$: cap work per request (pagination, chunking), move rare heavy operations to their
+    own queue, avoid GC pauses. And remember arrivals: P-K assumes Poisson; bursty clients ($c_a >
+    1$) can undo the gain.
+
     </details>
-12. Why is the average a bad latency metric? Give a counterexample.
+12. [Senior] Why is the average a bad latency metric? Give a counterexample.
     <details><summary>Answer</summary>
 
     Latency is skewed and often bimodal: with 98% of calls ~10 ms and 2% ~1 s, the mean is ~30
     ms (no call takes that long) and the p99 ~950 ms, 33× the mean. Report p50/p99/p99.9; never
     average percentiles.
 
+    **Follow-up:** You must show one p99 for 200 servers on a dashboard. How? — Merge histograms
+    (fixed log buckets, HDR, t-digest): add bucket counts across servers and take the percentile of
+    the merged histogram. Averaging 200 per-server p99s is wrong in both directions
+    ([`../observability/`](../observability/)).
+
     </details>
-13. A request fans out to 100 leaves, each slow with probability 1%. What fraction of requests is slow, and what is the request p99?
+13. [Staff] A request fans out to 100 leaves, each slow with probability 1%. What fraction of requests is slow, and what is the request p99?
     <details><summary>Answer</summary>
 
     1 − 0.99^100 = 63%. The request's q-quantile is the leaf's q^{1/n} quantile, so request p99
     = leaf p99.99.
 
+    **Follow-up:** The leaves are correlated: a shared dependency or a synchronized GC makes many
+    leaves slow at once. Now what? — The formula no longer holds: slow requests are rarer than
+    $1-(1-p)^n$ predicts but, when they happen, hedging to another replica does not help because it
+    shares the cause. Measure the request-level tail directly, stagger compactions and GC so at most
+    one replica per shard is in a slow mode, and return good-enough results from 95–99% of leaves.
+
     </details>
-14. What is a hedged request, how do you pick the delay, and what does it cost?
+14. [Staff] What is a hedged request, how do you pick the delay, and what does it cost?
     <details><summary>Answer</summary>
 
     If the first copy hasn't answered after d, send a second to another replica and take the
     first answer. Pick d just above the fast mode (e.g. p95); extra load ≈ P(latency > d) = 5%.
     Here: p99 952 → 32 ms. Reads/idempotent calls only.
 
+    **Follow-up:** Latency shifts during the day. How do you keep d right? — Track a recent
+    per-backend p95 (sliding histogram) and hedge at it with a floor, and put a token-bucket hedge
+    budget on top so extra load stays bounded even when the distribution shifts. Cancel the losing
+    copy to recover its work.
+
     </details>
-15. When does hedging make latency worse?
+15. [Staff] When does hedging make latency worse?
     <details><summary>Answer</summary>
 
-    Near saturation: hedges add load, latency rises, more requests pass d, more hedges (at 85%
-    load the module's p99 went 72 → 1,628 ms with +69% load). Also when slowness is correlated
-    across replicas. Fix: hedge budgets, tied requests, no hedging above a load threshold.
+    Near saturation, because every hedge is a full extra request: the servers carry
+    $\rho_{\text{eff}} = \rho(1 + h)$. In the module's 20-server cluster, unbudgeted hedging at the
+    p95 tips into a storm from about 70% load: almost every request then gets hedged,
+    $\rho_{\text{eff}} \approx 2\rho$ (1.70 at 85%), there is no steady state, and the p99 grows
+    with the length of the run (1.7 s after 60k requests, 9.1 s after 240k). Hedging also fails
+    when slowness is correlated across replicas. Fixes: a hedge budget (5% → $\rho_{\text{eff}}$ =
+    0.89 at 85%), tied requests with cancellation, no hedging above a load threshold.
+
+    **Follow-up:** During an incident the budget is exhausted. Which requests should still get
+    hedges? — Spend it by value: interactive before batch, requests closest to their deadline, the
+    highest-priority tenants. Make the budget load-aware (shrink it as utilization rises) exactly
+    like a retry budget, because the incident is when spare capacity is scarcest.
 
     </details>
-16. How much downtime per 30-day month do 99.95% and 99.99% allow?
+16. [Senior] How much downtime per 30-day month do 99.95% and 99.99% allow?
     <details><summary>Answer</summary>
 
     43,200 min × 0.0005 = 21.6 min; × 0.0001 = 4.32 min. Per year: 4.38 h and 52.6 min.
 
+    **Follow-up:** You promised 99.99% monthly and lost 6 minutes on day 1. What now? — The month's
+    budget (4.32 min) is gone, so the error-budget policy applies: freeze risky launches and spend
+    engineering on the cause. Also check who was affected (one region? one customer?) and consider a
+    rolling 28-day window so one bad day does not dominate the calendar.
+
     </details>
-17. Your service has 20 hard dependencies at 99.95%. Best possible availability?
+17. [Principal] Leadership wants 99.95% for a service with 20 hard dependencies at 99.95% each. What do you
+    do?
     <details><summary>Answer</summary>
 
-    0.9995^20 ≈ 99.0% (~87 h/year down) if independent and without fallbacks. For 99.9% you need
-    fewer hard dependencies, soft (cached/degradable) ones, or better ones.
+    First the arithmetic: 0.9995^20 ≈ 99.0% (~87 h/year down) if failures are independent and
+    nothing degrades gracefully, so the target is impossible as designed. Then the levers: make
+    most dependencies soft (cache with stale-if-error, queue writes, hide a feature), require
+    99.99% from the few that stay hard, add redundancy where a dependency fails independently, and
+    contain blast radius with cells so one failure touches a fraction of users.
+
+    **Follow-up:** Two of those dependencies belong to other orgs that won't commit to 99.99%. —
+    Design around them rather than negotiate forever: serve stale data, queue mutations, degrade the
+    feature, and write their SLO into your dependency budget explicitly. Bring that budget to the
+    SLO negotiation: "with your 99.9% our ceiling is X unless we decouple" turns a dispute into an
+    engineering plan.
 
     </details>
-18. Two replicas at 99% each give 99.99%. When is that wrong?
+18. [Staff] Two replicas at 99% each give 99.99%. When is that wrong?
     <details><summary>Answer</summary>
 
     When failures are correlated: a shared DB, DNS, config, deploy, region or bad input. With
     one 99.9% DB behind both, the truth is 99.89%, 9× more downtime. Engineer independence
     before claiming it.
 
+    **Follow-up:** How do you find hidden shared dependencies in a system you inherited? — Build the
+    dependency graph from traces and configs, then test it: game days and fault injection that take
+    down DNS, the config service, a zone or the deploy pipeline. Past incidents with simultaneous
+    failures in "independent" components are the cheapest signal.
+
     </details>
-19. Annual data-loss probability of one 3-replica group with a 2% AFR and 24 h repair?
+19. [Staff] Annual data-loss probability of one 3-replica group with a 2% AFR and 24 h repair?
     <details><summary>Answer</summary>
 
     MTTF ≈ 438,000 h; MTTDL ≈ MTTF³/(3·MTTR²) ≈ 4.9e13 h ≈ 5.5e9 years; annual loss ≈ 1.8e-10
     per group (3e-13 with 1 h repair). Correlated failures dominate in practice.
 
+    **Follow-up:** Disks from one batch share a firmware bug, so failures are correlated. Now what?
+    — The independent model is off by orders of magnitude. Mix vendors and batches inside each
+    replica group, place copies in different failure domains, stagger firmware rollouts, and keep
+    repair fast; then the dominant risks are software and operators, which only backups and delayed
+    deletion cover.
+
     </details>
-20. Why are simultaneous multi-node failures so dangerous with random replica placement?
+20. [Staff] Why are simultaneous multi-node failures so dangerous with random replica placement?
     <details><summary>Answer</summary>
 
     With many chunks, almost every r-node subset holds some chunk, so losing any r nodes loses
     data (10 of 1,000 nodes, 10^6 chunks: 51%). Copysets cut that to 0.024%, at the cost of
     slower repair and bigger, rarer losses.
 
+    **Follow-up:** Copysets make loss rarer but bigger. When would you still choose random
+    placement? — When repair speed dominates: random placement re-replicates a dead node from
+    hundreds of peers in parallel, copysets from a few. Cidon et al. trade the two with a scatter
+    width; choose by the number of loss events your customers can tolerate versus the size of each.
+
     </details>
-21. How many servers for 70k peak QPS at 2k QPS per server in 3 zones?
+21. [Senior] How many servers for 70k peak QPS at 2k QPS per server in 3 zones?
     <details><summary>Answer</summary>
 
     At 60% target: 70,000 / 1,200 → 59; survive a zone loss: 3 × ⌈59/2⌉ = 90; N+2 → 92. State
     the utilization target, zone policy and spares.
 
+    **Follow-up:** The 70k peak lasts one hour a day. Do you still run 92 servers all day? — For a
+    stateless tier, run the base and autoscale into the peak. But zone loss at peak needs capacity
+    within seconds, and scaling takes minutes: keep the zone-loss headroom static only if the SLO
+    can't absorb minutes of degradation, otherwise shed low-priority traffic while new capacity
+    boots.
+
     </details>
-22. What is coordinated omission?
+22. [Staff] What is coordinated omission?
     <details><summary>Answer</summary>
 
     A closed-loop tester waits for each response before sending the next, so a server stall is
     recorded once instead of for every request that should have arrived during it, hiding
     queueing. Use open-loop load at a fixed rate and measure from the intended send time.
 
+    **Follow-up:** Your tool "corrects" for coordinated omission. Is that enough? — The correction
+    back-fills synthetic samples assuming a fixed send interval; it approximates what an open-loop
+    generator measures directly. Prefer open-loop load with enough generator headroom (verify the
+    generator is not the bottleneck) and latency measured from the intended send time.
+
     </details>
-23. (Principal) The p99 SLO is 100 ms, the service runs at 45% and finance wants 80%. Your answer?
+23. [Principal] The p99 SLO is 100 ms, the service runs at 45% and finance wants 80%. Your answer?
     <details><summary>Answer</summary>
 
     Quantify the knee: one queue's mean goes from 1.8× to 5× service time, but a big pool
@@ -1263,16 +1423,27 @@ Answer each one out loud in under two minutes, then open the answer.
     pools, lower variance, load shedding, and a per-tier target with the saving and the risk
     stated.
 
+    **Follow-up:** It is a 4-server pool and 5% of requests are 10× heavier. Does 80% still work? —
+    Probably not: a small pool and $c_s \gg 1$ put the knee low (section 8). Split the heavy
+    requests into their own pool (a bulkhead) so the main pool's variance drops, compute
+    `max_load_for_slo` per pool, and offer finance 80% on the big, smooth pool rather than
+    everywhere.
+
     </details>
-24. (Principal) Should a new product promise 99.99%?
+24. [Principal] Should a new product promise 99.99%?
     <details><summary>Answer</summary>
 
     Only if users need it and the architecture can deliver: 4.3 min/month means automatic
     failover, multi-zone state and no hard dependency below 99.99%. Start with an SLO you can
     measure and meet (often 99.9%), spend the error budget, tighten with data.
 
+    **Follow-up:** Sales wants a contractual 99.99% SLA with credits. Who pays? — Price the nines:
+    multi-zone or multi-region state, on-call and slower launches cost real money. Keep the external
+    SLA below the internal SLO (e.g. SLA 99.9%, SLO 99.95%), cap credits, and sell 99.99% as a
+    premium tier only if the architecture already measures it.
+
     </details>
-25. (Principal) Traffic will double next year. Walk through the capacity plan.
+25. [Principal] Traffic will double next year. Walk through the capacity plan.
     <details><summary>Answer</summary>
 
     Forecast peak (seasonality, events) at the end of the lead time; re-measure per-server
@@ -1280,8 +1451,15 @@ Answer each one out loud in under two minutes, then open the answer.
     apply utilization target, zone loss and N+2; check stateful tiers and cost; decide optimize
     vs buy; alert on utilization vs the knee.
 
+    **Follow-up:** The tier is GPUs with a 9-month lead time and the forecast could be off by 2×. —
+    Plan a range, not a point: reserve the base case, keep options for the upside (on-demand or
+    burst providers, a smaller model, queueing with longer waits), and set triggers ("order more if
+    week-over-week growth exceeds X"). Revisit monthly; the cost of being short and of being long
+    are asymmetric, so say which you are optimizing.
+
     </details>
-26. (Staff) You doubled a cluster from 32 to 64 nodes and throughput *fell*. What happened and what do you do?
+26. [Staff] You doubled a cluster from 32 to 64 nodes and throughput *fell*. What happened and what do
+    you do?
     <details><summary>Answer</summary>
 
     A coherence cost: some work grows with pairs of nodes (gossip, cache invalidation to every
@@ -1291,6 +1469,11 @@ Answer each one out loud in under two minutes, then open the answer.
     at 32. Fit $\sigma, \kappa$ from measurements at a few sizes, then remove the pairwise term
     (partition, cells, hierarchical fan-out) instead of adding nodes; shrinking back is the
     short-term mitigation.
+
+    **Follow-up:** You partitioned away the pairwise traffic, but one global lock remains ($\sigma$
+    = 0.05). What is the ceiling? — Amdahl: at most $1/\sigma$ = 20× however many nodes, and 64
+    nodes give 64 / (1 + 0.05 × 63) = 15.4×. The next step is removing the serial section (shard the
+    lock, make it per partition), not adding nodes.
 
     </details>
 
@@ -1321,9 +1504,25 @@ Answer each one out loud in under two minutes, then open the answer.
     1,000 requests/s at peak, 2 s mean generation, 8 concurrent sequences per GPU replica, p99
     queueing ≤ 1 s. Size the fleet with Little's law and `max_load_for_slo`, and write a one-page
     design doc with the templates in [`../principal/`](../principal/).
+    Success criteria:
+    - Little's law gives ~2,000 sequences in flight (1,000/s × 2 s), i.e. ~250 replicas' worth
+      of slots before headroom; your fleet is within 2× of the `max_load_for_slo` answer.
+    - Names the trade-off between batch size (throughput per GPU) and per-token latency.
+    - States \$/month with the arithmetic (replicas × GPU \$/hour × 730 h) and one lever that cuts it.
+    - Covers a zone or region loss: how many replicas survive and whether the 1 s queueing SLO
+      still holds.
+    - Scores ≥ 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 11. **Design: an availability budget.** A checkout flow calls 12 services. Model it with
     `availability()` and `brute_force()`, find the shared dependencies, and choose which calls to
     make soft (cached, async, degradable) to reach 99.95%.
+    Success criteria:
+    - The all-hard baseline availability is computed and matches `brute_force()` exactly.
+    - At least one shared dependency is modelled once (not as independent copies) and its effect
+      quantified.
+    - The final design reaches ≥ 99.95% in the model, and each soft call names its degraded
+      behaviour (what the user sees).
+    - States the blast radius of the worst remaining hard dependency and the rollback plan for
+      the change that makes a call soft.
 
 ## 18. Resources
 

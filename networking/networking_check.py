@@ -18,6 +18,10 @@ deliberately bad designs must FAIL the same tests they are compared with (negati
      object per TTL
   9. WebSocket fan-out: every online member gets every message exactly once; pub/sub copies ==
      distinct servers == S(1-(1-p/S)^g); jittered reconnects cut the peak and the total attempts
+ 10. real-time media: mesh/SFU/MCU and cascaded-SFU bandwidth == flow enumeration; simulcast
+     picks the best fitting layer (forwarding 720p to all overloads: control); jitter-buffer late
+     fraction == exp(-D/mean), adaptive beats fixed; delay-based congestion control keeps the
+     queue short (loss-based fills the buffer: control)
 
 Run:
     python networking/networking_check.py
@@ -35,6 +39,7 @@ from lb_sim import (balls_into_bins, run_all, stale_herding, theory_d_choice, th
 from request_timeline import (PROTOCOLS, dns_ms, hol_trial, slow_start_rounds, timeline,
                               total_ms, total_rtts)
 from ws_fanout import Cluster, fanout_experiment, reconnect_storm, servers_needed, ConnServerSpec
+import rtc
 
 RESULTS = []
 
@@ -292,6 +297,69 @@ def check_ws():
            f"{fixed['p50_reconnect_s']:.1f} s -> {jit['p50_reconnect_s']:.1f} s")
 
 
+def check_rtc():
+    print("\n10. Real-time media: topologies, simulcast, jitter buffers, congestion control")
+    rng = random.Random(10)
+    bad = 0
+    for _ in range(200):
+        n, mode = rng.randint(2, 60), rng.choice(("mesh", "sfu", "mcu"))
+        send, recv, mix = rng.uniform(50, 3000), rng.uniform(50, 1500), rng.uniform(300, 3000)
+        f = rtc.topology_load(n, mode, send, recv, mix)
+        b = rtc.load_from_flows(rtc.flows(n, mode, send, recv, mix))
+        bad += any(abs(f[k] - b[k]) > 1e-6 for k in b)
+    f50 = rtc.topology_load(50, "sfu", 1500)
+    report("mesh / SFU / MCU bandwidth formulas == enumeration of every flow", bad == 0,
+           f"200 random calls, {bad} mismatches; 50 people at 1.5 Mb/s: SFU egress "
+           f"{f50['server_out'] / 1000:,.0f} Mb/s = n(n-1)b")
+    bad, worst = 0, 0.0
+    for _ in range(200):
+        sizes = [rng.randint(0, 12) for _ in range(rng.randint(1, 5))]
+        sizes[0] = max(1, sizes[0])
+        for cascaded in (False, True):
+            bad += abs(rtc.cascade_cross_region(sizes, 1000, cascaded) -
+                       rtc.cascade_brute_force(sizes, 1000, cascaded)) > 1e-6
+        c, s = rtc.cascade_cross_region(sizes, 1, True), rtc.cascade_cross_region(sizes, 1, False)
+        worst = max(worst, c - s)
+    report("cascaded SFUs: cross-region formula == per-stream brute force, never above one "
+           "central SFU", bad == 0 and worst <= 0,
+           f"200 random region splits; 20/5/5 at 1.5 Mb/s: "
+           f"{rtc.cascade_cross_region((20, 5, 5), 1500, False) / 1000:.0f} -> "
+           f"{rtc.cascade_cross_region((20, 5, 5), 1500, True) / 1000:.0f} Mb/s")
+    res, bws = rtc.simulcast_experiment(2_000, seed=1)
+    ok = True
+    for bw in bws:
+        want = max((lay for lay in rtc.LAYERS if lay[1] <= bw), key=lambda x: x[1], default=None)
+        ok &= rtc.best_layer(bw) == want
+    low = rtc.LAYERS[0][1]
+    report("simulcast: each receiver gets the best layer that fits; only receivers below the "
+           "lowest layer are overloaded", ok and abs(res["simulcast"]["overloaded"] -
+                                                     sum(b < low for b in bws) / len(bws)) < 1e-12,
+           f"2,000 receivers: {res['simulcast']['smooth_kbps']:.0f} kb/s smooth video each, "
+           f"{res['simulcast']['overloaded']:.1%} overloaded")
+    report("negative control: no simulcast (forward 720p to all) overloads the slow half",
+           res["forward top"]["overloaded"] > 0.3,
+           f"{res['forward top']['overloaded']:.1%} overloaded, "
+           f"{res['forward top']['smooth_kbps']:.0f} kb/s smooth video each")
+    tr = rtc.jitter_trace(120, seed=3, phases=((120, 10.0),))
+    worst = max(abs(rtc.fixed_buffer(tr, d)[0] / math.exp(-d / 10.0) - 1) for d in (10, 20, 30))
+    report("fixed jitter buffer: late fraction == P(jitter > D) = exp(-D / mean)", worst < 0.1,
+           f"6,000 packets, exponential jitter mean 10 ms, D = 10/20/30 ms, worst rel. err "
+           f"{worst:.1%}")
+    tr = rtc.jitter_trace(90, seed=2)
+    late, mean_d, _ = rtc.adaptive_buffer(tr)
+    fixed_d = next(d for d in range(1, 500) if rtc.fixed_buffer(tr, d)[0] <= late)
+    report("adaptive jitter buffer: same late fraction as the best fixed buffer at lower delay",
+           mean_d < fixed_d, f"jitter mean 5 -> 25 -> 5 ms: adaptive {late:.1%} late at "
+           f"{mean_d:.0f} ms mean delay; fixed needs {fixed_d} ms for the same")
+    d, lo = rtc.cc_summary(rtc.cc_sim("delay")), rtc.cc_summary(rtc.cc_sim("loss"))
+    report("delay-based congestion control keeps the bottleneck queue short", d["p95_ms"] < 100
+           and d["util"] > 0.75, f"utilization {d['util']:.0%}, queueing delay p95 "
+           f"{d['p95_ms']:.0f} ms, worst {d['max_ms']:.0f} ms (capacity drop)")
+    report("negative control: loss-based AIMD fills a deep buffer (bufferbloat)",
+           lo["p95_ms"] > 500, f"utilization {lo['util']:.0%}, queueing delay p50 "
+           f"{lo['p50_ms']:.0f} ms, p95 {lo['p95_ms']:,.0f} ms")
+
+
 def main():
     t0 = time.time()
     check_simple_balancers()
@@ -303,6 +371,7 @@ def main():
     check_hol()
     check_cdn()
     check_ws()
+    check_rtc()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Networking check", "PASSED" if ok else "FAILED")

@@ -20,6 +20,14 @@ over seeded random trials. Negative controls show that the broken variants fail.
      pages hundreds of times: negative control); multiwindow alerts reset fast
   7. Wide events: dynamic sampling keeps every error, weighted counts are unbiased, and only
      it finds the needle
+  8. Logging pipeline: scrub() removes every planted secret and keeps look-alikes (the naive
+     regex does neither: negative control); full-text and label-only queries == grep
+  9. Experiments: chi-square tail == closed forms; hash assignment is uniform and independent
+     across salts (a reused salt is not: negative control); the SRM gate catches a lossy
+     treatment; peeking false positives == the grid recursion == simulation (and are far
+     above 5%: negative control); Pocock/O'Brien-Fleming constants == published tables;
+     CUPED variance == (1 - rho^2) x plain, unbiased, while an in-experiment covariate erases
+     the effect (negative control); the sample-size formula delivers 80% power
 
 Run:
     python observability/observability_check.py
@@ -33,8 +41,14 @@ import time
 
 from events import (NEEDLE_CUSTOMER, dynamic_sample, estimate_counts, exact_counts,
                     find_needle, make_events, uniform_sample)
+from experiments import (assign, boundaries, chi2_sf, crossing_probability, cuped_experiments,
+                         false_positive_rate, group_sequential_constant, independence_test,
+                         normal_cdf, peeking_simulation, power_simulation,
+                         required_sample_size, srm_scenario, srm_test, two_look_reference,
+                         variance_of)
 from gorilla import bits_per_point, bits_to_float, decode, encode, float_to_bits, \
     realistic_series
+from logs import FullTextIndex, LabelIndex, grep, make_logs, naive_scrub, scrub, scrub_quality
 from metrics import Counter, Histogram, Registry, increase, naive_increase, scrape, \
     series_count
 from sketches import (DDSketch, FixedBucketHistogram, HDRHistogram, average_of_quantiles,
@@ -412,6 +426,143 @@ def check_events():
            f"{top_uni[0][1]}={top_uni[0][2]}")
 
 
+def check_logs():
+    print("\n8. Logging pipeline: scrubbing at the agent, full-text vs label-only indexes")
+    records, pii, decoys = make_logs(8000, seed=3)
+    lines = [line for _, line in records]
+    good = scrub_quality(lines, pii, decoys, scrub)
+    bad = scrub_quality(lines, pii, decoys, naive_scrub)
+    report("scrub() removes every planted secret and keeps every Luhn-invalid order id",
+           good["leaked"] == 0 and good["decoys_kept"] == good["decoys"],
+           f"leaked {good['leaked']}/{good['planted']:,}, order ids kept "
+           f"{good['decoys_kept']:,}/{good['decoys']:,}")
+    report("negative control: the naive regex leaks PII AND redacts order ids",
+           bad["leaked"] > 0 and bad["decoys_kept"] == 0,
+           f"leaked {bad['leaked']:,}/{bad['planted']:,} (IPs, spaced cards, tokens); order ids "
+           f"kept {bad['decoys_kept']}/{bad['decoys']:,}")
+    fti, lab = FullTextIndex(lines), LabelIndex(records, chunk_bytes=16 * 1024)
+    rng = random.Random(4)
+    needles = [lines[rng.randrange(len(lines))].split("req=")[1].split()[0] for _ in range(30)]
+    needles += ["upstream timeout", "status=500", "route=/api/v1/pay", "svc=auth level=warn"]
+    same_ft = same_lab = True
+    for needle in needles:
+        truth = grep(lines, needle)
+        same_ft &= fti.search(needle)[0] == truth
+        for sel in ({}, {"svc": "auth"}, {"level": "error"}):
+            want = [i for i in truth if all(records[i][0][k] == v for k, v in sel.items())]
+            same_lab &= lab.query(sel, needle)[0] == want
+    report("full-text search and label-select + grep both equal brute-force grep",
+           same_ft and same_lab, f"{len(needles)} needles x 3 label selectors")
+    raw = sum(len(x) + 1 for x in lines)
+    _, read = fti.search(needles[0])
+    _, chunks, scanned = lab.query({}, needles[0])
+    report("label-only: tiny index, but an unlabelled needle scans every byte",
+           lab.index_bytes() < 0.01 * fti.index_bytes() and scanned >= raw - len(lines)
+           and fti.index_bytes() > 0.2 * raw,
+           f"label index {lab.index_bytes() / 1e3:.1f} KB vs inverted index "
+           f"{fti.index_bytes() / 1e6:.2f} MB ({fti.index_bytes() / raw:.0%} of raw); needle: "
+           f"{read} B of postings vs {scanned / 1e6:.2f} MB scanned")
+
+
+def check_experiments():
+    print("\n9. Experimentation statistics: assignment, SRM, peeking, CUPED")
+    worst = 0.0
+    for i in range(1, 400):
+        x = i * 0.1
+        worst = max(worst, abs(chi2_sf(x, 1) - math.erfc(math.sqrt(x / 2))),
+                    abs(chi2_sf(x, 2) - math.exp(-x / 2)),
+                    abs(chi2_sf(x, 4) - math.exp(-x / 2) * (1 + x / 2)))
+    report("chi2_sf (incomplete gamma) == closed forms for df 1, 2, 4", worst < 1e-12,
+           f"max abs error {worst:.1e} over x in (0, 40)")
+
+    pvals, sticky = [], True
+    for s in range(120):
+        counts = [0, 0]
+        for u in range(1500):
+            counts[assign(f"u{u}", f"exp{s}")] += 1
+        pvals.append(srm_test(counts, [0.5, 0.5])[1])
+        sticky &= assign("u7", f"exp{s}") == assign("u7", f"exp{s}")
+    pvals.sort()
+    ks = max(max(abs((i + 1) / len(pvals) - p), abs(i / len(pvals) - p))
+             for i, p in enumerate(pvals))
+    report("hash assignment: sticky, and SRM p-values under a correct split are uniform",
+           sticky and ks < 1.63 / math.sqrt(len(pvals)),
+           f"120 experiments x 1,500 users: KS distance {ks:.3f} (1% critical "
+           f"{1.63 / math.sqrt(len(pvals)):.3f}); {sum(p < 0.05 for p in pvals)} below 0.05")
+    table, reused = [[0, 0], [0, 0]], [[0, 0], [0, 0]]
+    for u in range(20_000):
+        a = assign(f"u{u}", "exp-A")
+        table[a][assign(f"u{u}", "exp-B")] += 1
+        reused[a][assign(f"u{u}", "exp-A")] += 1
+    _, _, p_ind = independence_test(table)
+    stat_bad, _, p_bad = independence_test(reused)
+    report("different salts give independent assignments; a reused salt does not "
+           "(negative control)", p_ind > 0.01 and p_bad < 1e-100,
+           f"2x2 chi-square p = {p_ind:.2f} with two salts; reused salt chi2 = {stat_bad:,.0f}, "
+           f"every treatment user of A is in treatment of B")
+
+    s = srm_scenario()
+    report("SRM gate catches a no-op treatment that silently loses 2% of its users",
+           s["p_srm"] < 1e-3 and s["p_effect"] < 0.05 and s["lift"] > 0,
+           f"{s['control']:,} vs {s['treatment']:,}: SRM p = {s['p_srm']:.1e}; without the gate "
+           f"you would ship a 'win' of {s['lift']:+.2%} (p = {s['p_effect']:.0e})")
+
+    one = crossing_probability([1.959964])
+    two, two_ref = crossing_probability([1.959964] * 2), two_look_reference(1.959964)
+    report("grid recursion == closed form (1 look) and direct integral (2 looks)",
+           abs(one - 2 * (1 - normal_cdf(1.959964))) < 3e-4 and abs(two - two_ref) < 5e-4,
+           f"1 look {one:.4f} vs 0.0500; 2 looks {two:.4f} vs {two_ref:.4f}")
+    first = peeking_simulation(experiments=4000)
+    rows, within = [], True
+    for k in (5, 10, 20):
+        exact, sim = crossing_probability([1.959964] * k), false_positive_rate(first, k)
+        within &= abs(sim - exact) < 3 * math.sqrt(exact * (1 - exact) / len(first))
+        rows.append(f"{k} looks {sim:.3f} vs {exact:.3f}")
+    report("peeking: simulated A/A false positives == recursion (within 3 sigma)", within,
+           "; ".join(rows))
+    report("negative control: checking daily at 1.96 for 20 days is not a 5% test",
+           false_positive_rate(first, 20) > 4 * 0.05,
+           f"{false_positive_rate(first, 20):.1%} of A/A tests declared a winner")
+    published = {("pocock", 2): 2.178, ("pocock", 5): 2.413, ("obrien-fleming", 5): 2.040}
+    got = {key: group_sequential_constant(*key) for key in published}
+    poc = boundaries("pocock", 5, got[("pocock", 5)])
+    fp_poc = false_positive_rate(peeking_simulation(looks=5, bounds=poc, seed=1), 5)
+    report("Pocock / O'Brien-Fleming constants == published tables; simulated alpha ~5%",
+           all(abs(got[k] - v) < 0.005 for k, v in published.items())
+           and abs(fp_poc - 0.05) < 3 * math.sqrt(0.05 * 0.95 / 4000),
+           ", ".join(f"{k[0]} K={k[1]} {got[k]:.3f} ({v})" for k, v in published.items())
+           + f"; Pocock K=5 simulated {fp_poc:.3f}")
+
+    rows, ok, cover, estimates = [], True, 0, []
+    for rho in (0.0, 0.5, 0.7, 0.9):
+        runs = cuped_experiments(rho, seed=int(rho * 10))
+        ratio = variance_of([r["cuped"] for r in runs]) / variance_of([r["plain"] for r in runs])
+        ok &= abs(ratio - (1 - rho * rho)) < 0.02 + 0.12 * (1 - rho * rho)
+        rows.append(f"rho {rho}: {ratio:.2f} vs {1 - rho * rho:.2f}")
+        cover += sum(abs(r["cuped"] - 0.3) < 1.96 * r["se_cuped"] for r in runs)
+        estimates += [r["cuped"] for r in runs]
+    report("CUPED: var(adjusted) / var(plain) == 1 - rho^2", ok, "; ".join(rows))
+    mean_est, total = sum(estimates) / len(estimates), len(estimates)
+    se_mean = math.sqrt(variance_of(estimates) / total)
+    report("CUPED stays unbiased and its 95% intervals cover the true effect",
+           abs(mean_est - 0.3) < 3 * se_mean and 0.93 <= cover / total <= 0.97,
+           f"mean of {total:,} estimates {mean_est:.3f} +- {se_mean:.3f} (truth 0.300), "
+           f"coverage {cover / total:.1%}")
+    bad = cuped_experiments(0.7, post_treatment=True)
+    mean_bad = sum(r["cuped"] for r in bad) / len(bad)
+    report("negative control: an in-experiment covariate erases the effect it mediates",
+           mean_bad < 0.1, f"true effect 0.300, CUPED on in-experiment sessions estimates "
+                           f"{mean_bad:.3f}")
+    n = required_sample_size(3.0, 0.6)
+    n_cuped = math.ceil(n * (1 - 0.7 ** 2))
+    pw, pw_c = power_simulation(n, 0.7, 0.6, False, reps=300), \
+        power_simulation(n_cuped, 0.7, 0.6, True, reps=300, seed=1)
+    report("sample-size formula gives 80% power; CUPED needs (1 - rho^2) of the users",
+           abs(pw - 0.8) < 0.07 and abs(pw_c - 0.8) < 0.07,
+           f"n = {n}/arm (16 s^2/d^2 = 400): power {pw:.2f}; CUPED at rho 0.7, n = {n_cuped}: "
+           f"{pw_c:.2f}")
+
+
 def main():
     t0 = time.time()
     check_histograms()
@@ -421,6 +572,8 @@ def main():
     check_tracing()
     check_slo()
     check_events()
+    check_logs()
+    check_experiments()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Observability check", "PASSED" if ok else "FAILED")

@@ -5,9 +5,10 @@ box labelled "load balancer". This folder opens both: you compute what a request
 trips (DNS, TCP, TLS 1.2/1.3, HTTP/1.1, HTTP/2, HTTP/3 over QUIC, slow start, head-of-line
 blocking), you build nine load-balancing algorithms and race them in a discrete-event simulation
 against a silently slow server, you build Maglev's lookup table and consistent hashing with
-bounded loads, you model a CDN with an origin shield, and you size a WebSocket tier for a chat
-system, including the reconnect storm when a server dies. No nginx, no Envoy, no socket
-library: you see every line, and a check proves each one right.
+bounded loads, you model a CDN with an origin shield, you size a WebSocket tier for a chat
+system, including the reconnect storm when a server dies, and you work out the media path of a
+video call (mesh vs SFU vs MCU, simulcast, jitter buffers, delay-based congestion control). No
+nginx, no Envoy, no WebRTC stack: you see every line, and a check proves each one right.
 
 > **Prerequisite:** [`../estimation/`](../estimation/) (latency numbers, Little's law, queueing:
 > why a server at utilization > 1 has an unbounded queue, and why p99 is what users feel).
@@ -20,7 +21,9 @@ library: you see every line, and a check proves each one right.
 > tier), [`../interviews/10-video-streaming.md`](../interviews/10-video-streaming.md) (CDN),
 > [`../interviews/20-collaborative-editor.md`](../interviews/20-collaborative-editor.md)
 > (real-time sync), [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md)
-> (load balancing on outstanding work, streaming), and the edge of every other design, e.g.
+> (load balancing on outstanding work, streaming),
+> [`../interviews/32-video-conferencing.md`](../interviews/32-video-conferencing.md) (SFUs,
+> simulcast, TURN, congestion control), and the edge of every other design, e.g.
 > [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md) and
 > [`../interviews/07-notification-system.md`](../interviews/07-notification-system.md).
 
@@ -33,9 +36,10 @@ library: you see every line, and a check proves each one right.
 | `request_timeline.py` | RTT accounting of one request, `timeline(protocol, rtt, ...)`, for TLS 1.2/1.3, 0-RTT, QUIC, warm connections; `slow_start_rounds`; `hol_trial`: HOL blocking under loss, TCP vs QUIC. |
 | `cdn.py` | TTL-cache hit ratio `λT/(1+λT)` (CDN and DNS), `origin_rate_analytic`, `simulate_cdn` (Zipf objects, P PoPs, optional origin shield). |
 | `ws_fanout.py` | Real-time tier: `servers_needed` (memory, fds, fan-out CPU, N+2), `Cluster` (connection servers + topic pub/sub), `fanout_experiment`, `reconnect_storm` (lockstep vs jittered). |
-| `networking_check.py` | 30 checks in ~5 s against theory, brute force and invariants, with four **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects). |
+| `rtc.py` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month`. |
+| `networking_check.py` | 38 checks in ~5 s against theory, brute force and invariants, with six **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control). |
 | `request_visual.py` | Terminal walkthrough of typing a URL: DNS, TCP, TLS 1.3, slow start, where 670 ms went, other protocols, then Maglev and P2C inside the data center. |
-| `make_figures.py` → `images/` | Draws the nine figures below from the module's own simulations (~55 s). |
+| `make_figures.py` → `images/` | Draws the eleven figures below from the module's own simulations (~35 s). |
 
 ### Suggested order
 
@@ -49,11 +53,12 @@ library: you see every line, and a check proves each one right.
 4. Read sections 8–11 (two choices, consistent hashing, health checks, global traffic).
 5. Run `python networking/networking_check.py` (~5 s): every claim so far, checked.
 6. Read section 12 and run `python networking/cdn.py` (~5 s).
-7. Read sections 13–15 and run `python networking/ws_fanout.py` (~4 s).
-8. Read the case studies and the principal lens (16–17), then answer the interview questions
-   out loud (19) and do the exercises (20).
+7. Read sections 13–14 and run `python networking/ws_fanout.py` (~4 s); then section 15 with
+   `python networking/rtc.py` (< 1 s), and section 16.
+8. Read the case studies and the principal lens (17–18), then answer the interview questions
+   out loud (20) and do the exercises (21).
 
-To redraw the pictures: `python networking/make_figures.py` (~55 s, needs `matplotlib` and
+To redraw the pictures: `python networking/make_figures.py` (~35 s, needs `matplotlib` and
 `numpy`; everything else is standard library). Run every script from the repo root.
 
 ---
@@ -153,7 +158,7 @@ serving until its traffic drains (minutes to hours).
 **When not to use it.** DNS steers *where* a client connects (region, provider); it is too coarse
 and slow to balance *requests* or fail over inside a region. It is also in the path of every new
 connection: the October 2016 DDoS on Dyn made many large sites unreachable once resolver caches
-expired, and Facebook's 2021 outage (section 16) looked to users like DNS failure. Large sites
+expired, and Facebook's 2021 outage (section 17) looked to users like DNS failure. Large sites
 run two independent authoritative DNS providers.
 
 ## 3. TCP: handshakes, slow start, and why bytes cost round trips
@@ -223,13 +228,22 @@ users notice.
 | QUIC (TLS 1.3 inside) | 1 for transport + crypto together, 0 on resumption | the transport handshake *is* the TLS handshake |
 
 **0-RTT's catch: replay.** Early data is not protected against replay: an attacker who records
-the first flight can send it again, and the server may process the request twice. Only allow
-0-RTT for idempotent requests (`GET` of a page, not `POST /payments`), and say so in an
-interview; idempotency is designed in [`../api_design/`](../api_design/).
+the first flight can send it again, and the server may process the request twice. RFC 8446
+section 8 gives servers three defences, which can be combined: **single-use tickets** (a shared store
+of outstanding tickets, each deleted when used; an unknown ticket falls back to a full
+handshake), **ClientHello recording** (remember a unique value from each ClientHello, such as the
+random or the PSK binder, and refuse 0-RTT for a repeat) and a **freshness window** (the client's
+obfuscated ticket age must match the server's view within a small window, so recordings only
+need to cover that window). The RFC requires at least that each server instance accept a given
+0-RTT flight once, which still allows one replay per instance or zone if state isn't shared, and
+it cannot stop the second threat: a client that retries after a network error. So only allow
+0-RTT for idempotent requests (`GET` of a page, not `POST /payments`; HTTP's `Early-Data` header
+and `425 Too Early` let a backend refuse), and say so in an interview; idempotency is designed
+in [`../api_design/`](../api_design/).
 
 **Where to terminate TLS.** At the edge (CDN or L7 balancer) for latency and so the proxy can see
 HTTP; re-encrypt to the backend if the network between is not trusted (zero-trust: mTLS between
-services, often done by a sidecar, section 15). Terminating at an L4 pass-through balancer is
+services, often done by a sidecar, section 16). Terminating at an L4 pass-through balancer is
 impossible by definition: it only sees encrypted bytes. TLS termination costs CPU (asymmetric
 crypto per handshake, symmetric per byte) and puts private keys on the edge; the handshake rate,
 not the byte rate, is usually what limits a TLS tier, which matters for reconnect storms
@@ -663,7 +677,7 @@ keep the origin's load bounded.
 
 - **Pull** (fetch on miss, cache per `Cache-Control`: `max-age` for browsers, `s-maxage` for
   shared caches) vs **push** (pre-populate edges: Netflix fills its appliances off-peak,
-  section 16). Push wins when catalog and demand are predictable and objects are huge.
+  section 17). Push wins when catalog and demand are predictable and objects are huge.
 - **Cache key**: scheme + host + path + query by default. Normalize it (strip tracking
   parameters); `Vary: Cookie` or `Vary: User-Agent` can destroy the hit ratio.
 - **Freshness**: TTLs, revalidation (`ETag` → `304`), purge by URL or tag,
@@ -826,7 +840,143 @@ last sequence number), keep handshake headroom, jitter every retry
 ([`../reliability/`](../reliability/)). **Sticky sessions** are a crutch: prefer reconnects that
 can land anywhere and resume from durable state.
 
-## 15. RPC styles and service discovery
+## 15. Real-time media: WebRTC, SFUs, simulcast and jitter buffers
+
+**The problem.** A video call is not a chat over WebSockets. Every participant produces 0.15–2.5
+Mb/s continuously, a packet that arrives after its playout time is as useless as a lost one
+(ITU-T G.114 treats up to ~150 ms one way as acceptable for conversation), and the path jitters,
+changes capacity and hides peers behind NATs. Real-time media trades completeness for
+timeliness: RTP over UDP (encrypted as SRTP), few retransmissions (a NACK only when the RTT
+leaves time), concealment of what is missing, and quality that adapts per receiver.
+`rtc.py` models the parts that decide the architecture.
+
+**Connectivity: ICE, STUN, TURN.** Peers exchange session descriptions (SDP offer/answer) over
+*your* signalling channel (usually the WebSocket tier of section 14), then gather candidate
+addresses: host (local), server-reflexive (a STUN server reports your public address and port)
+and relayed (a TURN server allocates an address that forwards everything). ICE (RFC 8445)
+probes candidate pairs and keeps the best that works; when both sides sit behind NATs or
+firewalls that block it, media goes through TURN (RFC 8656), over UDP or, as a last resort, TCP or
+TLS on port 443. TURN relays every byte, so it is an egress bill: public measurements from
+2016–2017 put relayed sessions around 20% for peer-to-peer calls and far lower when one side is
+an SFU on a public IP, and enterprise networks relay more; measure your own. At 1 M
+meeting-minutes a day, 4 participants and 1 Mb/s, `turn_cost_per_month` gives \$4,500/month at
+5% relayed and \$18,000 at 20% (at an assumed \$0.05/GB).
+
+**Topologies: who sends what to whom.** With $n$ participants each sending $b$:
+
+| Topology | Client up | Client down | Server | Use when |
+|---|---|---|---|---|
+| Mesh (peer-to-peer) | $(n-1)b$ | $(n-1)b$ | none (TURN aside) | 1:1 calls, maybe 3–4 people |
+| SFU (selective forwarding unit) | $b$ (or all simulcast layers) | $(n-1) \times$ chosen layer | forwards, no decoding: egress $n(n-1) \times$ layer | the default for group calls |
+| MCU (multipoint control unit) | $b$ | one composite | decodes $n$, encodes $n$ mixes: CPU-bound | legacy room systems, telephony bridges, very weak clients |
+
+`topology_load` gives these by formula and `flows` by enumerating every stream; the check
+compares them on 200 random calls. At 1.5 Mb/s (720p) and $n$ = 10, a mesh client must *upload*
+13.5 Mb/s, more than many home uplinks; through an SFU it uploads 1.5 and the SFU sends out
+135 Mb/s. At $n$ = 50 that egress is $50 \times 49 \times 1.5$ = 3.7 Gb/s for one meeting, which is
+why no SFU forwards every camera at full quality: it forwards one or two active speakers at the
+high layer and thumbnails at the low one (1.5 + 24 × 0.15 = 5.1 Mb/s per receiver for a 25-tile
+grid, 255 Mb/s for the meeting), and stops forwarding video nobody is looking at.
+
+![Mesh vs SFU vs MCU bandwidth](images/rtc_topologies.png)
+
+**What to look at:** left, a mesh client's uplink (red) crosses a 10 Mb/s home uplink at 8
+participants, while through an SFU it stays flat (1.5 Mb/s, or 2.15 Mb/s with three simulcast
+layers) and only the downlink grows. With simulcast and 180p tiles the downlink for 50 people is
+7.3 Mb/s instead of 73.5. Right, the server's side: SFU egress grows as $n(n-1)$ (3.7 Gb/s at 50
+people, 368 Mb/s with 180p tiles), an MCU sends only $n$ streams but decodes and re-encodes
+$2n$ (dotted), which is why MCUs are CPU-bound and SFUs network-bound.
+
+**Simulcast and SVC.** Receivers differ: a laptop on fibre and a phone on 3G watch the same
+speaker. With **simulcast** the sender encodes the same camera three times (a typical ladder:
+180p ≈ 150 kb/s, 360p ≈ 500 kb/s, 720p ≈ 1.5 Mb/s; implementations differ) and the SFU forwards
+to each receiver the best layer that fits its estimated bandwidth (`best_layer`). With 2,000
+receivers whose downlinks are lognormal around 1.2 Mb/s (`simulcast_experiment`):
+
+| SFU policy | Sender uploads | Smooth video per receiver | Receivers overloaded |
+|---|---|---|---|
+| simulcast, best layer per receiver | 2,150 kb/s | 853 kb/s | 1.8% (below 150 kb/s) |
+| no simulcast, forward 720p to all | 1,500 kb/s | 635 kb/s | **57.6%** |
+| no simulcast, encode for the slowest | 150 kb/s | 147 kb/s | 1.8% |
+
+Simulcast costs the sender 43% more uplink and buys everyone the best quality they can carry.
+**SVC** (scalable video coding: one stream with temporal and spatial layers, supported in WebRTC
+for VP9 and AV1) gets the same per-receiver choice from one encode: the SFU drops the layers a
+receiver can't take, with less uplink than simulcast but more codec complexity.
+
+**Cascaded SFUs.** A meeting with 20 people in Europe and 5 each in the US and Asia on one
+central SFU in Europe sends every remote upload and every stream a remote participant receives
+across an ocean: 450 Mb/s of inter-region traffic at 1.5 Mb/s per stream
+(`cascade_cross_region`). With one SFU per region, each participant connects to the nearest SFU
+(shorter RTT, fewer losses) and each stream crosses once per *remote region*: 90 Mb/s, 5× less,
+and the intercontinental hop is between data centers on good links. The cost is a mesh of SFUs
+per meeting to keep in sync (Jitsi's "Octo" is one public implementation).
+
+```mermaid
+flowchart LR
+    A["Alice, Paris<br/>3 simulcast layers up"] --> EU["SFU Frankfurt"]
+    B["Bob, Berlin"] --> EU
+    C["Carol, New York"] --> US["SFU Virginia"]
+    D["Dave, Boston"] --> US
+    EU -->|"each stream once per remote region"| US
+    US --> EU
+    EU -->|"best layer per receiver"| B
+    US -->|"720p speaker, 180p tiles"| D
+    S["Signalling over WebSockets<br/>SDP, ICE candidates"] -.-> A
+    S -.-> C
+    T["TURN relay<br/>UDP, or TLS on 443"] -.->|"only if direct UDP fails"| C
+```
+
+**The jitter buffer.** Packets leave every 20 ms but arrive with varying delay; the receiver holds
+them for a playout delay $D$ so that late ones still play in order. A packet whose extra delay
+exceeds $D$ is late: audio conceals it (stretches or interpolates), video freezes. For
+exponentially distributed jitter with mean $m$, $P(\text{late}) = e^{-D/m}$ (the check: within
+5.3% at $D$ = 10, 20, 30 ms). On a trace whose jitter mean jumps from 5 ms to 25 ms and back
+(Wi-Fi contention), from `python networking/rtc.py`:
+
+| Playout delay | 10 ms fixed | 30 ms fixed | 60 ms fixed | 100 ms fixed | adaptive (p95 of the last 5 s) |
+|---|---|---|---|---|---|
+| Packets late | 31.7% | 10.1% | 2.9% | 0.6% | 5.6% at **36 ms** mean |
+
+A fixed buffer needs 44 ms for the adaptive buffer's 5.6% (the check): adapting spends delay
+only during the noisy period. WebRTC's audio jitter buffer (NetEQ) does a refined version,
+changing the delay by stretching or compressing audio.
+
+**Congestion control: back off on delay, not on loss.** A bottleneck with a deep buffer (a home
+router holding a second of traffic) is fatal for calls if the sender only reacts to loss: it
+fills the buffer before it ever sees a drop. Google Congestion Control (GCC, described in
+draft-ietf-rmcat-gcc) watches the *growth* of queueing delay instead: when the delay gradient
+crosses a threshold it sets the rate to 0.85 × the received rate; otherwise it increases by up
+to 8% per second (multiplicatively far from the last known capacity, additively near it); a
+separate loss-based estimate caps it when loss is heavy. `cc_sim` puts a GCC-like controller and
+a loss-based AIMD controller on a 2 Mb/s link that drops to 0.8 Mb/s at 20 s and rises to
+2.5 Mb/s at 40 s:
+
+| Controller | Utilization | Queueing delay p50 | p95 | worst |
+|---|---|---|---|---|
+| delay-based (GCC-like) | 79% | 0 ms | 1 ms | 63 ms (the capacity drop) |
+| loss-based AIMD | 93% | 638 ms | **2,448 ms** | 2,500 ms (buffer full) |
+
+![Jitter buffer and congestion control](images/rtc_media.png)
+
+**What to look at:** left, the fixed-buffer trade-off curve (each extra 20 ms of playout delay
+cuts late packets 2–3× on this trace) with the adaptive buffer below it. Middle, the
+loss-based sender (red) overshoots capacity until the buffer overflows, halves, and repeats;
+the delay-based sender (green) hugs capacity from below, drops within one step when capacity
+falls at 20 s, and climbs slowly after 40 s: much of its lost utilization is that 15-second ramp
+at 8%/s from 0.8 to 2.5 Mb/s (our toy has only the multiplicative increase). Right, the price
+of the loss-based sender's extra 14 points of utilization: seconds of queueing delay, far beyond
+the 150 ms conversation threshold. Interactive media gives up a little throughput to keep the
+queue empty.
+
+**When not to use WebRTC:** one-to-many broadcast to thousands of viewers with a few seconds of
+acceptable delay (segment-based HLS/DASH through a CDN, section 12, is far cheaper), recorded
+content, and data that must arrive complete (use a reliable channel). Interview designs that use
+this section: [`../interviews/32-video-conferencing.md`](../interviews/32-video-conferencing.md)
+(the whole media path) and [`../interviews/06-chat-system.md`](../interviews/06-chat-system.md)
+(signalling over the same connection tier).
+
+## 16. RPC styles and service discovery
 
 **REST vs gRPC vs GraphQL** (full treatment in [`../api_design/`](../api_design/)): REST/JSON is
 universal and cacheable, the default at public edges; gRPC (Protobuf over HTTP/2) gives typed
@@ -847,7 +997,7 @@ The registry is a small strongly consistent store whose entries expire with thei
 session or lease ([`../consensus/`](../consensus/)); clients must keep working on a stale list
 when it is down (static stability).
 
-## 16. Case studies
+## 17. Case studies
 
 ### Google Maglev: software L4 load balancing on commodity servers
 
@@ -856,9 +1006,13 @@ when it is down (static stability).
 - **Problem:** Hardware balancers scale up, not out, run as active-passive pairs (half idle) and
   are slow to change.
 - **What they did:** Routers spread a VIP's packets over many Maglev machines with ECMP; each picks
-  a backend with the Maglev table (section 9, `maglev_table`) plus local connection tracking, so
-  a flow's packets reach the same backend even via different Maglevs or after backend changes.
-  Packet processing bypasses the kernel.
+  a backend with the Maglev table (section 9, `maglev_table`) plus local connection tracking. The
+  two cover different failures: consistent hashing makes a flow's packets land on the same
+  backend when they arrive at a *different* Maglev (all machines compute the same table), and
+  each machine's connection table keeps existing flows on their backend when the *backend set*
+  changes. Together a flow keeps its backend nearly always, but not when both happen at once (a
+  flow moves to another Maglev, which has no entry for it, while the table has also changed), a
+  rare case the paper discusses. Packet processing bypasses the kernel.
 - **Trade-off / what it cost:** Slightly more than minimal disruption, in exchange for balance and
   O(1) lookup; load-blind, so load-aware choices live in the L7 tier behind it.
 - **Lesson for your interviews:** "At L4 every balancer must agree where a flow goes: consistent
@@ -912,6 +1066,29 @@ when it is down (static stability).
   destination server, never per recipient across the network."
 - **Source:** Discord blog, *How Discord Scaled Elixir to 5,000,000 Concurrent Users*, 2017.
 
+### Discord voice: a homegrown SFU for millions of concurrent callers
+
+- **Context:** Discord's voice and video channels; in 2018 it reported serving more than 2.6
+  million concurrent voice users, with more than 220 Gb/s of egress and 120 million packets per
+  second.
+- **Problem:** Group voice at that scale cannot be peer-to-peer (each client would upload one
+  stream per listener, section 15), and with a media server in every call, packets forwarded per
+  server decide the bill.
+- **What they did:** Each voice server has a signalling component and a **selective forwarding
+  unit** written in C++ (section 15, `topology_load(..., "sfu")`): clients upload once, the SFU
+  forwards to everyone else in the channel, drops packets of moderated users, bridges browser
+  and native clients, and processes RTCP feedback to tell senders how much bandwidth is
+  available for video. They used the WebRTC native library on clients but replaced the
+  ~10 KB SDP exchange with about 1 KB of channel-join information.
+- **Trade-off / what it cost:** owning a media server and a custom signalling protocol, in
+  exchange for performance, cost and control (the post describes the SFU as tailored to their use
+  case for maximum performance and lowest cost); group size still drives SFU egress as $n(n-1)$.
+- **Lesson for your interviews:** "Group calls go through an SFU: one upload per person, egress
+  that grows as n(n-1) unless I forward only what is visible, and congestion feedback from
+  receivers back to senders."
+- **Source:** Discord blog, *How Discord Handles Two and Half Million Concurrent Voice Users
+  using WebRTC*, 2018.
+
 ### Slack: channel servers and gateway servers
 
 - **Context:** Slack pushes messages, typing indicators and presence to every connected client.
@@ -933,7 +1110,7 @@ when it is down (static stability).
 ### Twitter Finagle (and Linkerd): P2C, peak EWMA and aperture
 
 - **Context:** Finagle, Twitter's open-source JVM RPC library, balances on the client
-  (section 15).
+  (section 16).
 - **Problem:** Thousands of clients with stale information must avoid slow instances without
   herding, and without every client connecting to every server.
 - **What they did:** Balancers combine **power of two choices** with least outstanding requests or
@@ -964,14 +1141,14 @@ when it is down (static stability).
   October 5, 2021.
 - **Full analysis:** [`case_studies/postmortems.md`, incident 15](../case_studies/postmortems.md#15-facebook-backbone-down-dns-withdrawn-doors-locked-2021-10-04): timeline, contributing factors and every fix.
 
-## 17. Principal-level lens
+## 18. Principal-level lens
 
 | Topic | Senior | Staff | Principal |
 |---|---|---|---|
 | Load balancing | "an LB, round robin" | least-request/P2C, gray failures, outlier ejection | the L4 → L7 → client-side split, subsetting, behavior with stale info and partial failure |
 | Latency | "use a CDN" | counts RTTs, pools connections, edge TLS | a per-hop, per-region p99 budget; which RTTs are removable and at what cost |
 | Failure handling | health checks | shallow vs deep, draining, slow start, fail open | blast radius of edge/DNS config, static stability, out-of-band recovery |
-| Real-time | "WebSockets" | connection servers + pub/sub, capacity per box | fan-out cost model, hot channels, reconnect storms, delivery via sequence numbers |
+| Real-time | "WebSockets" | connection servers + pub/sub, capacity per box | fan-out cost model, hot channels, reconnect storms, delivery via sequence numbers; for media, SFU egress and TURN relay as cost lines |
 | Cost | — | CDN offload, instance counts | egress and hit-ratio math, proxy/sidecar tax, build vs buy for the edge |
 
 - **The question behind the question.** "Design the load balancer" means "how does your system
@@ -993,7 +1170,7 @@ when it is down (static stability).
   Move DNS providers, CDNs or LB tiers with weighted steering (1% → 10% → 50% → 100%), per-path
   dashboards, instant rollback, and TTLs lowered days ahead.
 
-## 18. Practical tips, debugging and common interview mistakes
+## 19. Practical tips, debugging and common interview mistakes
 
 - **Split one request into phases**: `curl -w "dns %{time_namelookup} tcp %{time_connect} tls
   %{time_appconnect} ttfb %{time_starttransfer} total %{time_total}\n" -o /dev/null -s URL`.
@@ -1010,56 +1187,84 @@ when it is down (static stability).
   sequence numbers; "CDN" without cache keys, invalidation and the shield; instant DNS failover;
   "HTTP/2 solved HOL blocking"; deep health checks; ignoring handshake cost in reconnects.
 
-## 19. Interview check
+## 20. Interview check
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. What happens when you type a URL and press Enter? Where does the time go?
+1. [Senior] What happens when you type a URL and press Enter? Where does the time go?
    <details><summary>Answer</summary>
 
    DNS (caches, then resolver → root/TLD/authoritative on a miss), TCP handshake (1 RTT), TLS 1.3
    (1 RTT; 1.2: 2), request (1 RTT + server time), extra slow-start rounds for big responses. At
    RTT 100 ms, recursive DNS and 100 KB: 670 ms, of which the server is 30 ms (section 1).
 
+   **Follow-up:** The phone switches from Wi-Fi to LTE halfway through the page load. What happens
+   to the open connections? — TCP connections are bound to the 4-tuple, so a new IP kills them: new
+   TCP and TLS handshakes (TLS resumption at best) and the in-flight requests retry. QUIC identifies
+   a connection by connection IDs, so it can migrate to the new path after a path validation instead
+   of starting over.
+
    </details>
 
-2. Round trips to the last byte of a small response: TLS 1.2, TLS 1.3, TLS 0-RTT, QUIC, QUIC
+2. [Senior] Round trips to the last byte of a small response: TLS 1.2, TLS 1.3, TLS 0-RTT, QUIC, QUIC
    0-RTT, warm connection?
    <details><summary>Answer</summary>
 
    4, 3, 2 (TCP still costs 1), 2 (transport + TLS combined), 1, 1. Add one RTT per extra
    slow-start round.
 
+   **Follow-up:** If QUIC 0-RTT is one round trip, why isn't everything using it? — 0-RTT only works
+   on resumption (a first visit has no ticket), early data can be replayed so it is limited to
+   idempotent requests and needs anti-replay state, UDP is blocked on some networks (clients fall
+   back to TCP), and QUIC costs more CPU per byte than kernel TCP.
+
    </details>
 
-3. What is slow start, and why keep critical HTML under ~14 KB?
+3. [Senior] What is slow start, and why keep critical HTML under ~14 KB?
    <details><summary>Answer</summary>
 
    `cwnd` starts at 10 segments (RFC 6928) = 14,600 B and doubles per RTT. 14,600 B takes one
    round, 14,601 B two, 1 MB seven: one byte over the initial window costs a full RTT on a new
    connection.
 
+   **Follow-up:** Your API's first response is 40 KB of JSON. How do you get it into one round trip?
+   — Compress it (gzip or brotli often shrink JSON several-fold, under the 14.6 KB initial window),
+   trim the payload, or serve it over an already-warm connection (an edge with pooled origin
+   connections). Some CDNs also raise the server's initial congestion window; that is a tuning knob,
+   not a protocol guarantee.
+
    </details>
 
-4. Why is DNS-based failover slow?
+4. [Senior] Why is DNS-based failover slow?
    <details><summary>Answer</summary>
 
    Answers are cached for their TTL by resolvers and clients; some clamp or ignore TTLs, and
    open connections never re-resolve. Expect minutes to hours of tail. Lower TTLs days before a
    planned move; use anycast or load balancers for fast failover.
 
+   **Follow-up:** You need to fail a region over in under a minute. What do you use instead of DNS?
+   — An anycast VIP whose route is withdrawn or shifted, a global L7 load balancer in front of the
+   regions, or client-side region selection in your SDK with health probes. Keep the DNS answer
+   stable and move traffic below it.
+
    </details>
 
-5. Derive the hit ratio of a TTL cache under Poisson requests and apply it to DNS.
+5. [Senior] Derive the hit ratio of a TTL cache under Poisson requests and apply it to DNS.
    <details><summary>Answer</summary>
 
    Each miss caches for $T$; $\lambda T$ hits follow on average, so hit $= \lambda T/(1+\lambda T)$,
    misses/s $= \lambda/(1+\lambda T)$. A resolver at 1,000 queries/s with TTL 300 s asks upstream
    ~0.0033 times/s: authoritative load scales with resolvers, not users.
 
+   **Follow-up:** Your authoritative DNS provider is down and a big ISP resolver's cache entry
+   expires. What do its users see? — Resolution failures once the TTL runs out, unless the resolver
+   implements serve-stale (RFC 8767) and answers with the expired record. Defences: two independent
+   authoritative providers, longer TTLs on stable records, and no dependency of recovery tooling on
+   your own DNS.
+
    </details>
 
-6. HTTP/1.1 vs HTTP/2 vs HTTP/3: what does each fix and leave?
+6. [Senior] HTTP/1.1 vs HTTP/2 vs HTTP/3: what does each fix and leave?
    <details><summary>Answer</summary>
 
    1.1: keep-alive but one request at a time per connection (~6 connections per host). 2:
@@ -1067,27 +1272,42 @@ Answer each one out loud in under two minutes, then open the answer.
    every stream. 3: QUIC streams are independent, 1-RTT/0-RTT setup, connection migration; costs
    CPU, and UDP is sometimes blocked.
 
+   **Follow-up:** If HTTP/3 is better, why keep HTTP/2 between your own services? — Inside a data
+   center loss is near zero, so TCP head-of-line blocking rarely bites; kernel TCP is cheaper in
+   CPU, has hardware offloads and mature tooling, and the gRPC ecosystem is built on HTTP/2. The
+   internal win is connection reuse, not the protocol version.
+
    </details>
 
-7. Does HTTP/3 make a page load faster under packet loss?
+7. [Staff] Does HTTP/3 make a page load faster under packet loss?
    <details><summary>Answer</summary>
 
    Individual streams finish sooner (1% loss: p95 stream 166 ms on HTTP/2 vs 124 ms on HTTP/3 in
    our model), but the page's last byte arrives at the same time: it waits for the worst
    retransmission either way. The win is time to useful content and multiplexed-RPC tails.
 
+   **Follow-up:** How would you prove the HTTP/3 win in production? — A/B by protocol (advertise
+   HTTP/3 to a random half via Alt-Svc) and compare time to first byte and time to useful content at
+   p75–p99, split by network type and country. Expect small median gains and larger tail gains on
+   lossy mobile networks, which matches the model.
+
    </details>
 
-8. L4 vs L7 load balancing: when do you need L7?
+8. [Senior] L4 vs L7 load balancing: when do you need L7?
    <details><summary>Answer</summary>
 
    L4 forwards flows by 5-tuple, cannot see HTTP, is cheap (Maglev, NLB). L7 terminates TLS,
    routes by path/header, balances per request, retries, enforces timeouts and auth. You need L7
    for per-request balancing of long-lived HTTP/2/gRPC connections and request-level policy.
 
+   **Follow-up:** The L7 proxies themselves need balancing and failover. How? — Put an L4 tier in
+   front (ECMP plus a consistent table such as Maglev, or anycast at the edge), keep the proxies
+   stateless so any one can serve any request, and drain a proxy (stop new connections, `GOAWAY`)
+   before deploying it.
+
    </details>
 
-9. One of ten backends turns 5x slower but passes health checks. What happens under round robin
+9. [Staff] One of ten backends turns 5x slower but passes health checks. What happens under round robin
    and weighted RR, and what fixes it?
    <details><summary>Answer</summary>
 
@@ -1095,9 +1315,14 @@ Answer each one out loud in under two minutes, then open the answer.
    queue grows without bound; p99 goes from 96 ms to ~31 s while p50 barely moves. Weights are
    static and do not help (28.5 s). Load-aware algorithms keep p99 at 124–194 ms.
 
+   **Follow-up:** The slow backend is slow only for one endpoint, so its average latency looks fine.
+   Now what? — Track latency and errors per host *per route* (or per request class) for outlier
+   detection and dashboards, or let the balancer's cost depend on the request type. Fleet-wide
+   per-host averages hide a gray failure confined to one code path.
+
    </details>
 
-10. Explain the power of two choices. Why not always pick the least-loaded backend?
+10. [Staff] Explain the power of two choices. Why not always pick the least-loaded backend?
     <details><summary>Answer</summary>
 
     Max load drops from ~$\ln n/\ln\ln n$ (random) to $\ln\ln n/\ln 2 + O(1)$: exponentially
@@ -1105,62 +1330,98 @@ Answer each one out loud in under two minutes, then open the answer.
     information every balancer herds onto the same backend (8.04x the mean at staleness 200 vs
     1.44x for P2C).
 
+    **Follow-up:** Every client is its own balancer: 5,000 of them. Does P2C still work? — Yes, that
+    is where it shines: each client sees only its own outstanding counts, and random sampling keeps
+    them from herding. Combine it with deterministic subsetting so each client keeps connections to
+    only k backends and every backend still gets an even share of clients.
+
     </details>
 
-11. What is peak EWMA, and why "peak"?
+11. [Senior] What is peak EWMA, and why "peak"?
     <details><summary>Answer</summary>
 
     A time-decayed latency estimate times (outstanding + 1), compared between two random
     backends. A sample above the average replaces it at once, so a newly slow backend is avoided
     immediately and forgiven slowly. Best p99 in our test (124 ms).
 
+    **Follow-up:** A backend just restarted and has no latency samples. What does peak EWMA do with
+    it? — With a zero or optimistic initial cost it attracts a flood exactly when its caches are
+    cold. Initialise its estimate conservatively (the fleet average or a high default) and combine
+    with slow start so its weight ramps over 30–60 s.
+
     </details>
 
-12. When do you hash at a load balancer, and what goes wrong?
+12. [Staff] When do you hash at a load balancer, and what goes wrong?
     <details><summary>Answer</summary>
 
     For affinity: per-backend caches, session/room state, L4 flow consistency. A removed backend
     moves only its keys. But hashing balances keys, not load: Zipf keys put 3.91x the average on
     one backend, and a slow backend gets its full share (35 s p99 in our test).
 
+    **Follow-up:** One key carries 30% of all traffic. Now what? — No hash function splits a single
+    key. Replicate the hot key onto several backends (key#1..key#k picked at random), put a small
+    local cache in front of the tier, or let bounded loads overflow it; detect hot keys continuously
+    with a heavy-hitter sketch ([`../probabilistic/`](../probabilistic/)).
+
     </details>
 
-13. Explain consistent hashing with bounded loads. What does ε trade?
+13. [Staff] Explain consistent hashing with bounded loads. What does ε trade?
     <details><summary>Answer</summary>
 
     Capacity $\lceil(1+\varepsilon)\cdot\text{avg}\rceil$ per backend; walk clockwise past full ones.
     Small ε = tight balance but lost affinity: uniform keys lose 12.9% at ε = 0.1 and 3.3% at
     0.25; skewed keys lose more because hot keys must overflow somewhere.
 
+    **Follow-up:** How do you choose ε in production? — From the overload a backend tolerates (its
+    cap is (1 + ε) × average) and the cost of a miss when a request lands off its home backend:
+    shadow-test a few values, watch the off-home fraction, the hit ratio and the p99, and pick the
+    knee. Revisit when the key distribution changes.
+
     </details>
 
-14. How does Maglev build its table, and what does it guarantee?
+14. [Staff] How does Maglev build its table, and what does it guarantee?
     <details><summary>Answer</summary>
 
     Each backend has a permutation of $M$ slots (offset + j·skip mod prime $M$) and backends take
     turns claiming their next free slot: counts differ by at most 1, lookup is one array index,
     and removing one of 10 backends changes ~1.2% of the other entries (mod-N: ~90%).
 
+    **Follow-up:** During a config push, two Maglev machines briefly disagree about the backend set.
+    What breaks? — Packets of one flow arriving through both machines can map to different backends,
+    resetting those connections (about the ~1% of entries that changed). Existing flows on one
+    machine survive through its connection table; push table changes quickly and rarely, and keep
+    backend churn low.
+
     </details>
 
-15. Shallow vs deep health checks?
+15. [Senior] Shallow vs deep health checks?
     <details><summary>Answer</summary>
 
     Shallow for LB membership; handle dependencies with timeouts and circuit breakers. A deep
     check on a shared database fails everywhere at once and the LB removes the whole fleet. Fail
     open when most of the fleet looks unhealthy.
 
+    **Follow-up:** The database is truly down. Should every instance keep reporting healthy? — For
+    load-balancer membership, yes: no other instance would do better, so removing them all only
+    turns degraded service into none. Fail fast or serve a degraded answer (cache, read-only), trip
+    a circuit breaker, and alert on the SLO rather than on the health check.
+
     </details>
 
-16. What is the least-connections black hole?
+16. [Senior] What is the least-connections black hole?
     <details><summary>Answer</summary>
 
     A backend that fails fast has the fewest outstanding requests, so least-outstanding and P2C
     send it more traffic. Add error-rate outlier ejection or count failures as high cost.
 
+    **Follow-up:** How does outlier ejection avoid ejecting the whole fleet when a shared dependency
+    fails? — Cap the ejected fraction (e.g. at most 10–50% of hosts), compare each host's error rate
+    with its peers rather than with an absolute threshold, and fail open (Envoy's panic threshold)
+    when too much of the fleet looks bad.
+
     </details>
 
-17. Anycast vs DNS GSLB?
+17. [Staff] Anycast vs DNS GSLB?
     <details><summary>Answer</summary>
 
     Anycast: same prefix from every site, BGP picks the nearest by policy, failover by route
@@ -1168,27 +1429,44 @@ Answer each one out loud in under two minutes, then open the answer.
     using health/latency/capacity, but coarse and TTL-slow. Common: anycast to the edge, then the
     edge picks the origin region.
 
+    **Follow-up:** One anycast PoP is healthy but overloaded. How do you shed some of its traffic
+    without withdrawing it entirely? — Make its route less attractive for part of the Internet
+    (withdraw it from some peers, or AS-path prepending), steer some hostnames elsewhere with DNS,
+    or forward excess connections at L4 to neighbouring sites. Each acts on a different granularity,
+    so you usually combine them.
+
     </details>
 
-18. Design CDN caching for a news site's articles and its JS/CSS bundles.
+18. [Staff] Design CDN caching for a news site's articles and its JS/CSS bundles.
     <details><summary>Answer</summary>
 
     Bundles: content-hashed URLs, `max-age=31536000, immutable`, never purged. Articles: short
     `s-maxage` + `stale-while-revalidate`, purge by tag on edit, normalized cache key, no
     `Vary: Cookie`, origin shield and request collapsing for breaking news.
 
+    **Follow-up:** An article is edited 30 seconds after publishing and readers keep seeing the
+    typo. — Purge by URL or surrogate key on every edit (CDN purges propagate in seconds), keep the
+    HTML's browser `max-age` short because a CDN purge can't reach browser caches, and rely on
+    `stale-while-revalidate` so the purge does not cause a stampede.
+
     </details>
 
-19. What does an origin shield buy, quantitatively?
+19. [Staff] What does an origin shield buy, quantitatively?
     <details><summary>Answer</summary>
 
     Without it the origin sees $\sum_o \lambda_o/(1+\lambda_o T/P)$, growing with $P$ (122 → 369
     req/s from 1 to 100 PoPs in our example). With it, at most one fetch per object per TTL
     whatever $P$ is (~122 req/s for 10 or 100 PoPs).
 
+    **Follow-up:** The shield is one region. What happens when it fails? — Every PoP falls back to
+    the origin and you are back to the unshielded load (369 req/s in the example instead of 122),
+    right when something is already wrong. Run a shield per region or two with failover, collapse
+    requests at the PoPs too, and make sure the origin can absorb the unshielded rate or degrade
+    gracefully.
+
     </details>
 
-20. Polling, SSE or WebSockets for LLM token streaming, chat, and a dashboard updated every
+20. [Senior] Polling, SSE or WebSockets for LLM token streaming, chat, and a dashboard updated every
     minute?
     <details><summary>Answer</summary>
 
@@ -1196,53 +1474,86 @@ Answer each one out loud in under two minutes, then open the answer.
     connection tier and pub/sub); polling (stateless and cacheable; push is not worth a stateful
     tier at that rate).
 
+    **Follow-up:** The LLM token stream must survive a client reconnect mid-answer. — Make the
+    stream resumable: number the events, keep the generated tokens for the request in a short-lived
+    buffer, and let the client reconnect with `Last-Event-ID` (or reattach to a generation job by
+    request ID). Regenerating is expensive and not deterministic.
+
     </details>
 
-21. Size the WebSocket tier for 10 M concurrent users receiving 1 message/s each.
+21. [Staff] Size the WebSocket tier for 10 M concurrent users receiving 1 message/s each.
     <details><summary>Answer</summary>
 
     Assume 64 GB boxes, half for connections, 32 KB each, 70% target: 700 k connections per box
     → 14.3 boxes by memory. Fan-out: 10 M frames/s ÷ (200 k × 0.7) = 71.4 boxes. Fan-out binds:
     72 + 2 spares = 74. State assumptions, then measure them.
 
+    **Follow-up:** Users are on phones and reconnect every five minutes as they move. What changes
+    in the sizing? — Handshakes become a binding constraint next to memory: 10 M users reconnecting
+    every 300 s is ~33,000 TLS handshakes/s at steady state. Use TLS session resumption, keep
+    per-connection state cheap to rebuild, consider QUIC's connection migration, and size handshake
+    CPU explicitly.
+
     </details>
 
-22. How many pub/sub copies does a message to a 10-member group need with 200 connection servers?
+22. [Senior] How many pub/sub copies does a message to a 10-member group need with 200 connection
+    servers, if 60% of members are online?
     <details><summary>Answer</summary>
 
     One per server hosting an online member: $200(1-(1-0.6/200)^{10}) \approx 5.9$. Broadcast would
     send 200, and broadcast load grows with messages × servers, quadratically as you scale out.
 
+    **Follow-up:** A celebrity posts to a channel with 5 million members. — Every server hosts
+    members, so it is a broadcast: one copy per server (200), batched per server every few hundred
+    ms, through a relay tier or fan-out tree if the broker can't take it, with per-channel rate
+    limits and degraded extras (no typing indicators, approximate counts).
+
     </details>
 
-23. A connection server with 50,000 clients dies. What happens and how do you design for it?
+23. [Staff] A connection server with 50,000 clients dies. What happens and how do you design for it?
     <details><summary>Answer</summary>
 
     Everyone reconnects and TLS handshakes bottleneck. Lockstep retries waste capacity: 109 s and
     2.5 M attempts to recover at 5,000 handshakes/s in our model; full jitter: median 5.1 s and
     162 k attempts. Also handshake headroom, resume tokens, and gradual draining on deploys.
 
+    **Follow-up:** Now a whole zone dies: 30 servers, 1.5 M clients reconnect. — Even at 100,000
+    handshakes/s of spare fleet capacity that is 15 s at best, so admission control matters: refuse
+    cheaply before TLS with a retry-after hint, let resumable sessions in first, and rely on jitter
+    to spread the rest. Size the surviving zones' handshake headroom for this event, not for steady
+    state.
+
     </details>
 
-24. After moving an internal service to gRPC behind the same L4 balancer, p99 doubled. Why?
+24. [Staff] After moving an internal service to gRPC behind the same L4 balancer, p99 doubled. Why?
     <details><summary>Answer</summary>
 
     gRPC multiplexes each client's calls on one long-lived HTTP/2 connection and L4 balances
     connections, so a few backends take most requests. Use L7 or client-side P2C balancing, or a
     max connection age.
 
+    **Follow-up:** You move to L7 balancing and every proxy now holds connections to every backend.
+    — M × N connections (1,000 × 1,000 = 1 M) cost memory, health checks and TLS state. Use
+    deterministic subsetting so each proxy talks to k backends, multiplex many requests per HTTP/2
+    connection, and cap connections per backend.
+
     </details>
 
-25. Principal: one team changes DNS, CDN and LB config for the whole company. Risk and remedy?
+25. [Principal] One team changes DNS, CDN and LB config for the whole company. Risk and remedy?
     <details><summary>Answer</summary>
 
     The highest-blast-radius config you own: global, rarely changed, in front of everything
     (Facebook 2021). Treat it as code: validation, staged rollout by region and percentage,
     instant rollback, fail-open rules, break-glass access off the production network.
 
+    **Follow-up:** Your DNS provider itself has a global outage. — Run two independent authoritative
+    providers (both in your NS set, zones synchronised by automation and tested), keep TTLs on
+    stable records long enough to ride out an hour, and make sure the break-glass path (status page,
+    VPN, consoles) does not resolve through the same provider.
+
     </details>
 
-26. Principal: a service mesh is proposed for 300 services in five languages. How do you decide?
+26. [Principal] A service mesh is proposed for 300 services in five languages. How do you decide?
     <details><summary>Answer</summary>
 
     Benefits: uniform mTLS, retries, timeouts, balancing and metrics without per-language
@@ -1250,9 +1561,52 @@ Answer each one out loud in under two minutes, then open the answer.
     a control plane as a new global failure domain. Pilot with SLO and cost dashboards, name an
     owner, and require static stability (the data plane keeps its last config).
 
+    **Follow-up:** A year in, a control-plane outage stops every deploy and config push. — That is
+    acceptable only if the data plane is statically stable: proxies keep serving on their last good
+    config. Cell the control plane (per cluster or region), stage mesh upgrades like any other
+    rollout, give the control plane its own SLO, and keep a documented bypass.
+
     </details>
 
-## 20. Exercises
+27. [Principal] Design the media path for a meeting product with calls of 2 to 50 people on three
+    continents: topology, quality adaptation and the main cost lines.
+    <details><summary>Answer</summary>
+
+    Group calls go through SFUs (1:1 can go peer-to-peer); senders publish simulcast layers (or
+    SVC) and each receiver gets the best layer its bandwidth estimate allows, with the active
+    speaker high and visible tiles low. One SFU per region, participants on the nearest, SFUs
+    cascaded so each stream crosses an ocean once per remote region (90 vs 450 Mb/s for a 20/5/5
+    meeting). Delay-based congestion control and an adaptive jitter buffer on every leg; TURN on
+    443 for blocked networks. Cost lines: SFU egress (a 50-person grid is 3.7 Gb/s at full quality,
+    ~255 Mb/s forwarding only a 25-tile view), inter-region traffic and TURN relay egress (\$4.5k to
+    \$18k a month per million meeting-minutes a day at 5–20% relayed).
+
+    **Follow-up:** A webinar has 3 speakers and 20,000 viewers. Same design? — No: viewers don't
+    send, and n(n−1) forwarding is pointless. Either a tree of cascaded SFUs acting as relays when
+    sub-second interactivity matters, or transcode the speakers into HLS/DASH and serve through a
+    CDN when a few seconds of delay are fine, which is far cheaper; promote a viewer to speaker by
+    moving them into the SFU room.
+
+    </details>
+
+28. [Principal] When would you build your own edge or CDN instead of buying one?
+    <details><summary>Answer</summary>
+
+    When egress is a top cost line, the traffic is heavy and predictable (video catalogues), and
+    you have the scale to place appliances inside ISPs or peer directly: Netflix's Open Connect.
+    The arithmetic: at an assumed \$0.05/GB, 1 PB/month is ~\$50,000/month; your own edge costs
+    hardware, colocation, peering and a team, so it pays only at many petabytes a month or when you
+    need edge behaviour no vendor offers. Below that, buy, and usually from two vendors.
+
+    **Follow-up:** You choose two CDNs instead. What is the hard part? — Keeping them equivalent:
+    cache keys, purge APIs, TLS certificates and edge rules differ per vendor, so you need one
+    config abstraction and tests. Then steering by real-user measurements, origin load during a
+    failover (each CDN needs its own shield), and committed-spend contracts that make shifting
+    traffic expensive.
+
+    </details>
+
+## 21. Exercises
 
 1. **Break it: deterministic ties.** In `LeastOutstanding.pick`, `return tied[0]`. Predict which
    backends an idle fleet uses, run `python networking/lb_sim.py`, and explain why the check
@@ -1273,14 +1627,34 @@ Answer each one out loud in under two minutes, then open the answer.
    uniformity (chi-square, 50,000 keys); compare lookup cost with the ring and Maglev.
 8. **Extend: congestion control.** Halve a congestion window on loss in `hol_trial` (one window
    for HTTP/2, six for HTTP/1.1's six connections). Which wins at 2% loss?
-9. **Design: a WebSocket gateway for 50 M concurrent users in three regions.** One page using the
-   [`../principal/`](../principal/) templates: `servers_needed` with your measured memory per
-   connection, pub/sub choice, presence, drain strategy, cost.
-10. **Design: migrate from one CDN to two** without user-visible errors: DNS steering, warm-up,
+9. **Extend: GCC's additive increase.** `rtc.cc_sim`'s delay-based controller only increases
+   multiplicatively (8%/s), so it takes ~15 s to climb from 0.8 to 2.5 Mb/s. Add the draft's
+   additive mode near the rate at which it last backed off (half a packet per response time),
+   and reset to multiplicative when the received rate moves far above that average. Goal:
+   utilization above 85% with the p95 queueing delay still under 50 ms; add both as a check.
+10. **Design: a WebSocket gateway for 50 M concurrent users in three regions.** One page using the
+    [`../principal/`](../principal/) templates: `servers_needed` with your measured memory per
+    connection, pub/sub choice, presence, drain strategy, cost.
+    Success criteria:
+    - Server count within 2× of `servers_needed` for your stated memory per connection and
+      message rate, including the extra capacity to absorb one region's users when it fails.
+    - Names the binding constraint (memory, fan-out CPU or handshakes) and the trade-off of
+      broadcast vs topic-routed pub/sub at this size.
+    - States \$/month for the gateway fleet with the arithmetic.
+    - A drain plan for deploys (gradual, jittered reconnects, resume tokens) and the blast radius
+      of losing one gateway, one zone and one region.
+11. **Design: migrate from one CDN to two** without user-visible errors: DNS steering, warm-up,
     metric parity, rollback; compute origin load during the move with
     `cdn.origin_rate_analytic`.
+    Success criteria:
+    - Origin load computed for the cold second CDN at each traffic step (1%, 10%, 50%) and shown
+      to stay under the origin's capacity, or a shield/warm-up plan that keeps it there.
+    - Metric parity defined (cache hit ratio, p95 time to first byte, error rate per CDN) with
+      the threshold that halts the rollout.
+    - Rollback within one DNS TTL, with TTLs lowered days ahead.
+    - Scores ≥ 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
-## 21. Resources
+## 22. Resources
 
 - Eisenbud et al., *Maglev: A Fast and Reliable Software Network Load Balancer*, NSDI 2016.
 - Mirrokni, Thorup, Zadimoghaddam, *Consistent Hashing with Bounded Loads*, SODA 2018
@@ -1290,10 +1664,13 @@ Answer each one out loud in under two minutes, then open the answer.
   Useful Is Old Information?*, IEEE TPDS 2000.
 - Karger et al., *Consistent Hashing and Random Trees*, STOC 1997.
 - Langley et al., *The QUIC Transport Protocol: Design and Internet-Scale Deployment*, SIGCOMM 2017.
-- RFC 9000 (QUIC), 9114 (HTTP/3), 9113 (HTTP/2), 8446 (TLS 1.3), 6928 (initial window 10),
-  6455 (WebSocket), 8441 (WebSockets over HTTP/2).
+- RFC 9000 (QUIC), 9114 (HTTP/3), 9113 (HTTP/2), 8446 (TLS 1.3; section 8 on 0-RTT anti-replay),
+  8470 (Early Data in HTTP, `425 Too Early`), 6928 (initial window 10), 6455 (WebSocket),
+  8441 (WebSockets over HTTP/2), 8445 (ICE), 8489 (STUN), 8656 (TURN).
+- Holmer et al., *A Google Congestion Control Algorithm for Real-Time Communication*,
+  IETF draft-ietf-rmcat-gcc (2016); ITU-T Recommendation G.114, *One-way transmission time*.
 - Ilya Grigorik, *High Performance Browser Networking*, O'Reilly 2013.
 - Beyer et al. (eds.), *Site Reliability Engineering*, O'Reilly 2016: "Load Balancing at the
   Frontend" and "Load Balancing in the Datacenter".
-- The case-study sources in section 16 (Meta 2021 postmortem, Cloudflare Unimog, Discord, Slack,
+- The case-study sources in section 17 (Meta 2021 postmortem, Cloudflare Unimog, Discord, Slack,
   Finagle/Linkerd, Netflix Open Connect).

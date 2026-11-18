@@ -7,7 +7,8 @@ metastable and shuffle-sharding simulations against their formulas, over seeded 
   2. token bucket invariant: any interval of length d admits <= burst + rate * d (all pairs)
   3. sliding log == brute-force reference; never more than N in any window
   4. fixed window: <= N per aligned window, but 2N in a sliding window (negative control)
-  5. sliding window counter: within its documented bound N + prev * f; small error vs exact
+  5. sliding window counter: within its documented bound N + prev * f; small error vs exact on
+     bursty traffic, but ~2N on an adversarial ramp
   6. leaky bucket queue: output spaced >= 1/rate, queue <= capacity, delay <= capacity/rate
   7. distributed limiting: central is exact; local sync overshoots more as sync slows
   8. backoff formulas stay in range; jitter de-synchronises retries (no jitter = control)
@@ -18,6 +19,8 @@ metastable and shuffle-sharding simulations against their formulas, over seeded 
  13. hedged requests: hedging at the p95 costs ~5% extra load and cuts the p99
  14. metastable failure: stuck without mitigation, recovers with each mitigation
  15. shuffle sharding: overlap distribution == hypergeometric; blast radius == formulas
+ 16. graceful shutdown: refusals == rate x propagation delay; lame duck fails nothing; abrupt
+     kill, a too-short preStop and a too-short grace period FAIL
 
 Run:
     python reliability/reliability_check.py
@@ -29,10 +32,11 @@ import time
 from fractions import Fraction
 from math import comb
 
+from draining import POLICIES, pre_stop_sweep, rolling_deploy
 from metastable import goodput_curve, recovered, simulate
 from rate_limiters import (GCRA, FixedWindow, LeakyBucketMeter, LeakyBucketQueue, SlidingLog,
                            SlidingWindowCounter, TokenBucket, boundary_attack, bursty_trace,
-                           max_in_window, poisson_trace, run, simulate_distributed)
+                           max_in_window, poisson_trace, ramp_attack, run, simulate_distributed)
 from resilience import (CLOSED, HALF_OPEN, OPEN, CircuitBreaker, backoff, percentile, retry_math,
                         simulate_breaker, simulate_bulkhead, simulate_contention,
                         simulate_hedging, simulate_throttle, stack_amplification)
@@ -160,6 +164,15 @@ def check_sliding_counter():
     wrong = len(exact ^ got) / len(trace)
     report("bursty trace: decisions differ from exact log on < 5% of requests", wrong < 0.05,
            f"{wrong * 100:.2f}% of {len(trace):,}")
+    lim, adm, bound_ok = SlidingWindowCounter(100, 1.0), [], True
+    for t in ramp_attack(100, 1.0):
+        if lim.allow(t):
+            adm.append(t)
+            f = t - int(t)
+            bound_ok &= sum(1 for u in adm if u > t - 1.0) <= 100 + lim.prev * f + 1e-9
+    m = max_in_window(adm, 1.0)
+    report("ramp attack: within N + prev * f, but that bound is ~2N, not 'small'",
+           bound_ok and 150 < m <= 200, f"max {m} in a 1-s window = {m / 100:.2f} x N")
 
 
 def check_leaky_queue():
@@ -343,6 +356,38 @@ def check_shuffle():
            f"cells {cells:.3f}, shuffle down {sh_down}, degraded {sh_deg:.3f} vs {deg:.3f}")
 
 
+def check_draining():
+    print("\n16. Graceful shutdown during a rolling deploy (LB learns 1-3 s late)")
+    runs = {name: [rolling_deploy(pol, seed=s) for s in range(5)] for name, pol in POLICIES}
+    tot = lambda name, key: sum(r[key] for r in runs[name])
+    conserved = all(r["served"] + r["refused"] + r["killed"] == r["total"]
+                    for rs in runs.values() for r in rs)
+    exp = tot("drain only", "expected_refused")
+    got = tot("drain only", "refused")
+    report("drain only: refusals == rate share x propagation delay; nothing killed",
+           conserved and abs(got - exp) / exp < 0.1 and tot("drain only", "killed") == 0,
+           f"{got} refused vs {exp:.0f} expected over 5 deploys")
+    report("negative control: kill on SIGTERM fails in-flight AND newly routed requests",
+           tot("kill on SIGTERM", "killed") > 0 and tot("kill on SIGTERM", "refused") > 0,
+           f"{tot('kill on SIGTERM', 'killed')} killed + {tot('kill on SIGTERM', 'refused')} "
+           f"refused over 5 deploys")
+    report("LB retry of refused connections (never started) rescues drain-only",
+           tot("drain + LB retries refused", "failed") == 0,
+           f"{tot('drain + LB retries refused', 'retried')} retried, 0 failed")
+    report("lame duck (preStop 5 s >= propagation, grace 30 s): zero failed requests",
+           tot("lame duck, preStop 5 s", "failed") == 0,
+           f"{tot('lame duck, preStop 5 s', 'total'):,} requests over 5 deploys")
+    report("negative control: preStop shorter than propagation, or grace too short, fails",
+           tot("lame duck, preStop 1 s", "refused") > 0
+           and tot("lame duck, grace 6 s", "killed") > 0,
+           f"preStop 1 s: {tot('lame duck, preStop 1 s', 'refused')} refused; grace 6 s: "
+           f"{tot('lame duck, grace 6 s', 'killed')} long requests killed")
+    sweep = pre_stop_sweep([0.0, 1.0, 2.0, 3.0, 4.0], (1.0, 3.0))
+    report("failures fall monotonically with preStop and hit 0 at the max propagation (3 s)",
+           all(a >= b for a, b in zip(sweep, sweep[1:])) and sweep[3] == 0 == sweep[4],
+           "failed per deploy at preStop 0-4 s: " + ", ".join(f"{v:.0f}" for v in sweep))
+
+
 def main():
     t0 = time.time()
     check_token_family()
@@ -360,6 +405,7 @@ def main():
     check_hedging()
     check_metastable()
     check_shuffle()
+    check_draining()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Reliability check", "PASSED" if ok else "FAILED")

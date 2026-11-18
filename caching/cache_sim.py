@@ -212,6 +212,35 @@ def cost_table(cfg=COST, fractions=(0.001, 0.01, 0.03, 0.1, 0.2, 0.3, 0.5, 0.7, 
     return rows
 
 
+def cost_optimum(cfg=COST, buckets=None) -> tuple:
+    """The exact minimum of the cost curve. Database capacity comes in whole nodes, so for each
+    node count n the cheapest cache is the smallest one whose hit ratio keeps the misses within
+    n nodes (found by bisection); the optimum sits just right of a step in the staircase.
+    Returns (fraction, objects, hit ratio, cost dict)."""
+    buckets = buckets or zipf_buckets(cfg["n_objects"], cfg["alpha"])
+    grid = [che_lru_hit_ratio(buckets, int(cfg["n_objects"] * f / 100), bucketed=True)
+            for f in range(1, 101)]
+    coarse = min(range(100), key=lambda i: cost_per_month(
+        int(cfg["n_objects"] * (i + 1) / 100), grid[i], cfg)["total"])
+    n_mid = cost_per_month(int(cfg["n_objects"] * (coarse + 1) / 100), grid[coarse],
+                           cfg)["db_nodes"]
+    best = None
+    for n in range(max(1, n_mid - 4), n_mid + 5):
+        need = 1 - n * cfg["db_qps_per_node"] / cfg["qps"]
+        lo, hi = 0, cfg["n_objects"]
+        while hi - lo > cfg["n_objects"] // 4096:
+            mid = (lo + hi) // 2
+            if che_lru_hit_ratio(buckets, mid, bucketed=True) >= need:
+                hi = mid
+            else:
+                lo = mid
+        h = che_lru_hit_ratio(buckets, hi, bucketed=True)
+        row = (hi / cfg["n_objects"], hi, h, cost_per_month(hi, h, cfg))
+        if best is None or row[3]["total"] < best[3]["total"]:
+            best = row
+    return best
+
+
 def main():
     n_keys, length = 10_000, 60_000
     sizes = [10, 50, 100, 250, 500, 1000, 2000]
@@ -266,6 +295,10 @@ def main():
         print(f"  cache {f:7.2%} = {c:>11,} objects {cost['gb']:8.1f} GB  hit {h:6.1%}  "
               f"RAM ${cost['ram']:>9,.0f}  DB {cost['db_nodes']:3d} nodes ${cost['db']:>8,.0f}"
               f"  total ${cost['total']:>9,.0f}/month")
+    f, c, h, cost = cost_optimum(cfg)
+    print(f"  optimum (exact, whole DB nodes): cache {f:.1%} = {c:,} objects {cost['gb']:,.0f} GB"
+          f"  hit {h:6.1%}  RAM ${cost['ram']:,.0f}  DB {cost['db_nodes']} nodes "
+          f"${cost['db']:,.0f}  total ${cost['total']:,.0f}/month")
 
 
 if __name__ == "__main__":

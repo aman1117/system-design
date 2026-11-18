@@ -361,10 +361,21 @@ owner for `cv_8812` holds a lease with epoch 7. On each send it: (1) checks a sm
 [`api_design/idempotency.py`](../api_design/idempotency.py)); (2) assigns `seq = last_seq + 1`;
 (3) writes the message with a conditional on the partition's `owner_epoch ≤ 7` (a stale owner
 from epoch 6, e.g. after a GC pause, is rejected instead of writing a different message as seq
-1042); (4) acks. A new owner bumps `owner_epoch` once, then reads `last_seq` from the store (the
+1042); (4) acks. A new owner bumps `owner_epoch` (in the current bucket **and** the next one, see
+below), then reads `last_seq` from the store (the
 highest persisted seq). A seq whose write times out is retried with the **same** seq (or filled
 with a no-op placeholder before moving on), never skipped, so seqs stay gap-free and a client's
 gap really means a missed message.
+
+**The fence has a gap at bucket rollover.** `owner_epoch` is a static column, so it lives per
+`(conv_id, bucket)` partition, and seq 16,384 opens a partition whose epoch is still empty. A
+zombie owner (epoch 6) that reaches the rollover first would find no fence and write there. Close
+it in two places: (1) before its first write into a new bucket, the owner initialises that
+bucket's epoch with a conditional write (`UPDATE messages SET owner_epoch = 7 WHERE conv_id = ?
+AND bucket = ? IF owner_epoch = null`; if the row already holds its own epoch it proceeds, if a
+higher one it is fenced and stops); (2) a new owner bumps the epoch in the current bucket and in the next one before
+serving, so a zombie still in the old bucket finds the next bucket already fenced when it rolls
+over. Initialisation is one extra conditional write per 16,384 messages, negligible.
 
 **What the fence costs.** The conditional must be enforced by the store, not by the owner's
 clock. In a leader-per-partition store (DynamoDB-style conditional put, a Raft-replicated KV) it
@@ -426,8 +437,22 @@ design calls this client fan-out), so the server routes N ciphertexts.
 **Group fan-out.** A 256-member group message costs 256 inbox pointers + ~77 online deliveries
 (p = 0.3). Cap group size for fan-out-on-write groups (and say what happens above: switch to the
 channel model). Membership changes must be ordered with messages: write a system message
-("Bob added Carol", with its own seq) so every device applies the change at the same point;
-with E2EE this is also where group keys rotate.
+("Bob added Carol", with its own seq) so every device applies the change at the same point.
+With E2EE, that system message is also the key-management point, and the two directions differ:
+
+- **Removal rotates.** When a member leaves or is removed, every remaining sender discards its
+  sender key and distributes a fresh one pairwise to the remaining members (the WhatsApp security
+  whitepaper: all participants "clear their Sender Key and start over"), so the removed device
+  cannot read anything sent after the removal. Cost: in a 256-member group with ~3 devices each,
+  each of the ~255 members that sends again pays ~760 pairwise encryptions for its new key, so
+  rotate lazily (on each sender's next send), not all at once.
+- **Addition distributes, it does not rotate.** Existing members send their *current* sender-key
+  state to the new member's devices over pairwise sessions. The chain key only ratchets forward,
+  so the newcomer can decrypt from the join point on, not earlier messages.
+- **State the history policy.** "New members see messages from `joined_seq` on" is what the
+  ratchet gives you for free and what `members.joined_seq` enforces on a server-history product.
+  Showing pre-join history to a newcomer in an E2EE group needs an explicit re-share by an existing
+  device, a product decision (and a privacy one for the people who wrote those messages).
 
 **Presence.**
 
@@ -486,7 +511,8 @@ quorum, which costs one more RTT. State the choice.
   server-side search (search runs on the device), no server content moderation (abuse handling
   relies on user reports, which include decrypted messages, and on metadata signals), push
   payloads carry no plaintext, new-device history must come from another device or an encrypted
-  backup, and every membership change rotates group keys.
+  backup, and removing a member rotates every remaining sender's group key, while adding one only
+  distributes the current keys to the newcomer (section 6.4).
 - **Metadata** (who talks to whom, when) is still sensitive: minimize retention of logs and
   session data, encrypt at rest, restrict access.
 - **Authentication:** short-lived tokens on connect, re-validated on reconnect; device
@@ -713,7 +739,7 @@ infrequent-access storage (\$0.0125 vs \$0.023), compress text, and raise connec
    half of a 70–150 ms RTT) plus the quorum write, and the tails compound. Place the owner in one
    participant's region, so a send costs one intercontinental leg plus a local quorum write, and
    move ownership when the active participants change: the old owner releases its lease, the new
-   owner bumps `owner_epoch` and reads `last_seq`, exactly the failover of section 6.2
+   owner bumps `owner_epoch` (current and next bucket) and reads `last_seq`, exactly the failover of section 6.2
    ([`consensus`](../consensus/) section 13). Handover needs hysteresis, or a conversation that
    alternates between continents thrashes. Acknowledging only after a cross-region quorum, the RPO 0
    option of section 7, now competes for the same 300 ms and stays off by default.
@@ -747,8 +773,10 @@ infrequent-access storage (\$0.0125 vs \$0.023), compress text, and raise connec
    moderation go away, and push payloads are empty or encrypted per device. Pairwise encryption to
    every recipient device would turn one message to a 1,000-member group with ~3 devices each into
    ~3,000 ciphertexts; sender keys (Signal's group scheme, used by WhatsApp) encrypt each message
-   once and distribute the sender key pairwise only when it changes, which is on every membership
-   change, the system message of section 6.4. History for a new device can no longer come from
+   once and distribute a sender key pairwise only on membership changes, the system message of
+   section 6.4: a removal makes every remaining sender rotate (with ~3,000 devices, each sender's
+   next message first pays ~3,000 pairwise encryptions of its new key), an addition only sends the
+   current keys to the newcomer, who reads from the join point on. History for a new device can no longer come from
    server plaintext: the old device transfers it directly, or history lives in an encrypted backup
    under a key the user holds, which brings back the account-recovery problem. Ordering, fan-out and
    delivery work exactly as before, and sequence numbers, receipts and membership are metadata the

@@ -9,6 +9,8 @@ Draw every figure in architecture/README.md from the module's own simulations.
   replay_snapshot.png  replay cost vs snapshot interval (closed form + measured)
   cost_breakdown.png   monthly bill monolith vs microservices; per-transition orchestration
   multi_region.png     LWW lost writes vs replication delay; failover loss vs lag
+  feature_flags.png    bucket uniformity, monotone rollout, salted vs unsalted cohorts,
+                       kill-switch propagation poll vs push
 
 Deterministic (seeded), ~20 s.
 
@@ -26,9 +28,12 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
-from cells import (GLOBAL, WAVES, Plan, affected_over_time, expected_blast,  # noqa: E402
+from cells import (GLOBAL, HOST_WAVES, WAVES, affected_over_time, expected_blast,  # noqa: E402
                    p_full_overlap, simulate_rollouts)
 from event_sourcing import measured_replay_cost, replay_cost  # noqa: E402
+from feature_flags import (bucket, bucket_counts, chi2_critical, chi_square,  # noqa: E402
+                           cohort_overlap, propagation_delays, removed_between_stages,
+                           rollout_cohorts, sum_of_chars_bucket, unsalted_bucket)
 from migration import Config, run_cdc, run_naive  # noqa: E402
 from regions import failover_loss, lww_expected, lww_sim  # noqa: E402
 from saga import simulate  # noqa: E402
@@ -191,17 +196,21 @@ def fig_blast():
     a.legend(fontsize=7, loc="upper right")
 
     ds = [5, 10, 20, 30, 60, 120, 240]
-    fourwave = Plan("1/5/20/74%", [0.01, 0.04, 0.15, 0.80], 60)
-    for plan, color in ((GLOBAL, "tab:red"), (fourwave, "tab:blue"), (WAVES, "tab:green")):
+    series = ((GLOBAL, "tab:red", "all at once: 100% of hosts = 100% of tenants"),
+              (WAVES, "tab:green", "cells, waves 1/2/4/6/7 of 20: share of cells = of tenants"),
+              (HOST_WAVES, "tab:blue", "shared fleet, waves 1/4/15/80% of hosts: share of\n"
+                                       "hosts = of requests (tenants hit: 100%)"))
+    for plan, color, label in series:
         b.plot(ds, [expected_blast(plan, d, 15)[0] * 100 for d in ds], "-", color=color,
-               label=plan.name if plan is not fourwave else "waves 1/4/15/80% hosts, 60 min")
+               label=label)
         b.plot(ds, [simulate_rollouts(plan, d, 15, 4000, 1)[0] * 100 for d in ds], "o",
                color=color, ms=4)
     b.set_xscale("log")
     b.set_xlabel("mean time to detect D (minutes, log scale)")
-    b.set_ylabel("expected tenants affected (%)")
-    b.set_title("Closed form (lines) vs Monte Carlo (dots)")
-    b.legend(fontsize=7)
+    b.set_ylabel("expected share exposed (%): cells or hosts")
+    b.set_title("Expected exposure: closed form (lines), Monte Carlo (dots)", fontsize=10)
+    b.set_ylim(-3, 125)
+    b.legend(fontsize=7, loc="center left")
 
     labels = ["shared fleet", "20 cells", "shuffle shard\nn=100, k=5"]
     vals = [1.0, 1 / 20, float(p_full_overlap(100, 5))]
@@ -310,9 +319,71 @@ def fig_regions():
     save(fig, "multi_region.png")
 
 
+def fig_flags():
+    fig, axes = plt.subplots(2, 2, figsize=(12, 8.4))
+    (a, b), (c, d) = axes
+    n = 100_000
+    crit = chi2_critical(99)
+    for fn, color, name in ((bucket, "tab:green", "sha256(salt.user_id)"),
+                            (sum_of_chars_bucket, "tab:red", "sum of characters mod 1000")):
+        counts = bucket_counts(fn, n)
+        a.step(range(100), np.array(counts) + 1, where="mid", color=color,
+               label=f"{name}: chi-square {chi_square(counts):,.0f}")
+    a.axhspan(1000 - 3 * 31.5, 1000 + 3 * 31.5, color="tab:green", alpha=0.15,
+              label="1,000 ± 3 sd (binomial)")
+    a.set_yscale("log")
+    a.set_ylim(0.7, 1e6)
+    a.set_xlabel("bucket (1% wide)")
+    a.set_ylabel("users in bucket + 1 (log)")
+    a.set_title(f"Uniformity, 100,000 users: chi-square critical value {crit:.0f} (df 99)",
+                fontsize=10)
+    a.legend(fontsize=8, loc="upper right")
+
+    stages = [1, 5, 20, 50, 100]
+    steps = [f"{x}->{y}%" for x, y in zip(stages, stages[1:])]
+    x = np.arange(len(steps))
+    for off, reroll, color, name in ((-0.2, False, "tab:green", "fixed bucket < p (monotone)"),
+                                     (0.2, True, "tab:red", "re-hash per stage")):
+        removed = removed_between_stages(rollout_cohorts(stages, 50_000, reroll))
+        b.bar(x + off, removed, width=0.4, color=color, label=name)
+        for xi, v in zip(x + off, removed):
+            b.text(xi, v + 40, f"{v:,}", ha="center", fontsize=8)
+    b.set_xticks(x)
+    b.set_xticklabels(steps)
+    b.set_xlabel("raise of the rollout percentage")
+    b.set_ylabel("users who LOSE the feature (of 50,000)")
+    b.set_title("Staged rollout: a raise must only add users")
+    b.legend(fontsize=8)
+
+    pbs = [1, 2, 5, 10, 20, 50, 100]
+    for fn, color, name in ((bucket, "tab:green", "per-flag salt"),
+                            (unsalted_bucket, "tab:red", "same hash for every flag")):
+        c.plot(pbs, [cohort_overlap(0.10, pb / 100, 50_000, fn)[0] * 100 for pb in pbs],
+               "o-", color=color, label=name)
+    c.plot(pbs, pbs, ":", color="grey", label="independence: P(B|A) = P(B)")
+    c.set_xscale("log")
+    c.set_xlabel("flag B rollout (%, log)")
+    c.set_ylabel("P(user in B | user in A) (%)")
+    c.set_title("Flag A at 10%: are A's users over-represented in B?")
+    c.legend(fontsize=8)
+
+    for mode, color in (("poll", "tab:blue"), ("push", "tab:orange"),
+                        ("push+poll", "tab:green")):
+        delays = np.sort(propagation_delays(10_000, mode, 30.0, 1))
+        d.plot(delays, np.arange(1, len(delays) + 1) / len(delays) * 100, color=color,
+               label=f"{mode}: p99 {delays[9899]:.1f} s")
+    d.set_xscale("log")
+    d.set_xlabel("seconds until a client applies the kill switch (log)")
+    d.set_ylabel("clients updated (%)")
+    d.set_title("Propagation to 10,000 clients (poll 30 s, 2% of push streams down)",
+                fontsize=10)
+    d.legend(fontsize=8, loc="upper left")
+    save(fig, "feature_flags.png")
+
+
 def main():
     for fn in (fig_composition, fig_saga, fig_migration, fig_blast, fig_replay, fig_cost,
-               fig_regions):
+               fig_regions, fig_flags):
         fn()
 
 

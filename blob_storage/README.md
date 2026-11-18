@@ -452,6 +452,25 @@ reached 1,567 in all 59 we tried (exercise 4).
 disk) for nearly the same durability (13.3 vs 13.6 nines at equal MTTR). Degraded reads also
 touch 6 shards instead of 12, roughly halving their tail latency.
 
+**The other way to cut repair traffic: regenerating codes.** LRC reads fewer *shards*;
+regenerating codes (Dimakis et al., IEEE Transactions on Information Theory, 2010) read *less of
+each shard*. Every shard is split into $\alpha$ sub-chunks and a replacement downloads a fraction
+of each of $d$ helpers. At the minimum-storage point (MSR) the code stays MDS at the same $n/k$
+overhead, and rebuilding one shard downloads $d/(d-k+1)$ shard-sizes instead of $k$: with RS(10,4)
+parameters and $d = 13$ helpers, $13/4 = 3.25$ instead of 10 (67.5% less); Ceph's documentation
+for its Clay plugin with $k = 8$, $m = 4$, $d = 11$ gives $11 \times 1/4 = 2.75$ shard-sizes
+instead of 8. **Clay codes** (Vajha et al., USENIX FAST 2018) are a practical MSR construction; on
+Ceph the authors measured 2.9x less repair network traffic than RS for a (20,16) code. Facebook's
+**Hitchhiker** (Rashmi et al., SIGCOMM 2014) "piggybacks" extra functions on RS and cut
+reconstruction network and disk traffic by roughly 25–45% (35% measured in an HDFS cluster at
+Facebook) with the same storage and fault tolerance. What it costs: each repair contacts $d$
+helpers, usually $n - 1$ (LRC contacts 6), so degraded reads fan out wider; sub-packetization
+($\alpha = q^{n/q}$ with $q = d - k + 1$: 64 sub-chunks per shard in Ceph's example) turns one
+sequential read per helper into many small ones unless the layout is tuned; and the codec is far
+more complex (current Ceph documentation marks the Clay plugin deprecated). Rule of thumb: LRC
+when degraded-read fan-in and simplicity matter, MSR-style codes when cross-rack repair
+bandwidth is the bottleneck.
+
 **When not to use LRC.** When you must survive *any* 4 losses (use MDS), with narrow stripes
 ($k \le 6$, RS repair is already cheap), or when placement cannot keep each local group spread
 across failure domains.
@@ -983,7 +1002,7 @@ Principal-level judgement:
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. What distinguishes block, file and object storage, and why does object storage scale more
+1. [Senior] What distinguishes block, file and object storage, and why does object storage scale more
    easily?
    <details><summary>Answer</summary>
 
@@ -993,9 +1012,15 @@ Answer each one out loud in under two minutes, then open the answer.
    partitions like a key-value store, and only the key-to-version pointer needs strong
    consistency.
 
+   **Follow-up:** A data lake needs atomic commits across thousands of files. How, on immutable
+   objects? — Put a small metadata log on top (Iceberg, Delta): a commit writes new immutable data
+   files, then atomically swaps one pointer with a conditional write or a catalog transaction, so
+   readers see snapshot N or N+1, never a mix. The object store only needs single-key
+   compare-and-swap.
+
    </details>
 
-2. Why do object stores separate metadata from data?
+2. [Senior] Why do object stores separate metadata from data?
    <details><summary>Answer</summary>
 
    Metadata is small, hot and needs strong consistency (who won an overwrite, what LIST
@@ -1003,36 +1028,58 @@ Answer each one out loud in under two minutes, then open the answer.
    sharded, consensus-replicated KV for metadata, dumb storage nodes plus erasure coding for
    data. PUT = stage the bytes, then commit the pointer.
 
+   **Follow-up:** At 100 trillion objects the metadata tier is the bottleneck. How do you shard it
+   without breaking LIST? — Range-partition by (bucket, key) so a listing is a range scan over a few
+   partitions, split hot ranges automatically and keep each partition consensus-replicated. Hash
+   partitioning would spread load more evenly but turn every LIST into a scatter-gather over all
+   shards; the price of ranges is hot prefixes that need splitting and ramp-up.
+
    </details>
 
-3. What does "11 nines of durability" mean, and how is it different from availability?
+3. [Senior] What does "11 nines of durability" mean, and how is it different from availability?
    <details><summary>Answer</summary>
 
    The annual probability of losing a given object is about $10^{-11}$: with $10^7$ objects,
    expect one loss every $10^4$ years. It is a model-based design target. Availability is
    whether you can read it now; S3's 2017 outage lost availability for hours and no data.
 
+   **Follow-up:** S3 is designed for 11 nines. How could you still lose data? — The model covers
+   independent disk failures; real losses come from correlated events, software bugs, your own
+   deletes or an attacker's, and region-level disasters. Versioning, object lock, replication to
+   another account and tested restores cover what the model can't.
+
    </details>
 
-4. Derive the MTTDL of 2-way replication with failure rate λ per disk and repair rate μ.
+4. [Staff] Derive the MTTDL of 2-way replication with failure rate λ per disk and repair rate μ.
    <details><summary>Answer</summary>
 
    $T_0 = 1/(2\lambda) + T_1$ and $T_1 = 1/(\lambda+\mu) + \frac{\mu}{\lambda+\mu} T_0$ give
    $T_0 = (3\lambda + \mu)/(2\lambda^2) \approx \mu/(2\lambda^2)$. The check verifies the
    general Markov solver against it to $10^{-9}$.
 
+   **Follow-up:** Now 3 replicas. What does the closed form keep and what does it drop? — Climbing
+   straight up gives MTTDL $\approx \mu^2/(3\lambda^3)$; it keeps only the most likely path to loss
+   and drops the terms smaller by factors of order $n\lambda/\mu$, which is why it lands
+   within 0.05% of the exact Markov solution.
+
    </details>
 
-5. How does durability scale with MTTR and with the number of tolerated failures f?
+5. [Staff] How does durability scale with MTTR and with the number of tolerated failures f?
    <details><summary>Answer</summary>
 
    MTTDL $\approx f!\,\mu^f (n-f-1)!/(n!\,\lambda^{f+1})$: loss probability scales as
    $\text{MTTR}^f$, and each extra parity multiplies MTTDL by about $\mu/\lambda$ (~72,000 at
    AFR 2%, MTTR 6 h). For 3x replication, MTTR 1 h vs 4 h is a 16x MTTDL difference.
 
+   **Follow-up:** Repairs are parallel in your model. What if a shared network budget makes them
+   serial? — With repair rate $\mu$ instead of $i\mu$ in state $i$, the $f!$ in the closed form
+   disappears: MTTDL drops 2x for 3x replication and 24x for RS(10,4). After a rack loss MTTR itself
+   grows with the number of failed disks, so size the fabric for the worst correlated failure and
+   repair the most-damaged stripes first.
+
    </details>
 
-6. Why not do Reed-Solomon arithmetic modulo 256? What is used instead?
+6. [Senior] Why not do Reed-Solomon arithmetic modulo 256? What is used instead?
    <details><summary>Answer</summary>
 
    Mod 256 has zero divisors ($2 \times 128 = 0$), so 2 has no inverse and systems can be
@@ -1040,27 +1087,43 @@ Answer each one out loud in under two minutes, then open the answer.
    irreducible polynomial (0x11d). Because 0x11d is primitive, log/exp tables make multiply and
    divide two lookups.
 
+   **Follow-up:** Why GF($2^8$) and not GF($2^{16}$) or a prime field? — One element per byte means
+   no packing, and the tables fit in cache (512-byte exp, 256-byte log, 64 KB for full multiply
+   tables); SIMD shuffles do 16 or 32 lookups per instruction with split 4-bit tables. GF($2^{16}$)
+   allows up to 65,536 shards per stripe at the cost of bigger tables; prime fields need non-byte
+   arithmetic and padding.
+
    </details>
 
-7. How does systematic RS(k, m) encode and decode?
+7. [Senior] How does systematic RS(k, m) encode and decode?
    <details><summary>Answer</summary>
 
    Shards $= G \cdot$ data with $G = [I; P]$ ($n \times k$) such that every $k \times k$
    submatrix is invertible (MDS), e.g. $P$ Cauchy, or $G = V V_{top}^{-1}$. Decode: take any $k$
    survivors, invert their rows of $G$, multiply. Any $m$ losses survive; $m+1$ never do.
 
+   **Follow-up:** A degraded read needs one missing data shard. What is the least work? — Fetch any
+   $k$ shards (usually the $k-1$ surviving data shards plus one parity) and compute only the missing
+   shard's row of the inverse: one dot product of $k$ shards. To cut the tail, request $k + 1$ and
+   use the first $k$ that arrive.
+
    </details>
 
-8. Why is "identity on top of raw Vandermonde rows" a bug?
+8. [Staff] Why is "identity on top of raw Vandermonde rows" a bug?
    <details><summary>Answer</summary>
 
    Mixing identity rows with Vandermonde rows gives minors of the Vandermonde matrix over non-
    consecutive columns, which can be singular over a finite field. Our naive RS(10,4) has 15 of
    1,001 unrecoverable 4-loss patterns. Use $V V_{top}^{-1}$ or Cauchy.
 
+   **Follow-up:** How would you prove a generator matrix is MDS for RS(20,4)? — Enumerate:
+   $\binom{24}{20} = 10{,}626$ submatrices, each a 20x20 rank test, is cheap. For much wider codes
+   enumeration explodes, so rely on a construction with a proof (Cauchy, $V V_{top}^{-1}$) plus a
+   randomized test of many loss patterns.
+
    </details>
 
-9. Compare 3x replication and RS(10,4).
+9. [Staff] Compare 3x replication and RS(10,4).
    <details><summary>Answer</summary>
 
    3x: 3.0x storage, tolerates 2, repair reads 1x, any replica serves reads. RS(10,4): 1.4x,
@@ -1068,9 +1131,14 @@ Answer each one out loud in under two minutes, then open the answer.
    disk), degraded reads decode on the critical path, writes touch 14 nodes. Replicate hot and
    small data, code warm and large data.
 
+   **Follow-up:** When does a blob move from replicated to coded, and what does the move cost? —
+   When its extent is sealed and its reads cool (for example no reads for 30 days), decided per
+   extent, not per object. The job reads the data once, writes 1.4x as data plus parity shards, then
+   deletes the three replicas; schedule it off-peak and rate-limit it like repair.
+
    </details>
 
-10. What do Local Reconstruction Codes buy and what do they give up?
+10. [Staff] What do Local Reconstruction Codes buy and what do they give up?
     <details><summary>Answer</summary>
 
     LRC(12,2,2) adds XOR parities over two groups of 6, so a lost data or local-parity shard is
@@ -1078,18 +1146,29 @@ Answer each one out loud in under two minutes, then open the answer.
     3-loss but only 86% of 4-loss patterns are recoverable (the maximum possible for this
     layout).
 
+    **Follow-up:** Can you get cheap single-shard repair and stay MDS? — Yes, with regenerating
+    (MSR) codes such as Clay: repair downloads $d/(d-k+1)$ shard-sizes (3.25 instead of 10 for
+    RS(10,4) with $d = 13$) at the same overhead, but contacts $d$ helpers and splits shards into
+    many sub-chunks. LRC cuts the number of helpers, MSR cuts the bytes per helper: pick by whether
+    fan-in or bandwidth hurts.
+
     </details>
 
-11. Why is repair traffic, not CPU, the real cost of erasure coding?
+11. [Staff] Why is repair traffic, not CPU, the real cost of erasure coding?
     <details><summary>Answer</summary>
 
     SIMD GF(256) runs at GB/s per core, but each rebuilt byte needs $k$ bytes read over the
     network: rebuilding a 20 TB disk under RS(17,3) reads 340 TB and competes with user traffic.
     Slow repairs also widen the vulnerability window.
 
+    **Follow-up:** A rack with 40 disks dies. How do you schedule the repair? — Repair stripes in
+    order of remaining redundancy (those that lost two shards first), rate-limit against user
+    traffic, spread rebuild targets so no node becomes a hotspot, and wait a short measured timeout
+    first: if the rack's power is back in minutes, a full rebuild was wasted traffic.
+
     </details>
 
-12. Why does fixed-size chunking deduplicate badly after an insertion, and how does CDC fix it?
+12. [Senior] Why does fixed-size chunking deduplicate badly after an insertion, and how does CDC fix it?
     <details><summary>Answer</summary>
 
     An insertion shifts all later bytes, so all later blocks change: expected reuse after $e$
@@ -1097,9 +1176,14 @@ Answer each one out loud in under two minutes, then open the answer.
     the last ~64 bytes matches a pattern, so boundaries move with the content and resynchronise
     within one chunk (98.5–99.1% reuse).
 
+    **Follow-up:** A user appends 10 bytes to a 2 GB log file every second. What does the CDC sync
+    client send? — Only the last chunk changes, so each sync uploads about one chunk, but the
+    manifest of ~262,000 digests (8 KiB chunks, 32 bytes each: ~8 MB) dominates. Use a hierarchical
+    (Merkle) manifest so only the changed path of hashes travels.
+
     </details>
 
-13. How does FastCDC improve on basic Gear CDC?
+13. [Senior] How does FastCDC improve on basic Gear CDC?
     <details><summary>Answer</summary>
 
     It skips hashing the first min-size bytes (speed) and normalizes chunk sizes with a harder
@@ -1107,18 +1191,28 @@ Answer each one out loud in under two minutes, then open the answer.
     edit invalidates a size-biased chunk, $\bar{s} + \sigma^2/\bar{s}$ bytes on average, so
     narrower sizes dedup better.
 
+    **Follow-up:** Why not simply use 1 KiB chunks for finer dedup? — Index and manifest size grow
+    as 1/chunk size (8 KiB already needs ~6 TB of index per PB), per-chunk request and metadata
+    overheads dominate, and compression works worse on tiny chunks. Pick by data type: MiB-scale for
+    file sync, ~8 KiB for backup appliances.
+
     </details>
 
-14. Estimate the dedup index for 1 PB at 8 KiB chunks. How do you cope?
+14. [Staff] Estimate the dedup index for 1 PB at 8 KiB chunks. How do you cope?
     <details><summary>Answer</summary>
 
     $1.2 \times 10^{11}$ chunks × ~50 B ≈ 6 TB. Shard by hash prefix, keep it on SSD with a
     Bloom filter in RAM for misses ([`../probabilistic/`](../probabilistic/)), use bigger chunks
     for big files, or dedup per tenant.
 
+    **Follow-up:** The index no longer fits in RAM and every lookup costs a disk seek. Fix? —
+    Exploit locality: a backup stream repeats last night's chunk order, so on a hit load the whole
+    container of neighbouring digests into a cache, and answer most misses from a Bloom filter in
+    RAM (Data Domain's design, Zhu, Li and Patterson, FAST 2008).
+
     </details>
 
-15. What are the risks of cross-user deduplication?
+15. [Principal] What are the risks of cross-user deduplication?
     <details><summary>Answer</summary>
 
     A side channel (an instant upload reveals someone already stored the file), incompatibility
@@ -1126,9 +1220,15 @@ Answer each one out loud in under two minutes, then open the answer.
     deletion (a chunk is gone only when its last reference is). Dedup per tenant or server-side
     only.
 
+    **Follow-up:** Product wants instant cross-user uploads for a consumer app. Your answer? — Offer
+    it only for content that is public by nature (a known installer), or dedup server-side
+    asynchronously after the full upload, so timing reveals nothing; the client always sends the
+    bytes. You keep the disk savings and give up the bandwidth savings, which is the right trade for
+    private data.
+
     </details>
 
-16. Describe the race between dedup and garbage collection, and its fixes.
+16. [Staff] Describe the race between dedup and garbage collection, and its fixes.
     <details><summary>Answer</summary>
 
     Upload B finds chunk X and skips it; A, X's last owner, is deleted; GC frees X; B commits a
@@ -1136,18 +1236,29 @@ Answer each one out loud in under two minutes, then open the answer.
     collects chunks untouched longer than any upload), leases or generations, and re-verify
     chunk existence at commit.
 
+    **Follow-up:** Refcounts drifted after a bug. How do you find and repair it safely? — Run
+    mark-and-sweep over a consistent metadata snapshot as an audit: over-counts (leaks) are
+    reclaimed after the grace period; under-counts are corrected upward immediately and paged on,
+    because they precede data loss. The audit itself never deletes without a second, independent
+    confirmation.
+
     </details>
 
-17. Why multipart upload, and what does completion do?
+17. [Senior] Why multipart upload, and what does completion do?
     <details><summary>Answer</summary>
 
     Parallel parts, retry only failed parts, unknown total size. Completion checks ordered part
     numbers and ETags and concatenates part manifests without copying bytes; the ETag becomes
     MD5 of the part MD5s plus "-N". Abort or expire unfinished uploads: their parts are billed.
 
+    **Follow-up:** The client times out on CompleteMultipartUpload and retries. What can it see? —
+    Complete commits a manifest, so the first call may have succeeded: the retry can get an error
+    that the upload ID no longer exists. Treat that as 'maybe done', check the object's ETag or
+    checksum, and only then re-upload.
+
     </details>
 
-18. How do presigned URLs work, and what are the risks?
+18. [Senior] How do presigned URLs work, and what are the risks?
     <details><summary>Answer</summary>
 
     The server HMACs (method, bucket, key, expiry, and more in SigV4); the storage front end
@@ -1155,27 +1266,42 @@ Answer each one out loud in under two minutes, then open the answer.
     them. They are bearer tokens until expiry: keep them short-lived and scoped to one key and
     method.
 
+    **Follow-up:** Uploads go straight to storage. How do you stop a 50 GB file or a forbidden type?
+    — Sign the constraints: a presigned POST policy can bound content-length and content-type, and a
+    presigned PUT can sign the length and checksum headers. Then land uploads in a quarantine
+    bucket, scan and validate asynchronously, and promote only what passes.
+
     </details>
 
-19. Why was strong consistency easier for S3 than for a general database?
+19. [Staff] Why was strong consistency easier for S3 than for a general database?
     <details><summary>Answer</summary>
 
     Bytes are immutable and written before the commit; only the key-to-version pointer mutates.
     Strong consistency reduces to linearizable reads and conditional writes of one metadata
     record, plus caches that respect it, not multi-key transactions.
 
+    **Follow-up:** Strong in-region, async across regions: what does a reader in the replica region
+    see? — Possibly an older version until replication lands (minutes, unbounded without a
+    replication SLA). Route a writer's reads to the home region for a while (sticky), or have
+    clients send the version ID or ETag they expect and fall back to the home region on a mismatch.
+
     </details>
 
-20. What is the small-file problem and how did Haystack solve it?
+20. [Senior] What is the small-file problem and how did Haystack solve it?
     <details><summary>Answer</summary>
 
     One file per object costs several disk I/Os per read for file-system metadata that no longer
     fits in RAM. Haystack packs objects into ~100 GB append-only volumes with an in-memory index
     (id → volume, offset, size): one I/O per read; deletes are flags reclaimed by compaction.
 
+    **Follow-up:** At 10x photos Haystack's in-memory index no longer fits. Now what? — Keep the
+    index on SSD with a RAM cache of hot keys: a read becomes one SSD lookup plus one disk seek,
+    still far below NFS's several I/Os. Or add machines so each one's volumes, and so its index,
+    stay RAM-sized.
+
     </details>
 
-21. Which S3 tier for data of which 10% is read each month?
+21. [Principal] Which S3 tier for data of which 10% is read each month?
     <details><summary>Answer</summary>
 
     Per TB-month: Standard \$23, IA \$13.50, Glacier Instant Retrieval \$7.00, Flexible
@@ -1184,18 +1310,29 @@ Answer each one out loud in under two minutes, then open the answer.
     month); Glacier IR if reads need milliseconds. Mind minimum durations (180 days for Deep
     Archive), per-request restore fees on millions of small objects, and restore bursts.
 
+    **Follow-up:** You need 50 million small objects back from Deep Archive during an incident. —
+    Restores are per-object requests billed per request and per GB, take hours, and come back as
+    temporary copies: 50 million requests is the bottleneck and the bill. Pack small objects into
+    large archives before archiving, keep the latest backup in a warmer tier, and rehearse restore
+    throughput.
+
     </details>
 
-22. A node died and p99 GET latency rose for 20 minutes. Explain and fix.
+22. [Staff] A node died and p99 GET latency rose for 20 minutes. Explain and fix.
     <details><summary>Answer</summary>
 
     Degraded reads: shards on the dead node are rebuilt on the fly from $k$ others, so latency
     is the max of $k$ fetches plus decode. Fix with faster repair of hot stripes, LRC (6
     fetches, not 12), hedged reads of $k+1$ shards, and replicated caching of hot objects.
 
+    **Follow-up:** Hedged reads add load. How do you bound it? — Hedge only after the p95 latency
+    has elapsed (about 5% extra reads), cap hedges with a token bucket, cancel the loser, and for
+    coded data ask for $k + 1$ shards rather than duplicating all $k$ (Dean and Barroso, 'The Tail
+    at Scale', 2013).
+
     </details>
 
-23. Why can random placement lose data almost surely when 1% of nodes fail at once?
+23. [Principal] Why can random placement lose data almost surely when 1% of nodes fail at once?
     <details><summary>Answer</summary>
 
     With 10 million random 3-node stripes on 1,000 nodes, almost every triple holds some stripe,
@@ -1203,9 +1340,15 @@ Answer each one out loud in under two minutes, then open the answer.
     0.00024, at the cost of slower recovery; real systems tune scatter width and failure
     domains.
 
+    **Follow-up:** Copysets lower the loss probability. Why not scatter width 2 everywhere? — Each
+    loss event then loses more (a whole copyset's data at once), and only 2 partners can rebuild a
+    dead node, so MTTR and exposure grow. A middle scatter width balances how often you lose data
+    against how much; some businesses prefer rare large losses to frequent small ones, others the
+    reverse.
+
     </details>
 
-24. (Principal) You run 100 PB on 3x replication. Make the case for erasure coding.
+24. [Principal] You run 100 PB on 3x replication. Make the case for erasure coding.
     <details><summary>Answer</summary>
 
     Raw capacity drops from 300 PB to ~133–140 PB: ~160 PB of disks, racks and power. Costs:
@@ -1213,9 +1356,15 @@ Answer each one out loud in under two minutes, then open the answer.
     out by age and size (old, large data first), verify with scrubs and shadow reads, migrate in
     rate-limited waves with rollback.
 
+    **Follow-up:** Finance asks for a 3-year TCO including the migration itself. — Savings: about
+    160 PB of raw disk; at an assumed \$5 per raw TB-month that is 160,000 TB x \$5 = \$800k a
+    month, ~\$29M over 3 years. Costs: re-encoding reads 100 PB once (at a 200 GB/s throttled
+    budget, ~6 days of pure throughput, realistically weeks), more repair network, packing and
+    on-call. Savings start as replicas are dropped, so migrate the oldest, largest data first.
+
     </details>
 
-25. (Principal) Design deletion with a 30-day legal deadline in a deduplicated, packed, erasure-
+25. [Principal] Design deletion with a 30-day legal deadline in a deduplicated, packed, erasure-
     coded store.
     <details><summary>Answer</summary>
 
@@ -1224,23 +1373,49 @@ Answer each one out loud in under two minutes, then open the answer.
     or be rewritten within the deadline. Or crypto-shred: per-tenant or per-object keys, delete
     the key. Prove it with mark-and-sweep audits.
 
+    **Follow-up:** Legal adds: 'and prove it to a regulator'. What evidence do you produce? — A
+    deletion log per request with timestamps; audit runs showing no manifest references the tenant's
+    chunks; compaction records for the extents that held them; backup expiry dates inside the
+    window; and, if you crypto-shred, the KMS/HSM audit record of key destruction.
+
     </details>
 
 ## 20. Exercises
 
 1. **Break the field.** In `gf256.py`, change `POLY = 0x11D` to `0x11B` (the AES polynomial:
-   irreducible but 2 is not a generator). Predict which checks fail. Observed: the table multiply
-   disagrees with `mul_slow` on 62,220 of 65,536 pairs, 2 has only 51 distinct powers, and
-   section 2 crashes with `DecodeError`. Explain why irreducible is enough for the field but
-   primitive is needed for the log tables.
-2. **Break the GC.** In `ChunkStore.gc`, drop `and info.last_touch <= cutoff`. Predict and
-   observe that "GC with a grace period is safe against the dedup race" fails. Then explain why
-   the full random-workload GC check still passes (no upload is in flight at sweep time).
-3. **Break integrity and repair.** (a) In `ChunkStore._healthy_shards`, drop the CRC comparison:
-   the bit-rot check crashes with `IOError` from the end-to-end SHA-256 (layer 3 caught what layer
-   2 missed). (b) In `durability.mttdl`, make repairs serial (`b = [mu if i else 0 ...]`): the
-   closed-form check fails (relative error ~23) and all three Monte-Carlo checks fail with
-   $|z| > 19$. Which assumption is more realistic for your fleet?
+   irreducible but 2 is not a generator). Predict which checks fail, run `blob_check.py`, and
+   explain why irreducible is enough for the field but primitive is needed for the log tables.
+
+   <details><summary>Observed</summary>
+
+   The table multiply disagrees with `mul_slow` on 62,220 of 65,536 pairs, 2 has only 51 distinct
+   powers, and section 2 crashes with `DecodeError`.
+
+   </details>
+
+2. **Break the GC.** In `ChunkStore.gc`, drop `and info.last_touch <= cutoff`. Predict which check
+   fails, and whether the full random-workload GC check also fails.
+
+   <details><summary>Observed</summary>
+
+   "GC with a grace period is safe against the dedup race" fails. The random-workload GC check still
+   passes, because no upload is in flight at sweep time: a test that never interleaves can't see a
+   race.
+
+   </details>
+
+3. **Break integrity and repair.** (a) In `ChunkStore._healthy_shards`, drop the CRC comparison.
+   (b) In `durability.mttdl`, make repairs serial (`b = [mu if i else 0 ...]`). Predict what each
+   breaks, then decide which repair assumption is more realistic for your fleet.
+
+   <details><summary>Observed</summary>
+
+   (a) The bit-rot check crashes with `IOError` from the end-to-end SHA-256: layer 3 caught what
+   layer 2 missed. (b) The closed-form check fails (relative error ~23) and all three Monte-Carlo
+   checks fail with $|z| > 19$.
+
+   </details>
+
 4. **LRC negative control.** Add a check that LRC global coefficients from an arbitrary sequence
    (e.g. `EXP[(1 + 7 j) % 255]`) pass the 3-loss test but recover only 1,567 of 1,820 4-loss
    patterns, while the Azure-style coefficients reach the maximum 1,568. Print the singular
@@ -1266,9 +1441,30 @@ Answer each one out loud in under two minutes, then open the answer.
     hot/warm/cold tiers with replication → LRC → archive, CDN, deletion SLA, durability and cost
     estimates with the formulas from sections 3 and 13. Compare with
     [`../interviews/27-instagram.md`](../interviews/27-instagram.md).
+
+    Success criteria:
+    - Raw storage per tier with the arithmetic (logical PB x overhead) and the monthly bill in \$,
+      within 2x of a recomputation from section 13's prices.
+    - A durability number per tier derived from AFR, MTTR and the code (section 3), plus the
+      correlated failure you are most worried about and its mitigation.
+    - The upload path never proxies bytes through API servers (presigned multipart) and names its
+      retry and abort policy.
+    - A deletion SLA that survives dedup, packing, replicas and backups, with its mechanism.
+    - The trade-off you accepted (repair traffic, degraded-read latency or tier-transition cost) and
+      a rollback plan for the replication → LRC transition.
 11. **Design: multi-tenant backup service.** Per-tenant dedup with CDC, retention policies,
     immutable (object-lock) backups against ransomware, restore SLOs, and crypto-shredding for
     tenant deletion. Estimate the dedup index size and the monthly bill for 10 PB logical.
+
+    Success criteria:
+    - Dedup index size from chunk size and entry size, with the arithmetic, within 2x.
+    - Monthly \$ for 10 PB logical after an assumed dedup ratio, stated explicitly.
+    - Restore SLO (TB/hour) with the bottleneck named (network, decode, request rate) and how you
+      test it.
+    - Ransomware story: object lock mode and retention, and who can shorten it (nobody in
+      compliance mode).
+    - Tenant deletion via crypto-shredding with the key-backup retention problem addressed, and the
+      blast radius of a KMS outage.
 
 ## 21. Resources
 
@@ -1290,6 +1486,11 @@ Answer each one out loud in under two minutes, then open the answer.
   Software: Practice and Experience, 1997; Plank and Ding, "Note: Correction to the 1997
   Tutorial on Reed-Solomon Coding", 2003/2005.
 - Bairavasundaram et al., "An Analysis of Latent Sector Errors in Disk Drives", SIGMETRICS 2007.
+- Dimakis, Godfrey, Wu, Wainwright, Ramchandran, "Network Coding for Distributed Storage Systems",
+  IEEE Transactions on Information Theory, 2010 (regenerating codes, MSR/MBR).
+- Vajha et al., "Clay Codes: Moulding MDS Codes to Yield an MSR Code", USENIX FAST 2018.
+- Rashmi et al., "A 'Hitchhiker's' Guide to Fast and Efficient Data Reconstruction in
+  Erasure-coded Data Centers", SIGCOMM 2014.
 - Harnik, Pinkas, Shulman-Peleg, "Side Channels in Cloud Services: Deduplication in Cloud
   Storage", IEEE Security & Privacy, 2010.
 - AWS, "Summary of the Amazon S3 Service Disruption in the Northern Virginia (US-EAST-1)

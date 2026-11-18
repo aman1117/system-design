@@ -5,9 +5,10 @@ patterns that decide how a system is cut into pieces and how the pieces stay cor
 event store with optimistic concurrency, projections, snapshots, upcasting and crypto-shredding; an
 orchestrated saga that survives lost messages and its own crashes; an online migration that shows why
 dual writes lose data and change data capture (CDC) doesn't; a cell router with blast-radius math and
-shuffle sharding; the availability, latency and dollar cost of a service boundary; and the arithmetic
-of multi-region writes. No Temporal, no Kafka, no Kubernetes: you see every line, and
-`architecture_check.py` checks every claim.
+shuffle sharding; a feature-flag evaluator with consistent bucketing, monotone staged rollouts, kill
+switches and last-known-good config; the availability, latency and dollar cost of a service boundary;
+and the arithmetic of multi-region writes. No Temporal, no Kafka, no Kubernetes, no LaunchDarkly: you
+see every line, and `architecture_check.py` checks every claim.
 
 > **Prerequisite:** idempotency keys ([`../api_design/`](../api_design/)), the outbox
 > ([`../messaging/`](../messaging/)), replication lag, LWW and CRDTs
@@ -29,12 +30,13 @@ of multi-region writes. No Temporal, no Kafka, no Kubernetes: you see every line
 | `event_sourcing.py` | `EventStore` (streams, global positions, `append(..., expected_version)` as compare-and-set); the `BankAccount` aggregate; `Repository` (snapshot + tail replay, counts `events_applied`); `execute` (load, decide, append, retry on conflict); `BalanceProjection` / `OwnerDirectory` read models with checkpoints; `upcast`; `KeyVault` crypto-shredding; `concurrent_withdrawals`; `replay_cost`. |
 | `saga.py` | Trip-booking saga: services with idempotency tables, holds and tombstones; a `Network` that loses requests or responses; `CrashInjector`; `SagaLog`; `Orchestrator` (compensatable steps, pivot, retriable steps, `rebuild` + `resume`); `check_invariants`; `simulate` with negative controls. |
 | `migration.py` | Online migration while the app writes: `run_naive` (dual write + blind backfill) vs `run_cdc` (snapshot at an LSN, versioned backfill, CDC tail, `verify_and_repair`, freeze + cutover, reverse CDC); lag-aware shadow reads. |
-| `cells.py` | `CellRouter`; rollout `Plan`s in waves; `expected_blast` (closed form) vs `simulate_rollouts`; shared fleet vs cells; shuffle sharding by enumeration vs $1/\binom{n}{k}$. |
-| `service_graph.py` | Call-tree availability (closed form vs brute force over $2^n$ states); in-process vs remote-hop latency; fan-out tail; `monthly_bill` for a modular monolith vs 12 microservices. |
+| `cells.py` | `CellRouter`; rollout `Plan`s in waves (`WAVES` by cell, `HOST_WAVES` by host); `expected_blast` (closed form) vs `simulate_rollouts`; shared fleet vs cells; shuffle sharding by enumeration vs $1/\binom{n}{k}$. |
+| `feature_flags.py` | `bucket(salt, unit_id)` (SHA-256 → [0, 1)); `Flag`, `Rule`, `evaluate` (kill switch > targeting rules > percentage rollout); `validate`/`parse` (config as code); `ConfigServer`, `FlagClient` (validate, last-known-good on disk) vs `NaiveClient`; `run_fleet` (bad push, outage, restart, kill switch); `propagation_delays` (poll vs push); chi-square and cohort-overlap helpers. |
+| `service_graph.py` | Call-tree availability (closed form vs brute force over $2^n$ states); in-process vs remote-hop latency; fan-out tail; `monthly_bill` for a modular monolith vs 12 microservices (at 35% and at equal 50% utilization). |
 | `regions.py` | Failover loss = rate x mean lag; active-active LWW conflicts ($2\lambda^2 d$) vs simulation; write latency per strategy. |
-| `architecture_check.py` | 28 checks in about 4 s against brute force, closed forms or invariants, with negative controls. |
+| `architecture_check.py` | 39 checks in about 5 s against brute force, closed forms or invariants, with negative controls. |
 | `saga_visual.py` | Terminal walkthrough: a saga compensating after a lost response and a refused payment, then one committing through an orchestrator crash after the pivot. |
-| `make_figures.py` → `images/` | Draws the 7 figures from the module's own simulations (~25 s). |
+| `make_figures.py` → `images/` | Draws the 8 figures from the module's own simulations (~25 s). |
 
 ### Suggested order
 
@@ -47,9 +49,11 @@ of multi-region writes. No Temporal, no Kafka, no Kubernetes: you see every line
 5. Read section 10; run `python architecture/cells.py` (<1 s).
 6. Read section 11; run `python architecture/regions.py` (~4 s).
 7. Read section 12; run `python architecture/migration.py` (<1 s): naive ends divergent, CDC at zero.
-8. Run `python architecture/architecture_check.py`: every claim so far, in ~4 s.
-9. Read sections 13–16 (cost, ADRs, case studies, principal lens).
-10. Answer the interview questions out loud, then do the exercises.
+8. Read section 13; run `python architecture/feature_flags.py` (~5 s): a monotone rollout, two
+   flags with and without a salt, and a naive client failing through a bad config push.
+9. Run `python architecture/architecture_check.py`: every claim so far, in ~5 s.
+10. Read sections 14–17 (cost, ADRs, case studies, principal lens).
+11. Answer the interview questions out loud, then do the exercises.
 
 Redraw the pictures with `python architecture/make_figures.py`; run scripts from the repo root.
 
@@ -66,7 +70,7 @@ transaction). This section prices that trade.
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | **Monolith** | One deployable, one database, modules call each other in-process | Simplest to build, test, debug and run; ACID transactions everywhere; cheapest | Coupling grows without enforced boundaries; deploys and incidents are shared; one scaling profile | Small team, product still changing shape, < ~50 engineers on the codebase |
-| **Modular monolith** | One deployable, but code split into modules with *enforced* interfaces and data ownership (each module owns its tables) | Most benefits of boundaries (ownership, encapsulation) at in-process cost; easy to extract a module later | Still one deploy and one runtime; enforcement needs tooling (Shopify's Packwerk, section 15) | Default for most companies, including large ones |
+| **Modular monolith** | One deployable, but code split into modules with *enforced* interfaces and data ownership (each module owns its tables) | Most benefits of boundaries (ownership, encapsulation) at in-process cost; easy to extract a module later | Still one deploy and one runtime; enforcement needs tooling (Shopify's Packwerk, section 16) | Default for most companies, including large ones |
 | **Microservices** | Many independently deployable services, each owning its data, talking over the network | Independent deploys, scaling, tech choices and failure isolation; team autonomy at hundreds of engineers | Network latency and partial failure; no cross-service transactions (section 6); distributed debugging; per-service operational floor | Many teams that must ship independently; parts with very different scaling or reliability needs |
 
 **Availability multiplies.** A request succeeds only if every service on its *required* path is up.
@@ -195,7 +199,7 @@ payment, email and analytics react to `OrderPlaced` ([`../messaging/`](../messag
 - **Service mesh**: a sidecar proxy (typically Envoy) next to every instance handles mTLS, retries,
   timeouts, load balancing and telemetry, configured by a control plane (Istio, Linkerd). Uniform
   policy in every language, at the cost of extra proxy hops (inside the 0.6 ms median hop of section
-  1), CPU per pod (the "RPC + sidecars" bar of section 13) and a control plane that can itself fail.
+  1), CPU per pod (the "RPC + sidecars" bar of section 14) and a control plane that can itself fail.
 
 ```mermaid
 flowchart LR
@@ -408,9 +412,9 @@ so the code fast-forwards to where it stopped (`rebuild` + `resume`, generalized
 code changes under running workflows. Timers are records, so sleeping 30 days costs nothing.
 
 Step Functions instead runs a declared state machine and, for standard workflows, bills per state
-transition (on the order of \$25 per million at list price). Section 13 does the arithmetic: 10
+transition (on the order of \$25 per million at list price). Section 14 does the arithmetic: 10
 transitions per request at 100 req/s is about \$64,800 a month, the root of the Prime Video case
-(section 15). **When not to use one:** millisecond request paths (each step adds a persistence round
+(section 16). **When not to use one:** millisecond request paths (each step adds a persistence round
 trip) and per-item processing of high-volume data (use a stream processor,
 [`../stream_processing/`](../stream_processing/)). A hand-rolled table + poller is fine for one or
 two simple flows.
@@ -505,10 +509,15 @@ fleet both put *every* tenant in front of errors (each tenant's requests are spr
 so 5% bad hosts means about 5% errors for everyone); with cells only the 3 exposed cells' tenants
 (15%) see errors. The share of failing *requests* is the green line in both cases: cells don't
 reduce a deploy's error-minutes, they concentrate them on fewer customers, which is what makes a
-poison tenant survivable. Middle, closed form (lines) vs simulation (dots): waves only help while
-detection beats the bake time; at a mean time-to-detect of 240 minutes, 52% of tenants are hit
-anyway. **Invest in detection before adding waves.** Right, poison-tenant blast radius: everyone,
-one in 20, or $1.3 \times 10^{-8}$.
+poison tenant survivable. Middle, the *expected* exposure, closed form (lines) vs simulation (dots).
+Its y axis is a share of whatever the plan rolls out to: for cells (green) the share of cells *is*
+the share of tenants, 6.8% at a 30-minute mean time-to-detect; for a shared fleet rolled out by
+hosts (blue, `HOST_WAVES`, waves of 1/4/15/80% of hosts) it is the share of hosts, i.e. of
+*requests*, 2.0% at 30 minutes, while the share of tenants touched stays 100% as on the left. Both
+curves show the same law: waves only help while detection beats the bake time; at a mean
+time-to-detect of 240 minutes, 52% of cells (51% of hosts) are exposed anyway. **Invest in detection
+before adding waves.** Right, poison-tenant blast radius: everyone, one in 20, or
+$1.3 \times 10^{-8}$.
 
 **Shuffle sharding** (Amazon Builders' Library). Within a cell, tenants share fate. Instead give each
 tenant a random $k$ of $n$ workers. A poison tenant kills its $k$ workers; another tenant is fully
@@ -668,7 +677,162 @@ cutover: once the new store has taken writes the old one hasn't seen, going back
 reverse stream exists. **When not to:** if a few minutes of maintenance window are acceptable, a
 stop-the-world copy plus verification is simpler and has fewer failure modes.
 
-## 13. Platforms and cost: containers, Kubernetes, serverless, FinOps
+## 13. Feature flags and dynamic configuration: release without a deploy
+
+**The problem.** A deploy puts new code on every host, and undoing it is another deploy: tens of
+minutes during which the bug is live, with release timing chained to the deploy train. You want to
+ship the new checkout *dark*, turn it on for employees, then 1%, 5%, 20%, 100% of users, and turn it
+off in seconds when a metric moves. That is a **feature flag**: a branch in the code whose condition
+is read at runtime from dynamic configuration. It separates *deploy* (code on hosts) from *release*
+(who gets the behaviour), and in doing so it makes the config system the fastest, widest change path
+in the company. Some of the largest recent outages were config pushes, not code (section 16).
+
+Flags come in four kinds with different lifetimes (Pete Hodgson's taxonomy, martinfowler.com, 2017):
+**release** toggles (hide unfinished code; delete within weeks), **experiment** toggles (A/B tests,
+per user), **ops** toggles or **kill switches** (shed or disable a feature under load or failure;
+long-lived, and dead unless exercised) and **permission** toggles (per plan or tenant).
+
+**Evaluation** (`feature_flags.py`) is a pure function of the flag and a request context, run
+in-process by an SDK: kill switch first, then targeting rules in order (deny list, internal users,
+a country, a minimum app version; first match wins), then the percentage rollout.
+
+```python
+def evaluate(flag, ctx, bucket_fn=bucket):
+    if flag.killed:
+        return False, "kill switch"
+    for i, rule in enumerate(flag.rules):
+        if rule.matches(ctx):
+            return rule.serve, f"rule {i}"
+    unit = ctx.get(flag.unit)
+    if unit is None:
+        return False, "no unit id"
+    return bucket_fn(flag.salt, str(unit)) < flag.percent / 100.0, "rollout"
+```
+
+**Consistent bucketing.** `bucket(salt, unit_id)` hashes `"salt.unit_id"` with SHA-256 and maps the
+top 53 bits to $[0, 1)$ (53, because a float cannot hold 64 bits and $(2^{64}-1)/2^{64}$ rounds to
+exactly 1.0). It must be **deterministic everywhere**: the same user gets the same answer on every
+host, after every restart, in the Go backend and the Swift client. A per-request random number makes
+users flicker between variants; Python's built-in `hash()` of a string is randomized per process
+(`PYTHONHASHSEED`), so two servers disagree. And it must be **uniform**: 100,000 users in 100
+one-percent bins give a chi-square of 109.1 against a critical value of 148.3 (df 99, $p = 0.001$);
+a "hash" that sums the characters scores 3,168,479. The **unit** is a design choice: the account ID
+keeps a user consistent across devices, a device ID works before login, a tenant ID keeps a B2B
+customer's employees consistent with each other.
+
+**Monotone staged rollout.** A user is in iff $\text{bucket} < p$. The bucket never changes and
+$p$ only grows, so $\{b < 0.05\} \subseteq \{b < 0.20\}$: raising 5% to 20% adds users and never takes
+the feature away from one, and rolling back from 20% to 5% removes exactly the users added. The check
+raises 1→5→20→50→100% over 20,000 users and removes 0 at every step. The tempting mistake is to
+re-roll at each stage (the stage inside the hash): then a user in the old cohort stays with
+probability $p_{\text{new}}$, so a raise removes $p_{\text{old}}(1-p_{\text{new}})N$ users:
+$0.20 \times 0.50 \times 50{,}000 = 5{,}000$ for 20→50%, and `feature_flags.py` measures 5,083.
+Multi-variant flags follow the same rule: give each variant a fixed range of $[0, 1)$ and ramp an
+"eligible" percentage, because moving a boundary (50/50 → 60/40) reassigns the users in between.
+
+**A salt per flag.** With one hash for every flag, a 10% flag and another 10% flag pick the *same*
+10% of users: $P(B \mid A) = 100\%$, $\phi = 1$ (0.663 when B is at 20%). Every risky rollout lands on
+the same unlucky users and every experiment is confounded with every other (a metric moved by A
+shows up in B's results). With a per-flag salt, $P(B \mid A) = 10.23\%$ and $\phi = +0.002$, as
+independence predicts. LaunchDarkly's documentation describes the same recipe: the hash includes the
+flag key and a flag-specific salt with the context key, into 100,000 buckets. `validate` rejects a
+salt reused by two flags.
+
+![Feature flags](images/feature_flags.png)
+
+**What to look at:** top left, SHA-256 buckets sit inside the $\pm 3$ sd band around 1,000 users
+per bucket while the character-sum hash piles 41,712 users into one bucket. Top right, the users who
+*lose* the feature at each raise: 0 every time with a fixed bucket, 453 / 1,976 / 5,083 of 50,000 when
+each stage re-hashes (the closed form gives 475 / 2,000 / 5,000). Bottom left, flag A at 10%: with a
+salt, A's users are in B exactly as often as anyone (green on the grey diagonal); without one, B
+contains all of A as soon as B ≥ 10%. Bottom right, how fast a kill switch reaches 10,000 clients:
+polling every 30 s gives a uniform delay (mean 15 s, p99 29.7 s); push gives 0.2 s for most clients
+but a p99 of 58.6 s, because the 2% whose stream is down only learn on reconnect; push with a poll
+as backstop has p99 11.6 s and nobody later than 30 s. **The tail of the slowest client, not the
+median, is the kill switch's SLO.**
+
+**Distribution: getting config to the fleet.**
+
+| Option | How it works | Pros | Cons | Use when |
+|---|---|---|---|---|
+| **Poll** | SDK fetches every $P$ s with a version or ETag (`304 Not Modified` when unchanged) | Simple, cacheable, self-healing | Mean delay $P/2$; load $N/P$ (1,000,000 clients at 30 s = 33,333 req/s) | Most server-side SDKs; backstop for push |
+| **Push / stream** | Long-lived stream (SSE, gRPC, a watch on ZooKeeper/etcd-style stores) | Sub-second for connected clients | Tail set by disconnected clients; reconnect storms after an outage | Kill switches, fast experiments |
+| **Bake into the artifact** | Config shipped with the deploy | Reviewed, versioned and rolled out with the code | A change is a deploy | Rarely changed, risky settings |
+| **Remote evaluation** | Ask a flag service per decision | No rules on untrusted clients | A network call and a new critical dependency per request | Mobile/web clients; otherwise evaluate locally |
+
+**Last-known-good, or the data plane outlives the control plane.** The SDK sits on every request
+path, so it must never turn a control-plane problem into a data-plane outage. `FlagClient` (1)
+**validates before applying**: types, ranges, known operators, unique salts and a size limit; (2)
+**keeps its last valid config** when a payload is bad or the server is down; (3) **persists it to local
+disk and boots from it**, so a restart during a control-plane outage does not fall back to
+compiled-in defaults.
+
+```python
+def poll(self, now):
+    text = self.server.fetch(now)          # raises Unavailable: keep serving what we have
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        payload = None
+    if validate(payload):                  # any error: reject, keep the last-known-good
+        self.rejected += 1
+        return
+    if self.version == "defaults" or payload["version"] > self.version:
+        self._apply(payload, text)         # parse, swap, write to disk as the new LKG
+```
+
+`run_fleet` drives 20 clients through 130 minutes: 5%, then 20%, then a generator bug that publishes
+`percent: null` (the "blank fields" of the Google case in section 16) for 20 minutes, a fix at 50%, a
+30-minute control-plane outage with a fleet restart in the middle, and a kill switch. `FlagClient`:
+0 errors in 130,000 requests, 400 bad polls rejected, the restart boots from disk on the 50% config,
+the kill switch lands on every client within a minute. `NaiveClient` (same evaluator, no validation,
+no disk): 19,790 errors during the bad push (every request except the 1% that an employee rule
+answers before the rollout), and 20,000 requests on compiled-in defaults after the restart: half of
+your users see the feature vanish, and any flag whose safe value is not the default flips back. The
+same lesson with a database: Facebook's 2010 outage began with a configuration value that clients
+treated as invalid; each one tried to repair it by querying a database cluster, and errors made them
+delete cache keys and query again, a feedback loop the site had to be taken down to break (Robert
+Johnson, "More Details on Today's Outage", 2010). **The fallback for bad config must be cheap: keep
+the old value.**
+
+**Config is code; roll it out like code.** Keep flags and config in version control with review and
+an owner; validate in CI by running the *real* consumer on the new file (a type check alone passes
+an oversize file; the consumer's limit, as in Cloudflare's case, does not); then roll the change
+out in stages by cell with a bake time and automatic halt (section 10's math applies unchanged).
+Facebook's Configerator paper (SOSP 2015) describes the pipeline: review, CI, an automated canary
+that first deploys a config to a small set of production servers and compares their health, then
+the fleet; it reports a config canary catching a log spew on 20 servers and aborting. There is a
+tension: kill switches must be fast, general config must be slow. Resolve it by giving the fast
+path only one power, moving a flag *toward* a known-safe state (off, or a lower percentage), and
+sending everything else through the staged pipeline.
+
+```mermaid
+flowchart LR
+    Dev["Engineer edits flag<br/>in the config repo"] --> Review["Review + CI<br/>validate, run real consumer"]
+    Review --> Store["Config service<br/>versioned payloads"]
+    Store --> Canary["Stage 1: canary cell"]
+    Canary --> Waves["Stages 2..n: cells in waves<br/>bake time, auto-halt"]
+    Kill["Kill switch<br/>fast path, off only"] --> Store
+    Waves --> SDK["SDK in every service<br/>validate, evaluate locally"]
+    Canary --> SDK
+    SDK --> Disk[("Last-known-good<br/>on local disk")]
+    Disk --> SDK
+    SDK --> Log["Exposure log<br/>flag, variant, reason"]
+```
+
+**Flag debt.** $k$ independent boolean flags give $2^k$ code paths; nobody tests 1,024 combinations
+for 10 flags. Give every release flag an owner and an expiry, alert on flags at 100% for weeks, and
+delete the dead branch. Never reuse a flag: in 2012 Knight Capital repurposed a flag that had once
+activated its retired "Power Peg" code; one of eight servers had not received the new code, the flag
+woke Power Peg up there, and Knight lost more than \$460 million in about 45 minutes (SEC order,
+2013).
+
+**When not to use a flag.** Data and schema changes (a flag cannot un-write data; use expand/contract,
+section 12); security fixes (ship them, don't make them switchable); and a small team whose deploy
+and rollback already take five minutes. Exposure logging (who saw which variant, when, and why) and
+the statistics of reading an experiment belong to [`../observability/`](../observability/).
+
+## 14. Platforms and cost: containers, Kubernetes, serverless, FinOps
 
 **Platforms, briefly.** Containers package a service; **Kubernetes** schedules, restarts, scales and
 rolls them out, which makes the per-service operational floor uniform, at the price of a complex
@@ -680,14 +844,22 @@ most of the day: reserved capacity; idle most of the day: pay-per-use.
 responses (5.18 billion requests a month) at approximate list prices (vCPU-hour \$0.048, inter-AZ
 \$0.01/GB each direction, internet egress \$0.09/GB, storage \$0.10/GB-month; check current prices):
 
-| Line item | Modular monolith | 12 microservices | Arithmetic |
-|---|---|---|---|
-| Compute, business logic | \$1,402 | \$2,002 | 20 busy vCPU (2,000 x 10 ms); / 50% target = 40 vCPU x 730 h x \$0.048 |
-| Compute, RPC + sidecars | \$0 | \$961 | +9.6 busy vCPU (8 calls x 0.6 ms); 29.6 / 35% = 85 vCPU |
-| Cross-AZ traffic | \$0 | \$3,318 | 5.18e9 x 8 calls x 6 KB = 249 TB x 2/3 cross-AZ x \$0.02 |
-| Internet egress | \$13,997 | \$13,997 | 5.18e9 x 30 KB = 155.5 TB x \$0.09 |
-| Storage | \$500 | \$500 | 5 TB x \$0.10 |
-| **Total** | **\$15,898** | **\$20,778** | +31% for the same product |
+| Line item | Modular monolith | 12 microservices | 12 microservices, 50% target | Arithmetic |
+|---|---|---|---|---|
+| Compute, business logic | \$1,402 | \$2,002 | \$1,705 | 20 busy vCPU (2,000 x 10 ms); / 50% target = 40 vCPU x 730 h x \$0.048 |
+| Compute, RPC + sidecars | \$0 | \$961 | \$818 | +9.6 busy vCPU (8 calls x 0.6 ms); 29.6 / 35% = 85 vCPU; at 50%, 59.2 < the 72-vCPU floor (12 x 6) |
+| Cross-AZ traffic | \$0 | \$3,318 | \$3,318 | 5.18e9 x 8 calls x 6 KB = 249 TB x 2/3 cross-AZ x \$0.02 |
+| Internet egress | \$13,997 | \$13,997 | \$13,997 | 5.18e9 x 30 KB = 155.5 TB x \$0.09 |
+| Storage | \$500 | \$500 | \$500 | 5 TB x \$0.10 |
+| **Total** | **\$15,898** | **\$20,778** | **\$20,337** | +31% (+28% at equal utilization) for the same product |
+
+**The utilization assumption.** The monolith autoscales one big pool at a 50% CPU target. The 12
+services are assumed to average 35%, because each keeps its own headroom: N+1 replicas, spikes that
+don't cancel out across small pools, per-service autoscaling lag (`MICRO` in `service_graph.py`).
+That assumption is worth only \$440 of the \$4,880 premium. At an equal 50% target
+(`MICRO_EQUAL_UTIL`) the services need 59.2 vCPU, but the per-service floor of 12 x 6 = 72 vCPU binds,
+so compute is \$2,523 instead of \$2,963 and the premium is still \$4,439 (+28%): three quarters of it
+is cross-AZ traffic, which no utilization target touches.
 
 ![Cost breakdown](images/cost_breakdown.png)
 
@@ -700,7 +872,7 @@ costs \$648 a month at 1 req/s and \$64,800 at 100 req/s, versus a compute floor
 dollars in-process. Per-request pricing grows linearly forever; keep per-step services at per-job
 granularity. Put a monthly \$ figure with its arithmetic and the top three levers in every design doc.
 
-## 14. Architecture decision records
+## 15. Architecture decision records
 
 An **ADR** (Michael Nygard, 2011) is a short, immutable record per significant decision, stored with
 the code; a later ADR *supersedes* it. It stops teams from cargo-culting or blindly reversing
@@ -723,7 +895,7 @@ What makes it useful: *context* (the forces then), *consequences* (including the
 and a *revisit trigger*. Templates are in [`../principal/`](../principal/). Skip ADRs for reversible,
 local choices; write them for decisions that are expensive to reverse or cross team boundaries.
 
-## 15. Case studies
+## 16. Case studies
 
 ### Amazon: from a monolith to services and "you build it, you run it"
 
@@ -765,7 +937,7 @@ local choices; write them for decisions that are expensive to reverse or cross t
   consistent library versions and tests that replay recorded traffic; delivery isolation moved to a
   separate queuing system.
 - **Trade-off / what it cost:** one destination's bug can now affect the shared service.
-- **Lesson for your interviews:** "Per-entity services multiply the operational floor (section 13)
+- **Lesson for your interviews:** "Per-entity services multiply the operational floor (section 14)
   faster than they add value; isolate only where you need it."
 - **Source:** Alexandra Noonan, "Goodbye Microservices: From 100s of problem children to 1
   superstar", Segment engineering blog, 2018.
@@ -780,7 +952,7 @@ local choices; write them for decisions that are expensive to reverse or cross t
   running many copies; the team reported infrastructure costs reduced by over 90%.
 - **Trade-off / what it cost:** components can no longer scale independently.
 - **Lesson for your interviews:** "Per-step pricing at per-item granularity grows linearly with traffic
-  (section 13). Match orchestration granularity to the job, not the frame."
+  (section 14). Match orchestration granularity to the job, not the frame."
 - **Source:** Marcin Kolny, "Scaling up the Prime Video audio/video monitoring service and reducing
   costs by 90%", Prime Video Tech blog, 2023.
 
@@ -840,7 +1012,53 @@ local choices; write them for decisions that are expensive to reverse or cross t
   you trust the new side, and every phase must be reversible."
 - **Source:** Jacqueline Xu, "Online migrations at scale", Stripe blog, 2017.
 
-## 16. Principal-level lens
+### Outage: Google Cloud Service Control, June 2025: an unflagged code path met a policy push
+
+- **Context:** Service Control is the regional binary that checks authorization, policy and quota on
+  Google and Google Cloud API requests; it reads policies from regional Spanner tables whose metadata
+  is replicated globally almost instantly.
+- **Problem:** on May 29 a new quota-policy feature shipped through the usual region-by-region binary
+  rollout, but its code path was never exercised because only a policy change could trigger it; it
+  had no error handling for blank fields and was not feature-flag protected. On June 12 a policy
+  change with unintended blank fields replicated globally within seconds, the path hit a null
+  pointer, and Service Control crash-looped in every region: 503s across many Google Cloud products.
+  The prepared "red button" was rolled out within about 40 minutes, but in large regions such as
+  us-central1 restarting tasks overloaded the Spanner table (no randomized exponential backoff) and
+  full recovery there took about 2 h 40 min.
+- **What they did:** per the incident report: require changes to critical binaries to be feature-flag
+  protected and off by default, propagate globally replicated data incrementally with time to
+  validate, modularize Service Control to fail open, audit for randomized exponential backoff
+  (sections 10 and 13; the staged-rollout and LKG mechanics in `feature_flags.py` and `cells.py`).
+- **Trade-off / what it cost:** slower propagation of global policy data, and a flag per change to
+  carry and later delete.
+- **Lesson for your interviews:** "A staged binary rollout proves nothing about a path that only
+  config activates: the flag that guards the code and the data that triggers it each need their own
+  staged rollout."
+- **Source:** Google Cloud Service Health, incident report "Multiple GCP products are experiencing
+  Service issues", June 2025.
+
+### Outage: Cloudflare, November 2025: a generated feature file the proxy couldn't load
+
+- **Context:** Cloudflare's proxy reads a Bot Management "feature file" that is regenerated every
+  five minutes from a ClickHouse query and propagated to every machine on its network, so bot
+  detection reacts quickly to new threats.
+- **Problem:** a database permissions change made the query return duplicate rows; the file doubled in
+  size and exceeded the proxy's preallocated limit of 200 features, and the new FL2 proxy panicked on
+  the unhandled error, serving HTTP 5xx from 11:20 UTC. Because only part of the ClickHouse cluster
+  had been updated, good and bad files alternated every five minutes, which at first looked like an
+  attack.
+- **What they did:** stopped generating and propagating the bad file, manually inserted a known-good
+  file into the distribution queue and restarted the proxy (core traffic largely normal by 14:30, all
+  systems by 17:06); follow-ups include hardening ingestion of Cloudflare-generated configuration
+  "in the same way we would for user-generated input" and more global kill switches for features
+  (section 13: `validate` before apply, last-known-good on failure).
+- **Trade-off / what it cost:** validation and staged propagation slow a file whose purpose is to
+  react within minutes.
+- **Lesson for your interviews:** "Internally generated config is untrusted input: the consumer
+  validates it, refuses it and keeps serving the last known good version instead of crashing."
+- **Source:** Cloudflare blog, "Cloudflare outage on November 18, 2025".
+
+## 17. Principal-level lens
 
 | Topic | Senior | Staff | Principal |
 |---|---|---|---|
@@ -848,6 +1066,7 @@ local choices; write them for decisions that are expensive to reverse or cross t
 | Cross-service consistency | "Use a distributed transaction" | Saga with compensations, idempotency keys, outbox | Places the pivot deliberately; holds with TTLs plus reconciliation; moves boundaries so key invariants stay inside one aggregate |
 | Blast radius | Retries and health checks | Bulkheads, timeouts, circuit breakers, multi-AZ | Cells, shuffle sharding, rollout waves with a computed blast radius; invests in time-to-detect because it dominates the math |
 | Migration | Big-bang cutover | Dual write + backfill | CDC + versioned backfill + verification + shadow reads + reversible cutover, each phase shippable alone |
+| Releasing change | Deploy and hope; roll back with another deploy | Feature flags, percentage rollouts, a kill switch per risky feature | Config and flags held to the deploy pipeline's bar (validated, staged by cell, last-known-good in every client); flag debt budgeted and deleted |
 | Cost and org | Not mentioned | Instance counts; "each team owns a service" | \$ per month with arithmetic, egress and cross-AZ called out, unit economics; Conway's law used deliberately, on-call staffed |
 
 - **The question behind the question.** "Should we use microservices?" means "what is slowing this
@@ -861,12 +1080,17 @@ local choices; write them for decisions that are expensive to reverse or cross t
   takes one cell of 20." Then name the residual shared fate (router, control plane) and protect it
   with static stability: the data plane keeps serving on the last known configuration.
 - **Migrations are the job.** A target diagram without a phased, reversible path is half an answer.
-- **Lead with the dominant cost term.** The microservices premium in section 13 (about \$4,900 a month)
-  is noise next to one engineer and decisive at 100x; egress (\$14,000) dominated either way.
+- **Lead with the dominant cost term.** The microservices premium in section 14 (about \$4,900 a
+  month, \$4,400 even at equal CPU utilization) is noise next to one engineer and decisive at 100x;
+  egress (\$14,000) dominated either way.
+- **The config system is the biggest blast radius you own.** It touches every host in seconds, so
+  it gets the deploy pipeline's discipline (review, validation by the real consumer, staged rollout
+  by cell, automatic halt) plus a fast path that can only move flags toward safe, and every
+  consumer keeps its last-known-good config (section 13).
 - **Ownership is architecture.** Three new services are three new on-call duties; if the org can't
   staff them, the design is wrong.
 
-## 17. Practical tips, debugging and common interview mistakes
+## 18. Practical tips, debugging and common interview mistakes
 
 - **"p99 doubled after we split the service."** Count the sequential hops on the hot path and
   multiply by the per-hop tail probability (section 1): five hops with a 0.2% slow-hop rate put the
@@ -877,16 +1101,22 @@ local choices; write them for decisions that are expensive to reverse or cross t
   that finds sagas older than their deadline and drives them to a terminal state.
 - **Shadow reads show mismatches.** Classify them first: lag (the key has an unapplied change) vs
   real divergence (section 12). Alert only on the second.
+- **"Users say the new feature keeps appearing and disappearing."** The bucket isn't stable: a
+  per-request random number, a per-process `hash()`, a unit ID that changes (device vs account), or
+  a percentage that went down and up. Log the evaluation `reason` and bucket with every exposure
+  (section 13); the same user must get the same answer on every host.
+- **Two experiments "both" moved the same metric.** Check whether their flags share a salt (or no
+  salt): correlated cohorts confound them, $P(B \mid A) = 100\%$ instead of $P(B)$.
 - **Interview mistakes:** proposing microservices before knowing the team size; drawing a box per
   noun; "use a distributed transaction" across services; dual writes to a database and a queue; no
   answer for "what happens if this call times out?"; multi-region active-active with no conflict
   story; a migration with no rollback; cells with a shared database behind them.
 
-## 18. Interview check
+## 19. Interview check
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. Monolith vs modular monolith vs microservices?
+1. [Senior] Monolith vs modular monolith vs microservices?
    <details><summary>Answer</summary>
 
    A monolith is one deployable with in-process calls and usually one database. A modular monolith is
@@ -894,154 +1124,259 @@ Answer each one out loud in under two minutes, then open the answer.
    independently, own their data and talk over the network: independent deploys, scaling and
    isolation, paid for with latency, partial failure and no cross-service transactions.
 
+   **Follow-up:** You run a modular monolith; when should one module become a service? — When you
+   can name the force: its deploys are measurably blocked by others, it needs different hardware or
+   scaling (GPUs, 10x the traffic), a different security or reliability posture, or its failures
+   must be isolated. If it already owns its tables and is only called through its interface,
+   extraction is a strangler route plus a data migration (section 12); if not, fix that first,
+   in-process.
+
    </details>
-2. Ten services on the critical path at 99.9% each: request availability?
+2. [Senior] Ten services on the critical path at 99.9% each: request availability?
    <details><summary>Answer</summary>
 
    $0.999^{10} = 0.990045$: about 5,232 minutes down a year instead of 526. Cut required
    dependencies, add fallbacks that make them optional, move work off the synchronous path.
 
+   **Follow-up:** The ten services all share one database and one network. Does $a^n$ still hold? —
+   Their own failures overlap, so $a^n$ now overstates the downtime they cause; but the shared
+   database is a required node of every path and caps the request at its own availability. Model
+   shared dependencies as explicit nodes of the tree and spend there (replicas, cells, section 10),
+   not on the ten services.
+
    </details>
-3. Bounded context vs aggregate?
+3. [Senior] Bounded context vs aggregate?
    <details><summary>Answer</summary>
 
    A bounded context is a part of the domain with its own model and language, the natural unit for a
    service or team. An aggregate is a cluster of objects inside a context kept consistent in one
    transaction; invariants inside it are immediate, across aggregates eventual.
 
+   **Follow-up:** A transfer must debit one account and credit another atomically. Make both one
+   aggregate? — No: an aggregate spanning accounts serializes every transfer through one version.
+   Keep accounts as aggregates and model the transfer as a process (a saga with a pending state), or
+   make the journal entry the aggregate: one append-only double-entry record whose two legs commit
+   together, with balances as projections.
+
    </details>
-4. Conway's law and the inverse Conway maneuver?
+4. [Senior] Conway's law and the inverse Conway maneuver?
    <details><summary>Answer</summary>
 
    Systems copy the communication structure of the organization that builds them (Conway, 1968). The
    inverse maneuver shapes teams to match the desired architecture, e.g. one stream-aligned team per
    bounded context.
 
+   **Follow-up:** Your target architecture needs a platform team nobody wants to fund. What do you
+   do? — Make the cost of its absence visible: duplicated plumbing, incidents and lead time that
+   stream teams spend on the same problems. Start small (an enabling team, or a thin platform with
+   one internal customer and a product owner) and measure adoption; if the org still won't staff it,
+   simplify the architecture to what the org can own.
+
    </details>
-5. When synchronous calls, when events?
+5. [Senior] When synchronous calls, when events?
    <details><summary>Answer</summary>
 
    Sync for queries and commands whose result the user needs now; events for work after the response
    and for propagating state. Sync couples availability and latency; events decouple them at the cost
    of eventual consistency and a flow that is harder to see.
 
+   **Follow-up:** Product wants the order page to show 'payment confirmed' instantly, but payment is
+   async. — Show a pending state and push the result when the event lands (WebSocket or a short
+   poll), or authorize synchronously with a tight timeout and fall back to pending. Choose with the
+   p99 of the event lag in hand: it is a UX contract, not only a technical choice.
+
    </details>
-6. API gateway vs BFF vs service mesh?
+6. [Senior] API gateway vs BFF vs service mesh?
    <details><summary>Answer</summary>
 
    Gateway: the external entry point for TLS, auth, rate limits, routing. BFF: a per-client API owned
    by that client's team, aggregating backend calls. Mesh: sidecar proxies handling service-to-service
    mTLS, retries, timeouts and telemetry, configured by a control plane.
 
+   **Follow-up:** The mesh control plane is down for an hour. What still works? — If sidecars keep
+   their last-known-good config, existing routes, policies and mTLS keep working until certificates
+   expire or endpoints move; new deploys and scale-ups get no routes. So certificate lifetimes and
+   the data plane's LKG must outlast the control plane's worst outage (section 13).
+
    </details>
-7. Fowler's three kinds of event-driven architecture?
+7. [Senior] Fowler's three kinds of event-driven architecture?
    <details><summary>Answer</summary>
 
    Event notification (small event, consumers may call back), event-carried state transfer (event
    carries the state; consumers keep local copies), event sourcing (events are the source of truth).
 
+   **Follow-up:** Event notifications make 40 consumers call the producer back at once. Fix? — Carry
+   the fields consumers need in the event (event-carried state transfer) so they keep a local copy,
+   or serve callbacks from a cache or read replica, and add jitter to consumer reactions. The price
+   is duplicated data and a schema you must now version.
+
    </details>
-8. How does an event store prevent lost updates?
+8. [Senior] How does an event store prevent lost updates?
    <details><summary>Answer</summary>
 
    Append is a compare-and-set on the stream version; a stale writer gets a conflict, reloads,
    re-decides and appends again. In `event_sourcing.py`: 300 races, 0 overdrafts with the check, 300
    without.
 
+   **Follow-up:** One stream takes 500 appends a second and conflicts dominate. Now what? — The
+   aggregate is too hot: split it (sub-accounts, sharded counters), route all commands for a stream
+   through a single writer (a partition leader or actor) so conflicts can't happen, or use
+   commutative operations that need no version check.
+
    </details>
-9. What is CQRS and what problem does it introduce?
+9. [Senior] What is CQRS and what problem does it introduce?
    <details><summary>Answer</summary>
 
    Separate write models (aggregates) from read models (projections per query, built from events).
    Read models lag, so authors may not see their writes: return state from the command, wait for the
    projection checkpoint to pass the write's position, or read the write model.
 
+   **Follow-up:** A projection bug wrote wrong balances for a week. Recover. — Fix the code, rebuild
+   a new projection from position 0 next to the old one, compare, then switch reads (blue/green);
+   the log is the source of truth, so nothing is lost. Know the rebuild time in advance (log length
+   / events per second), because it is your recovery time.
+
    </details>
-10. How do snapshots change replay cost; how do you pick the interval?
+10. [Staff] How do snapshots change replay cost; how do you pick the interval?
     <details><summary>Answer</summary>
 
     A load costs $k$ applies without snapshots, about $N/2$ with one every $N$ events. Work per event
     $r N/2 + C/N$ is minimized at $N^* = \sqrt{2C/r}$ (10 for $C = 50$, $r = 1$). Short streams need none.
 
+    **Follow-up:** You change the aggregate's state shape. What happens to existing snapshots? —
+    Snapshots are a cache: version them and drop or migrate them on load, falling back to a full
+    replay. If a snapshot ever becomes the source of truth, a schema change becomes a data
+    migration.
+
     </details>
-11. How do you evolve event schemas in an immutable log?
+11. [Senior] How do you evolve event schemas in an immutable log?
     <details><summary>Answer</summary>
 
     Add only optional fields, never change a field's meaning (new event type instead), upcast old
     versions on read with pure per-event functions, copy-transform the store for big changes, and
     version published events like an API.
 
+    **Follow-up:** A consumer needs a breaking change to a published event. Roll it out. — Publish
+    v2 next to v1 (a new topic or a version field), move consumers one at a time with a deadline,
+    watch who still reads v1, then stop producing it: expand/contract (section 12) applied to
+    events, with a schema registry enforcing compatibility.
+
     </details>
-12. How do you erase a user's personal data in an event-sourced system?
+12. [Principal] How do you erase a user's personal data in an event-sourced system?
     <details><summary>Answer</summary>
 
     Keep PII out of events (references to a deletable store) or crypto-shred: per-subject keys, delete
     the key. Projections must drop decrypted copies, and key backups need the same retention rule.
 
+    **Follow-up:** The key vault is backed up nightly with 35-day retention. Are you compliant? —
+    Only if the deadline allows it: the deleted key lives in backups for 35 days. Either fit backup
+    retention inside the legal window or back keys up separately with per-key tombstones that a
+    restore replays, so restoring a backup never resurrects a forgotten key.
+
     </details>
-13. Why not two-phase commit across microservices?
+13. [Staff] Why not two-phase commit across microservices?
     <details><summary>Answer</summary>
 
     Every participant must support prepare/commit, locks are held across round trips, it blocks if the
     coordinator dies after prepare, and third parties (card processors) don't offer it. Sagas trade
     isolation for availability and autonomy.
 
+    **Follow-up:** Two services share one Postgres cluster. Why not one local transaction across
+    them? — It works, and it fuses them back into one service: shared schema changes, locks and
+    load. If the invariant is that tight, merge them or give the invariant one owner; otherwise use
+    a saga.
+
     </details>
-14. Compensatable, pivot, retriable: where does the payment go?
+14. [Staff] Compensatable, pivot, retriable: where does the payment go?
     <details><summary>Answer</summary>
 
     Compensatable steps can be semantically undone; the pivot is the go/no-go point; retriable steps
     follow it and must eventually succeed. The charge is usually the pivot, with reversible holds before
     it so confirmations after it can't fail for business reasons.
 
+    **Follow-up:** A compensation fails because the refund API is down for an hour. Now what? —
+    Compensations are retriable steps: retry with backoff and the same idempotency key, alert after
+    a deadline, and expose the state ('refund pending') to users and support. Design them so they
+    cannot fail for business reasons.
+
     </details>
-15. Choreography or orchestration for a five-step order flow?
+15. [Staff] Choreography or orchestration for a five-step order flow?
     <details><summary>Answer</summary>
 
     Orchestration: an explicit flow with timeouts, compensations, visibility and an owner. Choreography
     suits 2–3 stable steps; beyond that the implicit flow is hard to change and debug.
 
+    **Follow-up:** The orchestrator is on the critical path of every order. How is it not the new
+    SPOF? — Partition saga state by saga ID, keep the log on a replicated store, make workers
+    stateless so any can resume any saga, and run one per cell. It becomes tier-0 and needs at least
+    the SLO of checkout itself.
+
     </details>
-16. The orchestrator crashes right after sending "charge card". What happens?
+16. [Staff] The orchestrator crashes right after sending "charge card". What happens?
     <details><summary>Answer</summary>
 
     A new orchestrator rebuilds state from the log, sees `step_started` without `step_done`, and
     re-sends the charge with the same idempotency key: the payment service returns the stored result
     or executes it now. Exactly one charge. The check crashes after each of 23 log positions.
 
+    **Follow-up:** The provider's idempotency keys expire after 24 h and your orchestrator was down
+    for two days. — Don't blindly re-send: first query the provider by your own reference (the order
+    ID in the charge metadata) to learn whether the charge happened, then decide. Outages longer
+    than any key TTL need reconciliation, not retries.
+
     </details>
-17. Reserving a room times out three times. Compensate?
+17. [Staff] Reserving a room times out three times. Compensate?
     <details><summary>Answer</summary>
 
     Yes: the outcome is unknown, so cancel with the same key. Cancel is idempotent and leaves a
     tombstone if the reservation never arrived, so a late reserve is refused. A definitive "sold out"
     needs no compensation.
 
+    **Follow-up:** The cancel reaches the hotel before the delayed reserve. What prevents a ghost
+    booking? — The tombstone: a cancel on an unknown key is recorded, so the late reserve with that
+    key is refused. Tombstones need a TTL longer than any message delay, or the ghost comes back
+    after they expire.
+
     </details>
-18. What is a semantic lock and what must come with it?
+18. [Staff] What is a semantic lock and what must come with it?
     <details><summary>Answer</summary>
 
     A visible "pending" marker from a compensatable step (a hold). It needs a TTL or reconciliation
     job so a lost saga can't lock inventory forever, and a policy for readers (wait, fail, or treat as
     taken).
 
+    **Follow-up:** Holds expire after 15 minutes but some payments take 20. What breaks? — The seat
+    can be sold between expiry and the charge. Have the live saga heartbeat to extend its hold, or
+    re-check and re-reserve just before the pivot and refund if that fails; set the TTL from the
+    p99.9 saga duration, not the mean.
+
     </details>
-19. What does a durable execution engine do, and what does it require?
+19. [Staff] What does a durable execution engine do, and what does it require?
     <details><summary>Answer</summary>
 
     It records activity results and timers in an event history and, after a crash, replays the
     workflow code against it. Workflow code must be deterministic (no direct clocks, randomness or
     I/O) and versioned when it changes under running instances.
 
+    **Follow-up:** You must change workflow code while 100,000 instances are mid-flight. — Version
+    the code: new instances take the new branch, running ones replay the old one (a version marker
+    recorded in their history), or old instances drain on old workers. Delete the old branch only
+    when no history can replay it.
+
     </details>
-20. Why is a dual write to a database and a broker wrong?
+20. [Staff] Why is a dual write to a database and a broker wrong?
     <details><summary>Answer</summary>
 
     A failure between the writes leaves them inconsistent with no record. Use a transactional outbox
     or CDC. In `migration.py`, dual writes with 1% failures lose 27 writes and leave 9 keys divergent.
 
+    **Follow-up:** After a crash the outbox relay publishes an event twice. Bug? — No, that is the
+    contract: the outbox is at-least-once, so consumers dedupe by event ID or apply idempotently.
+    End-to-end exactly-once needs the consumer's state change and its dedupe record in one
+    transaction.
+
     </details>
-21. Migrate a 2 TB table to a new database with no downtime.
+21. [Principal] Migrate a 2 TB table to a new database with no downtime.
     <details><summary>Answer</summary>
 
     Snapshot at LSN $s$; tail CDC from $s$; backfill with version-conditional writes and tombstones;
@@ -1049,31 +1384,52 @@ Answer each one out loud in under two minutes, then open the answer.
     with a brief freeze and drained lag; reverse CDC for a rollback window; contract. Throttle the
     backfill and go tenant by tenant or cell by cell when possible.
 
+    **Follow-up:** Halfway through, product wants a schema change on the new store. Accept? — Not
+    mid-flight: verification needs old and new to mean the same thing. Finish to a verified cutover
+    with the same logical schema, then run the change as its own expand/contract; if it truly can't
+    wait, put it in the transform with its own verification and rollback.
+
     </details>
-22. Waves of 1/2/4/6/7 of 20 cells, 60 minutes apart, mean time-to-detect 30 minutes: expected
+22. [Principal] Waves of 1/2/4/6/7 of 20 cells, 60 minutes apart, mean time-to-detect 30 minutes: expected
     tenants hit by a bad deploy?
     <details><summary>Answer</summary>
 
     $\sum_i w_i e^{-a_i/D} = 0.05 + 0.1e^{-2} + 0.2e^{-4} + 0.3e^{-6} + 0.35e^{-8} \approx 6.8\%$, vs
     100% all at once. With a 240-minute mean time-to-detect it is about 52%: detection matters most.
 
+    **Follow-up:** The bug hits only 1% of requests in a cell, so detection is slow. What helps
+    most? — Shrink $D$: alert on cell-relative error rates, compare the new cell against an old one
+    statistically (canary analysis), and drive synthetic traffic through the risky path; then
+    lengthen only the first bake. More waves without a smaller $D$ barely help (52% exposed at $D =
+    240$ min).
+
     </details>
-23. Shuffle sharding, 100 workers, 5 per tenant: who does a poison tenant take down?
+23. [Staff] Shuffle sharding, 100 workers, 5 per tenant: who does a poison tenant take down?
     <details><summary>Answer</summary>
 
     Fully down: $1/\binom{100}{5} \approx 1.3 \times 10^{-8}$ of tenants. About 23% share at least one
     worker and survive if clients retry on their other workers.
 
+    **Follow-up:** Random shards can make two big tenants share 4 of 5 workers. Can you do better? —
+    Yes: place tenants under a maximum-pairwise-overlap constraint (re-draw candidates that share
+    too many workers with existing big tenants), and give the very largest tenants their own cell.
+    Random placement is fine for the average tenant; the constraint protects the ones that matter.
+
     </details>
-24. Active-active with LWW: how many writes do you lose on a hot key?
+24. [Staff] Active-active with LWW: how many writes do you lose on a hot key?
     <details><summary>Answer</summary>
 
     At rate $\lambda$ per region and delay $d$: $2\lambda^2 d$ concurrent pairs per second and
     $2\lambda(1 - e^{-\lambda d})$ lost writes per second; about 2,600 an hour at 2 writes/s and
     100 ms. Use single-home per key, CRDTs or synchronous writes where losses are unacceptable.
 
+    **Follow-up:** Region clocks are 300 ms apart. What does LWW do now? — The fast-clock region
+    wins concurrent writes and can even beat a causally later write from the other region (the later
+    write carries the older timestamp and is dropped). Use hybrid logical clocks or version vectors
+    to detect concurrency, or single-home the key.
+
     </details>
-25. (Principal) The CTO wants to "move to microservices" next year for a 150-engineer monolith.
+25. [Principal] The CTO wants to "move to microservices" next year for a 150-engineer monolith.
     <details><summary>Answer</summary>
 
     Measure what hurts first (deploy lead time, change failure rate, cross-team incidents, scaling hot
@@ -1081,45 +1437,151 @@ Answer each one out loud in under two minutes, then open the answer.
     extract only modules with a named force, each via a strangler-fig route, CDC data migration and a
     rollback plan; budget platform work, on-call and the cost premium; define success metrics upfront.
 
+    **Follow-up:** Six months in, two services are extracted and deploy lead time hasn't moved. —
+    Ask whether the bottleneck was ever the architecture: if lead time is dominated by flaky tests,
+    review queues or a shared release train, extraction can't move it. Re-measure, fix the dominant
+    term and pause further extractions; sunk cost is not a reason to continue.
+
+    </details>
+26. [Staff] You raise a rollout from 5% to 20%. Which users get the feature, and how do you guarantee
+    that nobody who had it loses it?
+    <details><summary>Answer</summary>
+
+    Bucket each user once: $b = \text{hash}(\text{flag salt}, \text{user ID})$ mapped to $[0, 1)$ with
+    a stable hash (SHA-256, never a per-process `hash()` or a per-request random number), and serve the
+    feature iff $b < p$. The bucket never changes, so $\{b < 0.05\} \subseteq \{b < 0.20\}$: the raise
+    adds the users with $0.05 \le b < 0.20$ and removes nobody (0 in the check). Re-hashing at each
+    stage would remove $p_{\text{old}}(1 - p_{\text{new}})N$ users, 5,083 of 50,000 for 20→50%. Salt
+    per flag so two flags' cohorts are independent: $P(B \mid A) = 10.2\%$ with salts, 100% without.
+
+    **Follow-up:** Users see different variants on their phone and their laptop. Why, and what changes?
+    — The randomization unit is the device or an anonymous ID instead of the account. Hash the account
+    ID once the user is logged in, and decide what happens at login (keep the pre-login variant for the
+    session, or accept the switch and exclude those users from the experiment's analysis).
+
+    </details>
+27. [Principal] A config push took the whole fleet down in 90 seconds. Redesign how config reaches
+    production.
+    <details><summary>Answer</summary>
+
+    Config is code: version control, review, an owner, and CI that runs the *real* consumer on the
+    new file. Roll it out like a deploy: a canary cell, then waves by cell with bake time and an
+    automatic halt on health signals (section 10's math), never global replication in seconds. Every
+    consumer validates before applying, keeps the last-known-good config in memory and on disk, and
+    boots from disk when the control plane is down (`FlagClient`: 0 errors through a bad push; the
+    naive client: 19,790). Guard new code paths with flags that default to off (Google, 2025) and
+    treat generated config as untrusted input (Cloudflare, 2025). Keep a fast emergency path that can
+    only move flags toward safe, and drill it.
+
+    **Follow-up:** The emergency kill switch is distributed by the same config system that is broken.
+    Now what? — It must not be: give the kill path an independent channel (a small separate store, or
+    a file the SDK checks first that the host-management system can write), with its own drills. With
+    static stability the data plane keeps its last config while the control plane is down, and the
+    kill path still works.
+
     </details>
 
-## 19. Exercises
+## 20. Exercises
 
 1. **Break it (event store).** In `EventStore.append`, delete the `expected_version != current`
-   comparison. Predict which checks fail (the stale-append check and the optimistic-concurrency check:
-   races now overdraw, like the negative control) and run `architecture_check.py`.
+   comparison. Predict which checks fail and why, then run `architecture_check.py`.
+
+   <details><summary>Observed</summary>
+
+   The stale-append check and the optimistic-concurrency check fail: racing withdrawals now overdraw,
+   exactly like the negative control.
+
+   </details>
+
 2. **Break it (saga).** In `Orchestrator.resume`, compensate only steps in `s.done` instead of
-   `s.started`. Predict which invariant breaks under lost responses (a reservation that executed but
-   timed out is never cancelled: a leaked hold) and confirm with the saga checks.
+   `s.started`. Predict which invariant breaks under lost responses, then confirm with the saga checks.
+
+   <details><summary>Observed</summary>
+
+   A reservation that executed but whose response was lost is never cancelled: a leaked hold, so the
+   invariant "a compensated trip holds no seat or room" fails.
+
+   </details>
+
 3. **Break it (migration).** In `run_cdc`, make the backfill write blindly (`new.put` instead of
-   `new.put_if_newer`). Predict whether any check fails. (None does: `verify_and_repair` silently
-   repairs the stale keys, 91 of them for seed 5; print `r.repaired`.) Then also disable the
-   `verify_and_repair` call and watch four migration checks fail. A non-zero repair count is a bug
-   report, not a success.
-4. **Choreography.** Implement the booking saga as choreography: each service subscribes to the
+   `new.put_if_newer`). Predict whether any check fails. Then also disable the `verify_and_repair`
+   call and predict again.
+
+   <details><summary>Observed</summary>
+
+   With only the blind backfill, no check fails: `verify_and_repair` silently repairs the stale keys
+   (91 of them for seed 5; print `r.repaired`). Disable the repair too and four migration checks
+   fail. A non-zero repair count is a bug report, not a success.
+
+   </details>
+
+4. **Break it (feature flags).** In `FlagClient.poll`, delete the `if validate(payload):` block so
+   the client applies whatever parses (what many hand-rolled SDKs do). Predict which check fails and
+   what lands on the client's disk during the bad push.
+
+   <details><summary>Observed</summary>
+
+   The last-known-good check fails: 19,790 errors and 20,000 requests served by the bad version 3,
+   the same numbers as the naive client. The restart at minute 80 still boots cleanly only because
+   version 4 overwrote the bad file on disk at minute 60; had the outage started during the bad push,
+   every restarted client would have booted from the bad config. Validation must come before
+   persistence.
+
+   </details>
+
+5. **Choreography.** Implement the booking saga as choreography: each service subscribes to the
    previous event and emits the next; compensation is triggered by failure events. Reuse
    `check_invariants` and count how many places know the full flow.
-5. **Hold TTLs.** Give holds an expiry and add a reconciliation sweep that cancels expired holds of
+6. **Hold TTLs.** Give holds an expiry and add a reconciliation sweep that cancels expired holds of
    non-terminal sagas. Make the "no durable log" variant pass the invariant check *eventually* and
    measure seat-minutes wasted as a function of the TTL.
-6. **Projection lag and read-your-writes.** Make projections asynchronous (process N events per tick)
+7. **Projection lag and read-your-writes.** Make projections asynchronous (process N events per tick)
    and add a `wait_for(position)` API. Add a check that a client that waits for its write's position
    always reads its own write.
-7. **Per-tenant migration.** Extend `CellRouter.move` to drive `migration.run_cdc` for one tenant's
+8. **Per-tenant migration.** Extend `CellRouter.move` to drive `migration.run_cdc` for one tenant's
    keys and flip the pointer only after verification; check no write is lost while 20 tenants move.
-8. **Cost lever.** Add a CDN with hit ratio $h$ to `monthly_bill` (egress cost x $(1-h)$ plus a CDN
+9. **Cost lever.** Add a CDN with hit ratio $h$ to `monthly_bill` (egress cost x $(1-h)$ plus a CDN
    price per GB) and same-AZ routing for internal calls. Find the hit ratio at which the microservices
    bill drops below today's monolith bill.
-9. **Design: payment ledger.** Write a one-page design (template in [`../principal/`](../principal/))
-   for a ledger service with event sourcing, double-entry invariants inside one aggregate, a refund
-   saga with a payment provider that has no idempotency keys of its own, and a migration from a
-   mutable `balances` table. Compare with [`../interviews/17-payment-system.md`](../interviews/17-payment-system.md).
-10. **Design: cells for a CI platform.** Design the cell layout of a GitHub-Actions-like platform
+10. **Multi-variant flags and sample-ratio mismatch.** Extend `Flag` with weighted variants, each
+    owning a fixed range of $[0, 1)$, plus an "eligible" percentage. Add checks that (a) ramping
+    eligibility from 10% to 50% never moves a user between variants, (b) re-weighting 50/50 to
+    60/40 by moving the boundary reassigns exactly 10% of eligible users, and (c) a chi-square test
+    on the observed variant counts flags a deliberately biased assignment (a sample-ratio mismatch).
+11. **Design: payment ledger.** Write a one-page design (template in [`../principal/`](../principal/))
+    for a ledger service with event sourcing, double-entry invariants inside one aggregate, a refund
+    saga with a payment provider that has no idempotency keys of its own, and a migration from a
+    mutable `balances` table. Compare with
+    [`../interviews/17-payment-system.md`](../interviews/17-payment-system.md).
+
+    Success criteria:
+    - Names the aggregate that holds the double-entry invariant and shows why a transfer is one
+      append, with the expected conflict rate at peak (appends/s per stream).
+    - The refund saga names its pivot, every compensation, and how a lost response is resolved
+      without provider idempotency keys (query by your own reference before retrying).
+    - The migration from `balances` is phased (snapshot at an LSN, versioned backfill, verify,
+      shadow reads, reversible cutover) with a rollback plan for each phase.
+    - States the monthly cost of the event store at your volume, with the arithmetic.
+    - Scores >= 3 on each signal of
+      [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
+12. **Design: cells for a CI platform.** Design the cell layout of a GitHub-Actions-like platform
     ([`../interviews/28-ci-cd-platform.md`](../interviews/28-ci-cd-platform.md)): what is in a cell,
     what is global, how a tenant is placed and moved, and the expected blast radius of a bad runner
     image rolled out in waves.
 
-## 20. Resources
+    Success criteria:
+    - Lists exactly what is global (router, identity, billing) and how each global piece survives a
+      control-plane outage (static stability, last-known-good).
+    - Computes the expected share of tenants hit by a bad runner image with `expected_blast` for
+      your wave plan and two values of the mean time-to-detect, within 2x of the closed form.
+    - Gives cell size and count with the arithmetic (jobs/s per cell, runners per cell) and the
+      cost of the per-cell fixed overhead in \$/month.
+    - Describes moving a large tenant between cells with no lost job (section 12's recipe) and a
+      rollback plan.
+    - Names the trade-off accepted (cross-cell features, rebalancing cost) and when you would not
+      use cells.
+
+## 21. Resources
 
 - Garcia-Molina and Salem, *Sagas*, SIGMOD 1987.
 - Pat Helland, *Life beyond Distributed Transactions: an Apostate's Opinion*, CIDR 2007.
@@ -1138,3 +1600,12 @@ Answer each one out loud in under two minutes, then open the answer.
 - Uber Engineering, *Introducing Domain-Oriented Microservice Architecture*, 2020.
 - Jacqueline Xu, *Online migrations at scale*, Stripe, 2017.
 - Temporal documentation (workflows, activities, determinism): https://docs.temporal.io/
+- Pete Hodgson, *Feature Toggles (aka Feature Flags)*, martinfowler.com, 2017.
+- Chunqiang Tang et al., *Holistic Configuration Management at Facebook*, SOSP 2015 (Configerator,
+  Gatekeeper, canaried config changes).
+- LaunchDarkly documentation, *Percentage rollouts* (hashing with a per-flag salt into 100,000
+  buckets).
+- Google Cloud, incident report for the 12 June 2025 Service Control outage, Google Cloud Service
+  Health; Cloudflare, *Cloudflare outage on November 18, 2025*; Robert Johnson, *More Details on
+  Today's Outage*, Facebook Engineering, 2010.
+- U.S. SEC, *In the Matter of Knight Capital Americas LLC*, Release No. 34-70694, 2013.

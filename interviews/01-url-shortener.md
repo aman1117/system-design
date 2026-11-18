@@ -74,10 +74,22 @@ $2^{40} = 1.1 \times 10^{12}$ codes, i.e. $1.1 \times 10^{12} / 36.5 \times 10^9
 - **Link storage:** a row is ~200 B (code, URL, owner, timestamps, status, URL hash); with engine overhead and the owner index budget 500 B: $10^8 \times 500\ \text{B} = 50$ GB/day $= 18.3$ TB/year, **55 TB/year with 3 replicas**, 550 TB after 10 years.
 - **Redirect bandwidth:** a 302 is ~500 B: $350{,}000 \times 500\ \text{B} = 175$ MB/s $= 1.4$ Gb/s at peak. Trivial.
 - **Click events:** ~200 B each (code, time, IP prefix, UA class, referrer, country): $10^{10} \times 200\ \text{B} = 2$ TB/day $= 730$ TB/year, **40x the link data**.
-- **Cache:** clicks are Zipf over links and skewed to recent ones. If the last 30 days' links ($3 \times 10^9$) take most clicks and their top 20% take ~80% of those: $0.2 \times 3 \times 10^9 \times 300\ \text{B} = 180$ GB. The cost model in [`caching/`](../caching/) section 12 puts the RAM + database optimum at ~20–30% of a Zipf catalogue, so 180 GB per region is a sound start.
-- **Redirect servers** (per region, `servers_needed` in [`estimation/estimate.py`](../estimation/estimate.py)): 20,000 redirects/s per instance on the hit path, 70% utilization: $\lceil 350{,}000 / 14{,}000 \rceil = 25$; survive losing 1 of 3 zones: $3 \times \lceil 25/2 \rceil = 39$; N+2 = **41**.
-- **Cache nodes:** 180 GB / 64 GB = 3 for memory; 350,000 gets/s at 70,000 per node = 5 for throughput; x2 replicas = **~10**.
-- **Link store:** misses are ~17,500 reads/s plus 3,500 writes/s, small; **storage drives node count**: 55 TB/year at ~4 TB usable per node = **14 nodes in year 1**, +14 per year.
+- **Cache (the hit ratio follows from the sizing):** clicks are Zipf over links and skewed to
+  recent ones. Assume ~90% of clicks go to links created in the last 30 days
+  ($3 \times 10^9$ links) and, within those, the top 20% get ~80% of the clicks (80/20). Caching
+  that top 20% costs $0.2 \times 3 \times 10^9 \times 300\ \text{B} = 180$ GB and hits
+  $0.9 \times 0.8 \approx 72\%$ of requests; the in-process L1 (section 6.3) and the older links
+  that are still hot (LRU keeps what is requested, not what is new) lift that to **~75%**.
+  Doubling the cache to 360 GB (the top 40%, ~88% of recent clicks under the same 80/20 skew)
+  buys only ~5 more points.
+- **Deployment: three regions from year 1.** A 99.99% redirect target for links printed on
+  paper, and a redirect hop whose cost is network RTT rather than server time (section 6.2), rule
+  out one region. Size each
+  region for the global peak divided by the regions that survive one regional failure:
+  $350{,}000 / 2 = $ **175,000 redirects/s per region** (~117,000 on a normal day).
+- **Redirect servers** (per region, `servers_needed` in [`estimation/estimate.py`](../estimation/estimate.py)): 20,000 redirects/s per instance on the hit path, 70% utilization: $\lceil 175{,}000 / 14{,}000 \rceil = 13$, N+2 = **15 per region** (5 per zone), **45 in total**. No extra zone-loss factor: on a normal day a zone loss leaves 10 instances carrying 117,000/s at 58%, because the region-loss headroom already covers it; a region loss *plus* a zone loss runs 175,000/s on 10 instances at 88%, survivable for an incident.
+- **Cache nodes** (per region): 180 GB / 64 GB = 3 for memory; 175,000 gets/s at 70,000 per node = 3 for throughput; x2 replicas = **6 per region, 18 in total**.
+- **Link store** (per region, a full copy each): misses are ~25% of 175,000 = **~44,000 reads/s** at the design peak (~29,000 normally) plus 3,500 writes/s. At ~5,000 point reads/s per node (the database node of the [`caching/`](../caching/) section 12 cost model) that is 9 nodes, but **storage drives node count**: 55 TB/year at ~4 TB usable per node = **14 nodes per region in year 1** (42 in total), +14 per region per year, and those serve ~70,000 reads/s. So the cache is sized for latency and the hot set, not to relieve the store: a bigger cache saves no store node while bytes, not reads, set the store's size.
 
 **So what.** Seven characters last decades: don't debate 6 vs 8. Minting at 3,500/s is easy: no
 Snowflake service needed. The redirect path is read-heavy and cacheable, so the design centres on
@@ -132,7 +144,7 @@ interstitial (200 + HTML) for suspicious-but-unconfirmed destinations.
 
 | Access pattern | Peak rate | Key | Store |
 |---|---|---|---|
-| Resolve code → URL | 350,000/s (~17,500/s reach the store) | `code` | L1 → cache → link store |
+| Resolve code → URL | 350,000/s globally, ≤ 175,000/s per region (~25% reach the store: ≤ 44,000/s per region) | `code` | L1 → cache → link store |
 | Create (insert if absent) | 3,500/s | `code` | Link store, conditional put |
 | List my links, newest first | ~100/s | `(owner_id, created_at desc)` | Owner index |
 | Allocate a counter block | < 1/s | single row | etcd / consensus-backed row |
@@ -306,7 +318,7 @@ servers) absorbs 44% of all reads and brings max/mean to 1.25.
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | Bigger cache nodes | Scale the hot shard up | Simple | One key is still one NIC and one core | Never alone |
-| **In-process L1** | Each redirect server keeps the hottest ~10,000 codes for 1–5 s | 50,000 clicks/s → 41 servers / 5 s = **8 cache reads/s** | Up to 5 s staleness after a takedown (covered by the blocklist below) | **Always**: mappings almost never change |
+| **In-process L1** | Each redirect server keeps the hottest ~10,000 codes for 1–5 s | 50,000 clicks/s → 45 servers / 5 s = **9 cache reads/s** | Up to 5 s staleness after a takedown (covered by the blocklist below) | **Always**: mappings almost never change |
 | Hot-key replication | `code#0..#7` on 8 shards, read a random copy | 8x spread | Every invalidation touches 8 copies | If L1 is not enough |
 | **Coalescing + leases** | Concurrent misses share one fetch per server; the cache grants one fill lease per key | One store read per server, one fill fleet-wide | Waiters see the fetch latency | **Always** |
 
@@ -367,8 +379,10 @@ tells the redirect service its **home region**; on a miss it reads from the home
 cross-region RTT, only for brand-new links) before answering 404 or negative-caching. Aliases use
 a synchronous cross-region conditional put (they are rare).
 
-**Roadmap.** Year 1: one region. Year 2: second region (local reads, homed writes). Year 3: cold
-tiering, 8-character codes. Only the code format is irreversible, so decide it on day 1.
+**Roadmap.** Year 1: three regions with local reads and homed writes (the deployment sized in
+section 2). Year 2: edge caching for viral codes and cold tiering of links unclicked for a year.
+Later: 8-character codes when the 40-bit counter nears exhaustion (~30 years at today's rate, ~3
+at 10x). Only the code format is irreversible, so decide it on day 1.
 
 ## 8. Reliability and failure modes
 
@@ -379,9 +393,9 @@ tiering, 8-character codes. Only the code format is irreversible, so decide it o
 | Store partition unavailable | Per-partition errors | Serve from cache (24 h TTL) and L1 | Old links work; uncached ones fail |
 | Allocator (etcd) down | CAS errors | Current + prefetched block cover minutes | None |
 | Kafka slow or down | Producer buffer depth | Drop and count events, never block; backfill from LB logs | Analytics gap only |
-| Region down | Probes, error rate | GeoDNS/anycast shift; replicated links serve elsewhere | Links from that region's last second 404 until recovery |
+| Region down | Probes, error rate | GeoDNS/anycast shift; the two surviving regions are sized for the global peak (section 2); replicated links serve elsewhere | Links from that region's last second 404 until recovery |
 | Bad redirect deploy | Canary SLO burn | Progressive rollout, auto-rollback ([`reliability/`](../reliability/) section 13) | Canary slice only |
-| Permutation key lost | Valid codes fail the filter | Key in a KMS with backups, versioned per block | Catastrophic: protect it like the database |
+| Permutation key lost | KMS decrypt fails at startup; the filter cannot load | Key in a KMS with backups, versioned per block; on loss, disable the filter for that key version (negative caching and per-IP 404 limits carry the probes) and mint new blocks under a new key version (the conditional put catches any collision) | Existing links keep working: a redirect looks up the code string itself, so only minting and the validity filter under that key version are affected |
 | Malicious link goes viral | Reports, scanners | Blocked-codes broadcast + versioned tombstone; 60 s browser TTL | Warning page within ~1 minute |
 
 ## 9. Security, privacy and abuse
@@ -416,22 +430,23 @@ events. Page on multi-window burn rates ([`observability/slo.py`](../observabili
 
 ## 11. Cost
 
-Approximate on-demand list prices (labelled assumptions): 4-vCPU instance ~\$100/month; 64 GB
-cache node ~\$300/month; SSD-backed KV storage ~\$0.10/GB-month including instances; object storage
-~\$0.023/GB-month; egress ~\$0.05/GB at volume; CDN ~\$0.01 per 10,000 HTTPS requests.
+Approximate on-demand list prices: the [cheat sheet's](README.md) canonical prices (4-vCPU VM
+~\$140/month, cache RAM ~\$10/GB-month all-in, tiered internet egress from \$0.09/GB, object
+storage ~\$0.023/GB-month) plus this doc's own labelled assumptions: SSD-backed KV storage
+~\$0.10/GB-month including its instances; CDN ~\$0.01 per 10,000 HTTPS requests.
 
 | Item | Arithmetic | \$/month |
 |---|---|---|
-| Redirect fleet, 3 regions | 41 x 3 x \$100 | 12,300 |
-| Cache, 3 regions | 10 x 3 x \$300 | 9,000 |
+| Redirect fleet, 3 regions | 15 x 3 = 45 x \$140 | 6,300 |
+| Cache, 3 regions | 6 x 3 = 18 nodes x 64 GB x \$10 | 11,500 |
 | Link store, year 1, full copy per region | 55 TB x 3 regions = 165 TB x \$0.10/GB | 16,500 |
-| Egress | 116,000/s x 500 B x 2.6 M s/month = 150 TB x \$0.05/GB | 7,500 |
+| Egress | 116,000/s x 500 B x 2.6 M s/month = 150 TB, tiered: 10 TB x \$0.09 + 40 TB x \$0.085 + 100 TB x \$0.07 | 11,300 |
 | Analytics | Kafka ~3,000 + stream job ~1,500 + 90 days raw (180 TB, ~5–10x compressed = 18–36 TB) ~600 + aggregates ~2,000 | ~7,000 |
-| **Total** | | **~52,000** |
+| **Total** | | **~53,000** |
 | *A request-priced CDN for every redirect* | 10 B/day x 30 = 300 B requests / 10,000 x \$0.01 | ***~300,000*** |
 
 **The last row changes the architecture.** A redirect is a tiny response, so per-request CDN
-pricing costs ~6x everything else. At this scale you negotiate committed pricing, keep only an
+pricing costs ~6x everything else (\$300k vs \$53k). At this scale you negotiate committed pricing, keep only an
 edge DDoS layer, or run your own regional fleets with anycast. **Main lever after that:** the
 store grows ~\$16,500/month each year; most links get nearly all their clicks in their first days,
 so tier cold links to object storage and keep a single copy (home region) of links older than a
@@ -444,7 +459,7 @@ year.
 | Scope / requirements | Shorten, redirect, analytics | + takedown, expiry, private links, read-after-create, quantified SLOs | Redirect as a decades-long contract; abuse and takedown first-class |
 | Data and storage | KV by code; base62 of counter or hash | Block allocation, conditional puts, CDC-fed owner index | Decodable keyed permutation as a free validity filter; storage-bound store, tiered |
 | Scaling | Cache in front of the DB | L1, coalescing, leases, edge TTL math | Latency budget is network RTT and regions; home region encoded in the code |
-| Failure handling | Cache down → DB | Failure table; analytics never blocks redirects | Static stability across allocator, Kafka, store outages; key custody as durability |
+| Failure handling | Cache down → DB | Failure table; analytics never blocks redirects | Static stability across allocator, Kafka, store outages; key custody scoped (a lost key costs minting and the filter, never a link) |
 | Cost / operability | Not discussed | Machine counts, storage growth | Computes the CDN request bill and changes the design; abuse ops as the main running cost |
 | Evolution | Not discussed | 8-char codes later | Makes the one irreversible decision (code format, alias rules) on day 1 |
 
@@ -503,7 +518,7 @@ year.
    <details><summary>Answer</summary>
 
    One cache shard saturates (one key, one NIC, one core). An in-process L1 with a 1–5 s TTL
-   turns 100,000/s into (servers / TTL) cache reads/s, e.g. 41 / 5 = 8/s. Singleflight and leases
+   turns 100,000/s into (servers / TTL) cache reads/s, e.g. 45 / 5 = 9/s. Singleflight and leases
    cover the cold moment. Producers pre-aggregate its click events so one Kafka partition isn't
    flooded. Beyond that, cache that code at the edge.
 
@@ -550,7 +565,9 @@ year.
 8. The cache cluster comes back empty at peak. Do you survive?
    <details><summary>Answer</summary>
 
-   Only if planned. All 350,000/s would hit the store, ~20x its normal miss load. Never restart
+   Only if planned. A region's ~117,000 redirects/s (175,000 after a region loss) would hit its
+   store: 4x the normal ~29,000 misses/s and well above the ~70,000 point reads/s its 14
+   storage-bound nodes serve. Never restart
    all nodes at once; L1 absorbs the hottest links; coalescing and leases stop per-key herds; the
    store has admission control so it degrades latency instead of collapsing; and a cold-cache load
    test is a release gate.
@@ -572,8 +589,10 @@ year.
 
     First: link service with block allocation and permutation, the KV store, redirect service
     with cache and L1, safety checks and takedown, the Kafka click log with simple aggregates.
-    Defer: multi-region, edge compute, cold tiering, rich analytics. Decide on day 1 only the
-    irreversible parts: code format, alias syntax, key custody, the 302 default.
+    Run it in three regions from launch (the 99.99% target for printed links cannot rest on one
+    region), with homed writes. Defer: edge compute, cold tiering, rich analytics, active-active
+    aliases. Decide on day 1 only the irreversible parts: code format, alias syntax, key
+    custody, the 302 default.
 
     </details>
 

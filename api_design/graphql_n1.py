@@ -15,8 +15,11 @@ query per field (`WHERE author_id IN (...)`), deduplicating and caching keys for
 
 Batching fixes the database side; it does not stop a client from asking for an exponential
 amount of data. So public GraphQL APIs compute a cost BEFORE executing: every connection must
-carry `first`, and the worst-case node count (product of `first` along each path) must stay
-under a limit (GitHub documents such a node limit for its GraphQL API).
+carry `first`, and the worst-case node count must stay under a limit. GitHub documents such a
+node limit (`first`/`last` in 1..100, at most 500,000 nodes per call) and counts only
+connections: the sum over connections of the product of `first` along the path (`max_nodes`).
+`max_objects` also counts single-object fields such as `author`, i.e. everything the server may
+have to load.
 
 Run:
     python api_design/graphql_n1.py
@@ -173,34 +176,46 @@ class QueryTooExpensive(ValueError):
     pass
 
 
+def _list_fields(query: Dict, mult: int = 1, depth: int = 1, max_depth: int = 10):
+    """Yield (name, worst-case count, is_connection, first) for every object-valued field, where
+    the count is the product of `first` along the path. Validates `first` and depth on the way."""
+    if depth > max_depth:
+        raise QueryTooExpensive(f"depth > {max_depth}")
+    for name, sel in query.items():
+        if not sel.get("fields"):
+            continue
+        is_list = name == "users" or RELATIONS[name][3]
+        if is_list:
+            first = sel.get("args", {}).get("first")
+            if first is None:
+                raise QueryTooExpensive(f"`{name}` needs a `first` argument")
+            m = mult * first
+        else:
+            m = mult
+        yield name, m, is_list, first if is_list else None
+        yield from _list_fields(sel["fields"], m, depth + 1, max_depth)
+
+
+def max_objects(query: Dict, max_depth: int = 10) -> int:
+    """Worst-case objects the query can return, computed statically before execution: every
+    object-valued field counts, lists AND single-object relations (`author`). This is what the
+    server may have to load and serialize."""
+    return sum(m for _, m, _, _ in _list_fields(query, max_depth=max_depth))
+
+
 def max_nodes(query: Dict, limit: int = 500_000, max_first: int = 100,
               max_depth: int = 10) -> int:
-    """Worst-case objects the query can return, computed statically before execution:
-    sum over every list field of the product of `first` along its path. Single-object
-    relations multiply by 1. Rejects lists without `first`, oversized `first`, deep queries."""
+    """GitHub's node limit, as GitHub documents it: every connection needs `first` (or `last`) in
+    1..100, and the node count is the sum over CONNECTIONS of the product of `first` along the
+    path (single-object fields such as `author` are not counted); more than 500,000 is rejected.
+    users(100){posts(100){comments(100){author}}} = 100 + 10,000 + 1,000,000 = 1,010,100 nodes."""
     total = 0
-
-    def walk(fields: Dict, mult: int, depth: int) -> None:
-        nonlocal total
-        if depth > max_depth:
-            raise QueryTooExpensive(f"depth > {max_depth}")
-        for name, sel in fields.items():
-            if not sel.get("fields"):
-                continue
-            is_list = name == "users" or RELATIONS[name][3]
-            if is_list:
-                first = sel.get("args", {}).get("first")
-                if first is None:
-                    raise QueryTooExpensive(f"`{name}` needs a `first` argument")
-                if not 1 <= first <= max_first:
-                    raise QueryTooExpensive(f"`{name}(first: {first})` outside 1..{max_first}")
-                m = mult * first
-            else:
-                m = mult
-            total += m
-            walk(sel["fields"], m, depth + 1)
-
-    walk(query, 1, 1)
+    for name, m, is_list, first in _list_fields(query, max_depth=max_depth):
+        if not is_list:
+            continue
+        if not 1 <= first <= max_first:
+            raise QueryTooExpensive(f"`{name}(first: {first})` outside 1..{max_first}")
+        total += m
     if total > limit:
         raise QueryTooExpensive(f"query may return {total:,} nodes (limit {limit:,})")
     return total
@@ -247,15 +262,16 @@ def main() -> None:
         execute_naive(a, q)
         execute_batched(b, q)
         print(f"  n={n:>3}: naive {a.queries:>6,}   batched {b.queries}   "
-              f"cost bound {max_nodes(q):>7,} nodes")
+              f"connection nodes {max_nodes(q):>7,}   objects incl. authors {max_objects(q):>7,}")
 
-    print("\n3. Cost limits (GitHub-style: `first` required, 1..100, <= 500,000 nodes)")
+    print("\n3. Cost limits (GitHub's rules: `first` required, 1..100, <= 500,000 connection nodes)")
     for label, q in (("users(100){posts(100){comments(100){author}}}", page_query(100, 100, 100)),
                      ("users(50){posts(20){comments(10){author}}}", page_query(50, 20, 10)),
                      ("posts without first", {"users": {"args": {"first": 5}, "fields": {
                          "posts": {"fields": {"title": {}}}}}})):
         try:
-            print(f"  {label:<48} accepted, bound {max_nodes(q):,} nodes")
+            print(f"  {label:<48} accepted, {max_nodes(q):,} nodes "
+                  f"({max_objects(q):,} objects incl. authors)")
         except QueryTooExpensive as e:
             print(f"  {label:<48} rejected: {e}")
 

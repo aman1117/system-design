@@ -461,18 +461,19 @@ Assumed on-demand prices (approximate): 8-vCPU VM \$0.35/h ≈ \$255/month; 4-vC
 |---|---|---|
 | Connection gateways | 48 x \$255 | 12,300 |
 | Supply index | 30 shards x 2 x \$124 | 7,400 |
-| Kafka | 50 MB/s x 259,200 s = 13 TB x 3 replicas = 39 TB x \$0.08 = \$3,100; 9 brokers x \$0.70/h x 730 = \$4,600 | 7,700 |
+| Kafka | average 25 MB/s (500k drivers online on average) x 259,200 s (3-day retention) = 6.5 TB x 3 replicas = 19.4 TB x \$0.08 = \$1,600; 9 brokers sized for the 50 MB/s peak x \$0.70/h x 730 = \$4,600 | 6,200 |
 | Routing / ETA | 20 x \$0.50/h x 730 | 7,300 |
 | Stream jobs | 10 x \$255 | 2,600 |
 | Rides DB | 12 nodes x \$0.70/h x 730 = \$6,100; 44 TB x \$0.08 = \$3,500 | 9,600 |
 | Location history (after year 1) | 118 TB x \$0.023 | 2,700 |
 | Stateless services | ~100 x \$255 | 25,500 |
-| Egress (rider pushes) | 28 MB/s x 2.63M s = 74 TB x \$0.05 | 3,700 |
-| **Total** | | **≈ 79,000** |
+| Egress (rider pushes) | average 277k active trips (231/s x 1,200 s) / 4 s x 200 B = 14 MB/s x 2.63M s = 37 TB x \$0.05 | 1,800 |
+| **Total** | | **≈ 75,000** |
 
 The bill that matters is the one you avoid. Routing bought per call at even an assumed \$1 per 1,000
-elements (commercial list prices are typically higher): 15.5k/s x 86,400 = 1.34B elements/day =
-**\$1.34M/day**, ~\$40M/month, 500x the whole table above. Self-hosting routing on map data is the
+elements (commercial list prices are typically higher): a day's volume is the **average** rate, half
+the 15.5k/s peak, so 7.75k/s x 86,400 = 670M elements/day = **\$670k/day**, ~\$20M/month, about
+270x the whole table above. Self-hosting routing on map data is the
 main cost decision. Second lever: the update interval; adaptive 4–15 s cuts gateway, Kafka and
 history cost roughly proportionally.
 
@@ -497,7 +498,7 @@ Principal-only insights:
   double-assigned."
 - **The objective is harder than the index.** Matching, surge stability and earnings interact;
   design the measurement (city-level switchbacks, marketplace simulation) before the algorithm.
-- **One multiplication decides build vs buy.** 1.34B routed elements/day makes maps and routing a
+- **One multiplication decides build vs buy.** 670M routed elements/day makes maps and routing a
   strategic in-house platform with its own team.
 - **Cities are cells.** Deploy, fail and recover city by city; keep global services off the
   per-request path.

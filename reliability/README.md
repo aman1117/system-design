@@ -8,7 +8,8 @@ leaky bucket as meter and as queue, GCRA, fixed window, sliding log, sliding win
 three ways to distribute one, timeouts and deadlines, retries with every AWS jitter variant,
 retry budgets, a circuit breaker state machine, bulkheads, Google's client-side adaptive
 throttling, hedged requests, a discrete-event simulation of a **metastable failure** and four
-ways out of it, and the blast-radius math of cells and shuffle sharding. No Resilience4j, no
+ways out of it, the blast-radius math of cells and shuffle sharding, and a rolling deploy that
+shows why instances must go lame duck before they stop. No Resilience4j, no
 Envoy, no Redis: you see every line, and a check proves every claim.
 
 > **Prerequisite:** [`../estimation/`](../estimation/) (Little's law, queueing delay and tail
@@ -33,9 +34,10 @@ Envoy, no Redis: you see every line, and a check proves every claim.
 | `resilience.py` | `timeout_from_latencies`, `Deadline`, `backoff` (4 jitter variants), `simulate_contention`, `RetryBudget`, `stack_amplification`, `retry_math`, `CircuitBreaker`, `Bulkhead`, `AdaptiveThrottle` (Google SRE), `simulate_hedging`, each with a simulation. |
 | `metastable.py` | Discrete-event sim of clients with timeouts and retries in front of a FIFO server: a 10-s trigger leaves it stuck at 0 goodput; `no_retries`, `budget`, `shed`, `lifo` recover. `goodput_curve`: congestion collapse. |
 | `shuffle_sharding.py` | `overlap_pmf` (hypergeometric), `assign` (none / cells / shuffle), `blast_radius` of a poison customer, `simulate`, `overlap_histogram`. |
+| `draining.py` | `rolling_deploy` under Poisson traffic with a load balancer that learns of terminations late; `Shutdown` policies: kill on SIGTERM, drain only, LB retry of refused connections, **lame duck** (preStop delay, grace period); `pre_stop_sweep`. |
 | `limiter_visual.py` | Request by request: a token bucket draining, GCRA's single timestamp agreeing with it, the window-boundary attack on fixed window vs sliding counter vs sliding log. |
-| `reliability_check.py` | 33 checks in ~5 s: limiter invariants by brute force, exact token bucket == GCRA, jitter, budgets, breaker transitions, bulkhead, throttle, hedging, metastable, shuffle sharding; negative controls (fixed window 2N, no jitter, no bulkhead, no mitigation). |
-| `make_figures.py` → `images/` | The nine figures below, computed by the code above (~25 s). |
+| `reliability_check.py` | 40 checks in ~7 s: limiter invariants by brute force, exact token bucket == GCRA, jitter, budgets, breaker transitions, bulkhead, throttle, hedging, metastable, shuffle sharding, graceful shutdown; negative controls (fixed window 2N, sliding counter ~2N on a ramp, no jitter, no bulkhead, no mitigation, kill on SIGTERM, preStop shorter than propagation). |
+| `make_figures.py` → `images/` | The ten figures below, computed by the code above (~25 s). |
 
 ### Suggested order
 
@@ -48,9 +50,10 @@ Envoy, no Redis: you see every line, and a check proves every claim.
 5. Read section 8 and run `python reliability/limiter_visual.py` (press Enter between steps),
    then `python reliability/rate_limiters.py` (~1 s).
 6. Read sections 9–10 (distributed rate limiting, backpressure).
-7. Run `python reliability/reliability_check.py`: every claim so far, checked in ~5 s.
-8. Read sections 11–15 (hedging, degradation and health checks, deployment safety, cells and
-   shuffle sharding, disaster recovery) and run `python reliability/shuffle_sharding.py` (~2 s).
+7. Run `python reliability/reliability_check.py`: every claim so far, checked in ~7 s.
+8. Read sections 11–15 (hedging, degradation and health checks, deployment safety and graceful
+   shutdown, cells and shuffle sharding, disaster recovery); run `python reliability/draining.py`
+   (~7 s) and `python reliability/shuffle_sharding.py` (~2 s).
 9. Read the case studies (16) and the principal-level lens (17); answer the interview questions
    (19) out loud; do the exercises (20).
 
@@ -460,7 +463,7 @@ classic algorithms keep **different promises**; the check verifies each by brute
 | Leaky bucket as queue | a FIFO | output spaced $\ge 1/r$, delay $\le$ capacity$/r$ | delayed | shaping traffic *to* a fragile downstream |
 | Fixed window | counter + window id | $\le N$ per aligned window | **2N across a boundary** | coarse quotas (per day, per month) |
 | Sliding log | every timestamp ($8N$ B) | exactly $\le N$ in any window | none | low, exact limits (5 logins / 15 min) |
-| Sliding window counter | two counters | $\le N + \text{prev} \cdot f$ | small | high-volume per-key limits at the edge |
+| Sliding window counter | two counters | $\le N + \text{prev} \cdot f$ | up to nearly **2N** (1.99N on a ramp attack) | high-volume per-key limits at the edge |
 
 The **token bucket** refills `min(burst, tokens + (now - last) * rate)` and spends one token per
 request (`TokenBucket.allow`, animated in step 1 of `limiter_visual.py`). **GCRA** (generic cell
@@ -485,15 +488,20 @@ def estimate(self, now):
 
 Bound: on admission $\text{curr} \le N - \text{prev}(1 - f)$ and the true count in
 $(t - W, t]$ is at most $\text{curr} + \text{prev} \le N + \text{prev} \cdot f$ (asserted for every
-admitted request). Every limiter configured as "100 per second" (`rate_limiters.py`):
+admitted request). That bound is not small: with a full previous window it approaches $2N$ as
+$f \to 1$. The **ramp attack** reaches it: $N$ requests just before a boundary (all still inside
+the sliding window), then a steady stream through the next window; the counter discounts the
+previous window by $(1 - f)$ and admits about $N f$ more, **1.99N** in one 1-s window. Even the
+check's random traces reach 1.60N. Every limiter configured as "100 per second"
+(`rate_limiters.py`):
 
-| Limiter | Max in any 1-s window: boundary attack | bursty trace | Poisson at 2x | Allowed but exact log denies | Denied but exact log allows |
-|---|---|---|---|---|---|
-| token bucket / leaky meter / GCRA | 1.00x | 1.79x | 1.87x | 18.3% | 0.4% |
-| leaky bucket (queue) | 1.01x | 1.80x | 1.87x | 18.4% | 0.4% |
-| fixed window | **2.00x** | 1.52x | 1.25x | 11.2% | 8.9% |
-| sliding log | 1.00x | 1.00x | 1.00x | 0 | 0 |
-| sliding window counter | 1.00x | 1.06x | 1.05x | 2.5% | 1.6% |
+| Limiter | Max in any 1-s window: boundary attack | ramp attack | bursty trace | Poisson at 2x | Allowed but exact log denies | Denied but exact log allows |
+|---|---|---|---|---|---|---|
+| token bucket / leaky meter / GCRA | 1.00x | 1.99x | 1.79x | 1.87x | 18.3% | 0.4% |
+| leaky bucket (queue) | 1.01x | 2.00x | 1.80x | 1.87x | 18.4% | 0.4% |
+| fixed window | **2.00x** | 2.00x | 1.52x | 1.25x | 11.2% | 8.9% |
+| sliding log | 1.00x | 1.00x | 1.00x | 1.00x | 0 | 0 |
+| sliding window counter | 1.00x | **1.99x** | 1.06x | 1.05x | 2.5% | 1.6% |
 
 ![Rate limiter accuracy](images/limiter_accuracy.png)
 
@@ -502,14 +510,21 @@ window. Not a bug: with $b = 100$ and $r = 100$/s its promise is $b + r \cdot 1\
 (measured 191). Need "at most N in any window"? Wrong tool. Need "average r, bursts up to b"?
 Right tool. The fixed window admits exactly 2x on the boundary attack (100 in the last ms of a
 window, 100 in the first ms of the next), the check's negative control. The sliding counter holds
-the attack to 1.00x and disagrees with the exact log on 4.1% of this deliberately bursty trace;
-on real traffic Cloudflare measured 0.003% of 400 million requests (from 270,000 sources) wrongly
-allowed or limited, with the estimated rate off by 6% on average (*How we built rate limiting
-capable of scaling to millions of domains*, Cloudflare blog, 2017).
+that attack to 1.00x but not the ramp (orange, 1.99x): only the sliding log keeps every window at
+1.00x. On this deliberately bursty trace the counter disagrees with the exact log on 4.1% of
+requests; on real traffic Cloudflare measured 0.003% of 400 million requests (from 270,000
+sources) wrongly allowed or limited, with the estimated rate off by 6% on average (*How we built
+rate limiting capable of scaling to millions of domains*, Cloudflare blog, 2017). Real traffic is
+rarely adversarial; abusers are, so set the counter's limit at half of what the backend can take
+if a 2x burst would hurt it.
 
-**Tell the client:** 429 with `Retry-After`, ideally `RateLimit-Limit/Remaining/Reset` headers
-(an IETF draft). **When not to:** a per-tenant limit is not capacity protection (10,000 tenants
-under their limits can still overload you: section 6); per-IP limits punish everyone behind a NAT.
+**Tell the client:** 429 with `Retry-After`, plus quota headers so well-behaved clients can pace
+themselves: the IETF httpapi working group's draft defines the `RateLimit-Policy` field (the
+quota policy, e.g. `"burst";q=100;w=60`) and the `RateLimit` field (what remains under it, e.g.
+`"burst";r=50;t=44`); many APIs still send the older non-standard `X-RateLimit-Limit`,
+`-Remaining` and `-Reset` (see [`../api_design/`](../api_design/)). **When not to:** a per-tenant
+limit is not capacity protection (10,000 tenants under their limits can still overload you:
+section 6); per-IP limits punish everyone behind a NAT.
 
 ## 9. Distributed rate limiting
 
@@ -650,6 +665,85 @@ low-traffic services need longer bakes or synthetic load.
 Configuration is code: push it through the same waves (the Facebook case study is one command
 that reached everything at once). Keep changes backward compatible so rollback always works
 (expand/contract, [`../architecture/`](../architecture/)); roll back first, debug second.
+
+### Graceful shutdown: draining and lame-duck mode
+
+**The problem.** Every deploy, autoscale-in and node drain stops healthy instances, so how an
+instance stops is on the hot path of every change. Stopping races two things: the platform tells
+the load balancer to stop routing to the instance, and that news takes time to arrive (endpoint
+updates reaching kube-proxy and ingress controllers, a cloud load balancer's deregistration,
+every client-side balancer's next refresh); meanwhile the process gets SIGTERM. Exit at once and
+both the in-flight requests and the requests still being routed to you fail.
+
+```mermaid
+sequenceDiagram
+    participant CP as Control plane
+    participant LB as Load balancer
+    participant P as Old instance
+    participant N as New instance
+    CP->>N: start the surge instance, wait until ready
+    CP->>P: terminate: readiness fails, preStop delay starts
+    CP->>LB: remove P from the endpoints
+    Note over LB: news arrives 1-3 s later,<br/>LB keeps routing to P meanwhile
+    LB->>P: late requests, P still serves them
+    LB->>N: new requests go to N
+    Note over P: preStop over: SIGTERM, stop accepting,<br/>finish in-flight work, close idle connections
+    P->>P: exit once idle, well before the grace period
+    CP->>P: SIGKILL only if still running when the grace period ends
+```
+
+**Lame duck** (the Google SRE book's name for a backend that still serves but asks clients to
+send new work elsewhere) fixes the race: keep serving for a pre-stop delay longer than the
+propagation delay, then stop accepting, drain in-flight work and exit before the grace period
+ends. `draining.py` replaces 4 instances at 200 req/s (3% of requests take 2-8 s) with a surge
+instance up before each old one stops, and a balancer that learns of each termination 1-3 s
+late; per rolling deploy (mean of 5 seeds, about 30,000 requests):
+
+| Shutdown policy | Refused (routed after it stopped accepting) | Killed in flight | Failed |
+|---|---|---|---|
+| exit on SIGTERM | 302.6 | 51.6 | 1.18% |
+| drain only (stop accepting, finish in-flight) | 302.6 | 0 | 1.01% |
+| drain + balancer retries refused connections | 0 | 0 | 0 |
+| **lame duck: preStop 5 s, grace 30 s** | **0** | **0** | **0** |
+| lame duck, preStop 1 s (shorter than propagation) | 144.2 | 0 | 0.48% |
+| lame duck, grace 6 s (shorter than preStop + longest request) | 0 | 6.2 | 0.02% |
+
+The refusals follow from the race: each draining instance gets the rate share of the $n + 1$
+routable instances for the propagation delay, $\frac{200}{5} \times 2\text{ s} \times 4 = 320$
+expected per deploy (the check: 1,513 measured vs 1,518 expected over 5 deploys).
+
+![Failed requests per rolling deploy by shutdown policy](images/graceful_shutdown.png)
+
+**What to look at:** left, "drain only" removes the killed requests but not the refused ones,
+which are the majority: the instance stopped accepting while traffic was still on its way. A
+balancer that retries *connection refused* on another instance fixes them, because those
+requests never started; in-flight requests are not safely retryable unless idempotent. Right, the
+failures fall to zero exactly when the preStop delay reaches the longest propagation delay
+(dotted lines: 1 s and 3 s). Size preStop from the slowest balancer you have, not the median.
+
+The checklist, in the order it happens:
+
+1. **Fail readiness first**, so no *new* routing decision picks the instance (Kubernetes marks a
+   terminating pod's endpoint not-ready; cloud load balancers have an explicit deregistration).
+2. **Keep serving for the propagation delay** (a Kubernetes `preStop` sleep of a few seconds;
+   SIGTERM is sent only after it), because removal is asynchronous everywhere.
+3. **Stop accepting, then drain:** finish in-flight requests, and end long-lived connections
+   politely, since balancers stop *new* connections, not old ones: `Connection: close` on HTTP/1.1
+   keep-alives, an HTTP/2 `GOAWAY` frame (RFC 9113) so clients open a new connection elsewhere,
+   a maximum connection age for gRPC, a reconnect hint with jitter for WebSockets. Queue
+   consumers stop polling, finish or release their messages and commit offsets on revocation
+   ([`../messaging/`](../messaging/)).
+4. **Bound it:** the grace period (30 s by default in Kubernetes, counted from the start of
+   termination, preStop included) must exceed preStop plus the longest request you promise to
+   finish; AWS load balancers wait up to the deregistration delay (300 s by default) for
+   in-flight requests. Work longer than that must checkpoint and resume, not hope.
+5. **Surge, don't shrink:** with `maxUnavailable=1` and no surge, 3 of 4 instances at 70%
+   utilisation carry $70\% \times \frac{4}{3} \approx 93\%$ during every replacement; a surge
+   instance keeps capacity at $n$ for the price of one extra instance during the deploy.
+
+**The cost:** a rollout of $n$ instances one at a time now takes about
+$n \times (\text{startup} + \text{preStop} + \text{drain})$: 100 instances at 10 + 5 + 5 s is over
+half an hour, so large fleets roll in batches (25% surge) and bake between waves.
 
 ## 14. Cells, shuffle sharding and static stability
 
@@ -921,6 +1015,10 @@ dependency they reveal (see [`../observability/`](../observability/) for inciden
   Always graph *attempts* and *first-attempt failures* separately from user-visible errors.
 - **Utilisation 100%, goodput ~0, trigger gone:** you are metastable (section 7). Cut load below
   capacity at the edge, disable retries, drain queues, then ramp traffic back.
+- **A burst of 502s or connection resets on every deploy:** the instance stops accepting before
+  the load balancer stops routing to it, or keep-alive connections outlive it. Check the order
+  readiness fail → preStop → SIGTERM → drain → exit, and compare the preStop delay with the
+  slowest balancer's propagation (section 13).
 - **"We have a circuit breaker"** is not an answer: say what trips it, what the caller does when
   it is open, and why it will not flap.
 - **Rate limits that never fire are untested**; rate limits that fire constantly are capacity
@@ -935,30 +1033,46 @@ dependency they reveal (see [`../observability/`](../observability/) for inciden
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. Convert 99.9%, 99.99% and 99.999% into downtime per year and per month.
+1. [Senior] Convert 99.9%, 99.99% and 99.999% into downtime per year and per month.
    <details><summary>Answer</summary>
 
    $(1 - A) \times 525{,}960$ min/yr: 8.76 h/yr (43.2 min per 30 days), 52.6 min/yr (4.3 min),
    5.26 min/yr (26 s). Four nines leaves no time for a human in the loop.
 
+   **Follow-up:** Your SLO is 99.9% of requests, not of minutes. What changes? — Budget becomes
+   1 failed request in 1,000, so a 10-minute total outage at peak can burn more budget than an
+   hour at 3 a.m., and a 2% error rate for a day costs as much as a 29-minute full outage.
+   Request-based SLOs weight failures by traffic, which is closer to user pain.
+
    </details>
-2. Ten services in series, each 99.9%: what is the end-to-end availability? Two independent 99% replicas?
+2. [Senior] Ten services in series, each 99.9%: what is the end-to-end availability? Two independent 99% replicas?
    <details><summary>Answer</summary>
 
    $0.999^{10} \approx 99.0\%$; $1 - 0.01^2 = 99.99\%$. Series multiplies availabilities,
    parallel multiplies failure probabilities, but only if failures are independent; correlated
    failures (shared deploys, config, retry storms) break the parallel formula.
 
+   **Follow-up:** The two replicas share a config push pipeline. Re-estimate. — Add a
+   common-cause term: P(both down) ≈ 0.01^2 + c, where c is the fraction of time a shared cause
+   (a bad push) takes both down. Once c exceeds 0.0001, about 4 minutes a month, it dominates
+   the double failure. Stagger pushes so one bad push hits one replica.
+
    </details>
-3. What is a gray failure? Give two examples and how you would detect them.
+3. [Senior] What is a gray failure? Give two examples and how you would detect them.
    <details><summary>Answer</summary>
 
    Broken for users but healthy to the failure detector: a node that passes a 1-ms health check
    but takes 30 s per real request; 2% packet loss on one NIC. Detect from the client's side:
    per-host error rate and latency as observed by callers, outlier ejection.
 
+   **Follow-up:** How would you alert on a gray failure without paging on every slow request? —
+   Compare each host with its peers: alert when one host's error rate or p99 is an outlier
+   against the fleet median for several minutes, from the callers' metrics. Automate the
+   response (outlier ejection with a cap on how many hosts may be ejected) and page only when
+   the cap is hit.
+
    </details>
-4. How do you choose a timeout? Why propagate deadlines instead of per-hop timeouts?
+4. [Senior] How do you choose a timeout? Why propagate deadlines instead of per-hop timeouts?
    <details><summary>Answer</summary>
 
    From the dependency's healthy latency distribution: e.g. p99.9 plus headroom, accepting ~0.1%
@@ -966,31 +1080,52 @@ Answer each one out loud in under two minutes, then open the answer.
    absolute deadline (sent as remaining time) lets every hop refuse doomed work, which is what
    prevents waste under overload.
 
+   **Follow-up:** The deadline has 20 ms left when the request reaches the database. What should
+   the service do? — Compare it with the expected latency of the next step: if p50 of the query
+   exceeds the remaining budget, fail fast (or serve a cached or degraded answer) instead of
+   starting work that will be thrown away. Record deadline-exceeded-before-start separately: it
+   measures how much upstream latency eats your budget.
+
    </details>
-5. When is it safe to retry, and which errors should never be retried?
+5. [Senior] When is it safe to retry, and which errors should never be retried?
    <details><summary>Answer</summary>
 
    When the operation is idempotent (or carries an idempotency key) and the error is transient
    (timeout, 503, connection reset, 429 after `Retry-After`). Never retry 400/401/403/404 or
    validation errors: they fail the same way.
 
+   **Follow-up:** A non-idempotent payment call times out. Retry or not? — Not blindly: the
+   charge may have happened. Retry with the same idempotency key so the server deduplicates, or
+   query the operation's status by that key first; without a key, surface "unknown" and
+   reconcile later rather than risk a double charge.
+
    </details>
-6. Derive the success probability and expected load of k attempts with independent failure probability p.
+6. [Senior] Derive the success probability and expected load of k attempts with independent failure probability p.
    <details><summary>Answer</summary>
 
    Success $1 - p^k$; attempts $\sum_{i=0}^{k-1} p^i = (1 - p^k)/(1 - p)$. At $p = 0.01$, $k = 2$:
    99.99% for 1.01x load. At $p = 1$ (service down): $k$x load for nothing.
 
+   **Follow-up:** Failures are correlated: p is 0.01 normally but 0.5 during incidents. Is k = 3
+   still cheap? — Normally it costs about 1.01x; during an incident it costs 1.75x exactly when
+   the service is weakest, and the success gain is small because failures are not independent.
+   That is why retries need a budget that caps the incident-time multiplier.
+
    </details>
-7. Why does exponential backoff without jitter not fix a retry storm?
+7. [Senior] Why does exponential backoff without jitter not fix a retry storm?
    <details><summary>Answer</summary>
 
    Clients that failed together wait the same time and return together: the herd moves, it does
    not spread. In `simulate_contention` exponential backoff did 1,050 calls, exactly as many as
    constant backoff, just over 110 s; full jitter did 419 and finished in 0.37 s.
 
+   **Follow-up:** You add jitter, yet the herd re-forms one hour later. Why? — Something else
+   synchronises clients: a cron at the top of the hour, cache TTLs set at the same time, or
+   certificate and token expiry. Jitter those schedules too (TTL + random, cron with a per-host
+   offset), not just retry delays.
+
    </details>
-8. Compare full, equal and decorrelated jitter.
+8. [Senior] Compare full, equal and decorrelated jitter.
    <details><summary>Answer</summary>
 
    Full: uniform(0, exp), most spread, least work. Equal: exp/2 + uniform(0, exp/2), guarantees a
@@ -998,24 +1133,39 @@ Answer each one out loud in under two minutes, then open the answer.
    from the previous sleep rather than the attempt number. Any of them beats none; full is the
    simple default.
 
+   **Follow-up:** Which jitter would you pick for a client that retries for hours, and why? —
+   Full or decorrelated jitter with a cap and a total retry deadline; decorrelated growth
+   spreads long-running retriers without tracking the attempt number. Add a budget or circuit
+   breaker so hours of retries cannot become sustained load.
+
    </details>
-9. A request goes through 5 layers and each retries 3 times. The bottom is down. What load does it see, and how do you fix it?
+9. [Staff] A request goes through 5 layers and each retries 3 times. The bottom is down. What load does it see, and how do you fix it?
    <details><summary>Answer</summary>
 
    $3^5 = 243$ calls per user request (measured exactly by `stack_amplification`). Fix: retry at
    one layer only (3x), or a retry budget per layer (10% gives at most $1.1^5 \approx 1.6$x, plus a
    small floor), and fail fast inside.
 
+   **Follow-up:** The edge retries, and so does the service mesh sidecar by default. What now? —
+   Two retrying layers multiply again (3 x 3 = 9 attempts against a dead backend). Turn retries
+   off in the mesh for that route or give it a budget, and propagate a header telling inner
+   layers "already retried" so only one layer retries.
+
    </details>
-10. How does a retry budget work and what guarantee does it give?
+10. [Staff] How does a retry budget work and what guarantee does it give?
     <details><summary>Answer</summary>
 
     Each first attempt deposits `ratio` tokens, each retry spends one; retries $\le$ initial +
     ratio × requests, so load $\le (1 + \text{ratio})$x plus a floor. It is irrelevant when the
     dependency is healthy and caps amplification when it is down.
 
+    **Follow-up:** Many clients each hold a small budget. Is the fleet-wide load still bounded?
+    — Per client, retries are at most ratio x requests plus its initial tokens, so the fleet
+    sees at most (1 + ratio) x demand plus clients x initial tokens. With 10,000 clients the
+    floor dominates, so keep the initial token count small or share the budget per host.
+
     </details>
-11. Describe the circuit breaker state machine and three tuning decisions.
+11. [Senior] Describe the circuit breaker state machine and three tuning decisions.
     <details><summary>Answer</summary>
 
     Closed → open when the failure rate over a window passes a threshold (with a minimum number
@@ -1023,32 +1173,53 @@ Answer each one out loud in under two minutes, then open the answer.
     closes, failure re-opens. Decisions: window type (count vs time) and `min_calls`, what counts
     as failure (not 4xx), scope (per host vs per service) and the fallback when open.
 
+    **Follow-up:** Your breaker flaps open and closed every few seconds. What do you change? —
+    Raise `min_calls`, widen the window or switch to a time-based window so a few failures
+    cannot trip it, require several successful probes to close, and grow the open duration with
+    consecutive trips. Also check whether the breaker counts client errors or timeouts set too
+    low as failures.
+
     </details>
-12. What does a bulkhead protect against, and how do you size it?
+12. [Senior] What does a bulkhead protect against, and how do you size it?
     <details><summary>Answer</summary>
 
     One dependency exhausting a shared resource (threads, connections). Size by Little's law:
     rate × p99 latency + headroom. In `simulate_bulkhead` a 10-thread bulkhead for a hung
     dependency kept the healthy endpoint at 100% success instead of 70%.
 
+    **Follow-up:** The bulkhead for the sick dependency is full and requests to it fail fast. Is
+    that a success? — For the healthy endpoints, yes; for the sick one you now need a fallback
+    or a clear error, and you should check the bulkhead is not sized below healthy concurrency
+    (rate x p99), or it will reject traffic when the dependency is merely slow.
+
     </details>
-13. Explain congestion collapse with numbers.
+13. [Staff] Explain congestion collapse with numbers.
     <details><summary>Answer</summary>
 
     Past capacity the FIFO queue grows until queueing delay exceeds the client timeout; then every
     reply is late and goodput falls to zero while the server is 100% busy. In `goodput_curve`
     (capacity 100/s, 1-s timeout) goodput is 99.9 at 100/s offered, 3 at 110/s and 0 at 120/s.
 
+    **Follow-up:** Autoscaling adds servers 3 minutes into the collapse. Does goodput recover? —
+    Not by itself: the queue is already older than the timeout, so new capacity first serves
+    dead requests, and retries grow demand further. You must drop the stale queue or shed until
+    the queue delay is below the timeout; then the extra capacity helps.
+
     </details>
-14. List four load-shedding techniques in the order a request meets them.
+14. [Staff] List four load-shedding techniques in the order a request meets them.
     <details><summary>Answer</summary>
 
     Client-side throttling (don't send what will be rejected), admission control at the door
     (queue delay or concurrency over a limit → 503), dropping expired work at dequeue (deadline),
     serving newest first (adaptive LIFO) / CoDel. Plus priorities so sheddable traffic goes first.
 
+    **Follow-up:** Shedding works, but the shed responses cost almost as much CPU as serving.
+    Now what? — Reject earlier and cheaper: at the load balancer or in the client (adaptive
+    throttling), before TLS and parsing where possible, with a concurrency limit at the door. If
+    rejection still costs too much, the backend needs more capacity or cheaper requests.
+
     </details>
-15. Write Google's client-side adaptive throttling formula and explain K.
+15. [Staff] Write Google's client-side adaptive throttling formula and explain K.
     <details><summary>Answer</summary>
 
     $p = \max(0, (\text{requests} - K \cdot \text{accepts})/(\text{requests} + 1))$ over the last
@@ -1056,8 +1227,13 @@ Answer each one out loud in under two minutes, then open the answer.
     rejections but detects recovery quickly; $K \to 1$ is aggressive. Measured: 400/s demand,
     100/s capacity → 197/s reach the backend with $K = 2$.
 
+    **Follow-up:** One client sees only 1% of the backend's traffic. Does its throttle still
+    work? — Yes, it uses only its own requests and accepts, so it needs no coordination; but
+    with low traffic its two-minute window is noisy and it reacts slowly. Low-volume clients
+    lean on the backend's own shedding.
+
     </details>
-16. What is a metastable failure? Give the trigger, the sustaining effect and the way out.
+16. [Staff] What is a metastable failure? Give the trigger, the sustaining effect and the way out.
     <details><summary>Answer</summary>
 
     A bad state that persists after its trigger is gone. Trigger: e.g. a 10-s capacity drop.
@@ -1066,32 +1242,53 @@ Answer each one out loud in under two minutes, then open the answer.
     budgets, deadlines, bounded queues, shedding; in `metastable.py` each one recovers while the
     unmitigated system stays at 0 goodput for the remaining 90 s.
 
+    **Follow-up:** You disable retries and the system recovers. How do you turn them back on
+    safely? — Gradually and bounded: re-enable with a retry budget (e.g. 10%) and jitter, ramp
+    traffic in steps while watching goodput and queue age, and keep the kill switch within
+    reach. Then load-test past capacity and back down to prove the system returns to its stable
+    state.
+
     </details>
-17. Token bucket vs sliding log: what does each promise?
+17. [Senior] Token bucket vs sliding log: what does each promise?
     <details><summary>Answer</summary>
 
     Token bucket (rate r, burst b): any interval of length d admits at most $b + r d$, so a 1-s
     window can see ~2N (measured 1.87x). Sliding log: at most N in any window of length W,
     exactly, at the cost of storing N timestamps per key.
 
+    **Follow-up:** Which one would you put in front of a login endpoint, and why? — A sliding
+    log (or a short-window exact counter) per account and per IP: the limit is small (5 attempts
+    per 15 minutes), so storing timestamps is cheap, and bursts must not slip through. A token
+    bucket would allow b attempts at once.
+
     </details>
-18. Why is GCRA equivalent to a token bucket, and why do Redis limiters like it?
+18. [Staff] Why is GCRA equivalent to a token bucket, and why do Redis limiters like it?
     <details><summary>Answer</summary>
 
     Tokens $= b - (\max(\text{TAT}, t) - t)/T$, so "tokens ≥ 1" is "$\max(\text{TAT}, t) + T - t \le bT$".
     One timestamp per key (8 bytes), one atomic read-compare-write in a Lua script, no refill
     loop. The check shows identical decisions on 12,000 requests in exact arithmetic.
 
+    **Follow-up:** How does GCRA behave when clocks differ across the gateways that share the
+    key? — TAT is computed from the caller's clock, so skew shifts decisions: a fast gateway
+    sees more elapsed time and admits early. Use the store's clock (Redis `TIME` inside the Lua
+    script) so every decision uses one time source.
+
     </details>
-19. Show the fixed-window boundary problem and how the sliding window counter fixes most of it.
+19. [Senior] Show the fixed-window boundary problem and how the sliding window counter fixes most of it.
     <details><summary>Answer</summary>
 
     N requests at the end of one window and N at the start of the next: 2N in milliseconds.
     The counter estimates prev × (1 − f) + curr, so right after the boundary the previous window
     still counts almost fully. Bound: $N + \text{prev} \cdot f$; exact if traffic was even.
 
+    **Follow-up:** How bad can the sliding window counter get on adversarial traffic? — Its
+    bound is N + prev x f, which approaches 2N: N requests just before a boundary then a steady
+    stream lets it admit 1.99N in one window (the check's ramp attack). For limits an attacker
+    must not exceed, use a sliding log or halve the limit.
+
     </details>
-20. Design rate limiting for 10 gateways sharing a 100 req/s per-key limit. What are your options?
+20. [Staff] Design rate limiting for 10 gateways sharing a 100 req/s per-key limit. What are your options?
     <details><summary>Answer</summary>
 
     Central Redis + Lua (exact, +1 round trip per request, hot keys, decide fail-open vs closed);
@@ -1099,16 +1296,26 @@ Answer each one out loud in under two minutes, then open the answer.
     every S (overshoot ≈ demand × S: 1.27x at S = 100 ms and 300/s). Hybrid: exact for low-volume
     sensitive limits, synced for high volume, limit lowered to absorb overshoot.
 
+    **Follow-up:** The shared Redis behind the limiter goes down. What happens, per limit? —
+    Decide in advance: API quotas fail open (fall back to local per-node limits of limit /
+    nodes), abuse and security limits fail closed. Bound the open period with an alert, and keep
+    the limiter's own timeout tiny so Redis latency never becomes request latency.
+
     </details>
-21. What are hedged requests, what do they cost, and when should you not hedge?
+21. [Staff] What are hedged requests, what do they cost, and when should you not hedge?
     <details><summary>Answer</summary>
 
     Send a second copy after the p95 and take the first reply: in the sim p99 fell from 323 ms to
     27.7 ms for 5% extra load. Don't hedge non-idempotent writes or overload-induced slowness
     (it adds load); cap hedges with a budget; cancel the loser (tied requests).
 
+    **Follow-up:** The service is slow because it is overloaded, not because of variance. What
+    do hedges do? — They add load exactly when capacity is short and can push it into collapse.
+    Disable hedging when queueing delay or error rates rise (a hedge budget does this), and
+    treat the overload with shedding and capacity.
+
     </details>
-22. Liveness vs readiness, shallow vs deep: what can go wrong with a deep liveness check?
+22. [Senior] Liveness vs readiness, shallow vs deep: what can go wrong with a deep liveness check?
     <details><summary>Answer</summary>
 
     Liveness failure restarts the process; readiness failure removes it from rotation. A deep
@@ -1116,16 +1323,47 @@ Answer each one out loud in under two minutes, then open the answer.
     restarts the whole fleet (cold caches, connection storms) without fixing anything. Keep
     liveness local; let the load balancer fail open if all targets look unhealthy.
 
+    **Follow-up:** Readiness is local-only, but a dependency is down and every request fails.
+    Should readiness fail? — If every instance would fail it identically, removing them all
+    helps nobody; keep them in rotation and fail fast or degrade. Fail readiness only for what
+    is wrong with this instance, and let the load balancer fail open if every target looks
+    unhealthy.
+
     </details>
-23. Compute the blast radius of a poison customer with 100 workers and shards of 5, for cells and shuffle sharding.
+23. [Staff] Compute the blast radius of a poison customer with 100 workers and shards of 5, for cells and shuffle sharding.
     <details><summary>Answer</summary>
 
     Cells: the poison cell's customers, $k/n = 5\%$. Shuffle: fully down only if all 5 workers
     coincide, $1/\binom{100}{5} = 1.3 \times 10^{-8}$; partially affected
     $1 - \binom{95}{5}/\binom{100}{5} = 23\%$, which must be absorbed by retries within the shard.
 
+    **Follow-up:** Customers on shuffle shards retry within their shard. What if the poison
+    request follows them? — If the client retries the same poison request on each of its k
+    workers, it kills all k: shuffle sharding then protects other tenants but not the poisoner.
+    Add per-request quarantine (stop retrying a request that crashed a worker) so the blast
+    radius stays one worker.
+
     </details>
-24. (Principal) You run in 3 AZs at 80% utilisation. Is that statically stable? What do you change and what does it cost?
+24. [Staff] Your service drains in-flight requests on SIGTERM, yet every deploy still produces a few
+    seconds of 502s. Why, and how do you fix it?
+    <details><summary>Answer</summary>
+
+    The load balancer learns about the termination later than the process does, so requests keep
+    arriving after the instance stopped accepting: "drain only" refused 302.6 requests per
+    rolling deploy in `draining.py` (1%), all of them during the 1-3 s propagation delay. Go lame
+    duck: fail readiness, keep serving for a preStop delay longer than the slowest propagation,
+    then stop accepting, close keep-alive connections (`Connection: close`, HTTP/2 `GOAWAY`),
+    drain, and exit before a grace period sized above preStop plus the longest request: zero
+    failures. Let the balancer retry refused connections as defence in depth.
+
+    **Follow-up:** Some requests are WebSocket streams that last hours. What does a deploy do to
+    them? — No grace period can wait for them, so design the disconnect: send a close or
+    reconnect hint at the end of preStop, have clients reconnect with jitter to another instance
+    and resume from a cursor, and spread the reconnections so one deploy is not a reconnect
+    storm.
+
+    </details>
+25. [Principal] You run in 3 AZs at 80% utilisation. Is that statically stable? What do you change and what does it cost?
     <details><summary>Answer</summary>
 
     No: losing one AZ puts 120% of the load on the remaining capacity. You need each AZ at
@@ -1133,8 +1371,13 @@ Answer each one out loud in under two minutes, then open the answer.
     pre-agreed shedding of low-priority traffic during an AZ loss. Do not rely on auto-scaling
     during the event; the control plane is likely impaired.
 
+    **Follow-up:** Adding the fourth AZ costs more than finance will approve. What else can you
+    offer? — Shed by priority during an AZ loss: if 20% of traffic is deferrable (batch,
+    prefetch, recommendations), 80% x 1.5 = 120% becomes 96% of survivor capacity. Make that a
+    pre-agreed, tested switch, and state the residual risk in the design.
+
     </details>
-25. (Principal) Your company had three outages this year, all retry storms in different teams. What do you do?
+26. [Principal] Your company had three outages this year, all retry storms in different teams. What do you do?
     <details><summary>Answer</summary>
 
     Fix it once in the platform: a shared client library with jittered backoff, a retry budget,
@@ -1142,19 +1385,78 @@ Answer each one out loud in under two minutes, then open the answer.
     shared framework; a load test that goes past capacity and back as a release gate; a fleet-wide
     kill switch for retries. Track adoption, not just the design doc.
 
+    **Follow-up:** Two teams refuse the shared client library. What do you do? — Find out why
+    (latency, language, a missing feature) and fix the library if they are right; otherwise
+    enforce the behaviour at a layer they cannot skip, such as mesh retry budgets, server-side
+    admission control and a fleet-wide retry kill switch. Track retry amplification per service
+    on a dashboard everyone sees.
+
+    </details>
+27. [Principal] Every deploy causes a small burst of errors, and leadership proposes deploying half as often.
+    What do you recommend?
+    <details><summary>Answer</summary>
+
+    Keep the frequency and fix the blip: it is a shutdown or startup bug, not a cost of deploying.
+    Fewer deploys means larger batches of change per deploy, which are riskier and harder to roll
+    back; DORA's State of DevOps research has repeatedly found that teams deploying more often also
+    have lower change failure rates. Measure error-budget burn per deploy as an SLI, make
+    instances go lame duck before stopping and become ready only after warm-up, surge instead of
+    shrinking, and gate rollouts on automated canary analysis.
+
+    **Follow-up:** Which reliability metric would you show leadership for deploys? — Change
+    failure rate and error-budget burn per deploy (errors attributable to the rollout window),
+    next to deploy frequency and lead time. Together they show that deploying more often is safe
+    only while each deploy stays cheap in budget.
+
+    </details>
+28. [Principal] You must take a service from 99.9% to 99.99%. Where does the first quarter's effort go?
+    <details><summary>Answer</summary>
+
+    The budget falls from 43 to 4.3 minutes a month, so first classify the last year's downtime by
+    cause and by minutes to detect, decide and recover. Most of it is usually change (section 13),
+    so invest in safer change (canaries, automated rollback, graceful deploys), then remove humans
+    from the recovery loop (automated failover, pre-built kill switches), then dependency hygiene
+    (timeouts, retry budgets, bulkheads), and only then capacity for static stability across AZs
+    (+50% for 3 AZs). Price it against the revenue at risk (section 17) and say no if the extra
+    nine does not pay.
+
+    **Follow-up:** Halfway through, the data shows most downtime comes from one shared
+    dependency you do not own. Now what? — Negotiate an SLO with that team and measure it from
+    your side; meanwhile reduce your dependence on it (caching with stale-if-error, static
+    stability on last known good data, a degraded mode). If its availability caps yours below
+    the target, the target changes or the dependency does, and that is the escalation.
+
     </details>
 
 ## 20. Exercises
 
 1. **Break the sliding window counter.** In `SlidingWindowCounter.estimate`, replace
-   `self.prev * (1 - f)` with `self.prev * 0` (forget the previous window). Predict which check
-   fails (section 5: the boundary attack now admits 2N, like a fixed window) and confirm.
+   `self.prev * (1 - f)` with `self.prev * 0` (forget the previous window). Predict which checks
+   fail and what the boundary attack now admits, then confirm.
+
+   <details><summary>Observed</summary>
+
+   All four section-5 checks fail: the boundary attack now admits 200 (2N, like a fixed window),
+   the random traces reach 2.00N, and the bursty trace disagrees with the exact log on 20% of
+   requests instead of 4%.
+
+   </details>
+
 2. **Break the breaker.** In `CircuitBreaker.record`, make a half-open failure do nothing instead
    of `self._move(now, OPEN)`. Which scripted transitions change in check 11, and why does
    `simulate_breaker` now never close again after the dependency recovers?
-3. **Remove the jitter.** In `backoff`, make `"full"` return `exp`. Section 8 of the check should
-   fail (peak retries back to 90, calls back to 1,050). Then make `metastable.py`'s retry delay
-   `0` instead of `rng.uniform(0, 0.01)` and see whether the recovery times change.
+3. **Remove the jitter.** In `backoff`, make `"full"` return `exp`. Predict which section-8 lines
+   fail and which still pass. Then make `metastable.py`'s retry delay `0` instead of
+   `rng.uniform(0, 0.01)` and see whether the recovery times change.
+
+   <details><summary>Observed</summary>
+
+   "Full jitter cuts the peak and the total work" fails: peak 90 retries per slot and 1,050 calls
+   finishing at 110.2 s, identical to exponential backoff without jitter. The range check still
+   passes, because `exp` lies inside [0, exp]: a range test cannot catch missing randomness.
+
+   </details>
+
 4. **Concurrency limiter.** Add an AIMD concurrency limit to the server in `metastable.py`
    (increase the limit by 1 per success under a latency target, halve it on a timeout) as a sixth
    mitigation. Goal: recover from the trigger without knowing the capacity; add it to check 14.
@@ -1170,14 +1472,41 @@ Answer each one out loud in under two minutes, then open the answer.
    gives up and calls stay below 2x the number of clients?
 9. **Hedging budget.** Change `simulate_hedging` so that hedges are allowed only while extra load
    stays under 2% (a token bucket of hedges). Plot p99 vs budget.
-10. **Design: a rate-limiting gateway for a public API** with free and paid tiers (10 and
+10. **Keep-alive connections.** In `draining.py`, give each client a persistent connection that
+    the balancer never re-routes until the client reconnects (every 30 s, or immediately after a
+    `GOAWAY`). Measure refused requests per deploy for lame duck without and with a `GOAWAY` sent
+    when preStop ends, and add both to check 16.
+11. **Design: a rate-limiting gateway for a public API** with free and paid tiers (10 and
     1,000 req/s per key), 50 edge locations and a 99.99% availability target. Choose algorithms
     per limit, where state lives, fail-open vs closed, headers and how you would roll out a limit
     change. One page, using the templates in [`../principal/`](../principal/).
-11. **Design: make a multi-tenant job scheduler survive a poison tenant.** Choose between cells
+
+    Success criteria:
+    - Picks an algorithm per limit and states its promise (token bucket: $b + r d$; sliding
+      counter: up to ~2N on a ramp; sliding log: exact) and why that promise fits the tier.
+    - Quantifies distributed overshoot for the chosen sync interval (limit + demand × S, section
+      9) and the counter-store load (round trips per second at peak) within 2x.
+    - States fail-open vs fail-closed per limit, and the blast radius when the counter store or
+      one edge location is down.
+    - Gives \$/month for the counter store with arithmetic (keys x bytes, ops/s per node) and a
+      rollout and rollback plan for a limit change (shadow mode, then a few percent of keys).
+    - Specifies the response headers (`RateLimit-Policy`, `RateLimit`, `Retry-After`).
+12. **Design: make a multi-tenant job scheduler survive a poison tenant.** Choose between cells
     and shuffle sharding, compute the blast radius for your numbers, and describe how deploys,
     the router and noisy-neighbour quotas work
     (compare with [`../interviews/19-job-scheduler.md`](../interviews/19-job-scheduler.md)).
+
+    Success criteria:
+    - Blast radius computed both ways for your $n$ and $k$ (cells: $k/n$; shuffle sharding:
+      $1/\binom{n}{k}$ fully down and $1 - \binom{n-k}{k}/\binom{n}{k}$ degraded), with numbers.
+    - Names the trade-off: more tenants partially affected vs fewer fully down, and what each
+      tenant's retries must do for shuffle sharding to work.
+    - A deploy plan that respects the isolation boundary (cell by cell or shard-aware waves) with
+      bake times and a rollback trigger.
+    - Capacity and \$/month overhead of the isolation (spare workers per cell or shard) with
+      arithmetic.
+    - Scores >= 3 on each signal of
+      [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
 ## 21. Resources
 
@@ -1203,3 +1532,9 @@ Answer each one out loud in under two minutes, then open the answer.
 - AWS, *Summary of the AWS Service Event in the Northern Virginia (US-EAST-1) Region* (December 2021).
 - Santosh Janardhan, *More details about the October 4 outage*, Engineering at Meta (2021).
 - *Principles of Chaos Engineering*: https://principlesofchaos.org/
+- Kubernetes documentation, *Pod Lifecycle* (termination, preStop hooks, grace period) and
+  *Explore Termination Behavior for Pods And Their Endpoints*: https://kubernetes.io/docs/
+- Google SRE book, *Load Balancing in the Datacenter* (lame duck state):
+  https://sre.google/sre-book/load-balancing-datacenter/
+- RFC 9113, *HTTP/2*, section 6.8 (GOAWAY); IETF httpapi working group, *RateLimit header fields
+  for HTTP* (Internet-Draft defining `RateLimit` and `RateLimit-Policy`).

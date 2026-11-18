@@ -343,15 +343,21 @@ def check_ids():
     print("\n5. Unique IDs")
     clock = SimClock(1_700_000_000_000, calls_per_ms=6000, jumps={200000: -4, 700000: -9})
     gen = Snowflake(worker_id=513, clock=clock)
-    prev, ok = -1, True
+    prev, ok, dups, cur_ms, seen = -1, True, 0, None, set()
     for _ in range(1_000_000):
         sid = gen.next_id()
         ok &= sid > prev
         prev = sid
+        ms = sid >> 22                     # IDs can only repeat within one ms: count per ms
+        if ms != cur_ms:
+            cur_ms, seen = ms, set()
+        dups += sid in seen
+        seen.add(sid)
     d = decode_snowflake(prev)
     report("Snowflake: 1M IDs strictly increasing (so unique) through overflow + 2 clock steps",
-           ok and d["worker"] == 513 and gen.waits > 0,
-           f"6,000 calls/ms > 4,096 capacity: {gen.waits} waits, clock stepped back 4 and 9 ms")
+           ok and dups == 0 and d["worker"] == 513 and gen.waits > 0,
+           f"6,000 calls/ms > 4,096 capacity: {gen.waits} waits, {dups:,} duplicate IDs, "
+           f"clock stepped back 4 and 9 ms")
 
     clock = SimClock(1_700_000_000_000, calls_per_ms=100, jumps={500: -50})
     gen = Snowflake(worker_id=1, clock=clock, max_backward_ms=10)

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from typing import Dict, List, Tuple
 
@@ -201,9 +201,18 @@ def monthly_bill(arch: Architecture, w: Workload, prices: Dict[str, float] = PRI
 MONOLITH = Architecture("modular monolith", services=1, cpu_ms_per_request=10.0,
                         internal_calls=0, cpu_ms_per_call=0.0, bytes_per_call=0,
                         min_vcpu_per_service=12, target_utilization=0.5)
+# The monolith autoscales one big pool at 50% CPU. Each of 12 small services keeps its own
+# headroom (N+1 replicas, independent spikes, per-service autoscaling lag), so the fleet
+# averages a lower 35%. MICRO_EQUAL_UTIL removes that assumption to isolate the rest.
 MICRO = Architecture("microservices (12 services)", services=12, cpu_ms_per_request=10.0,
                      internal_calls=8, cpu_ms_per_call=0.6, bytes_per_call=6_000,
                      min_vcpu_per_service=6, target_utilization=0.35)
+MICRO_EQUAL_UTIL = replace(MICRO, name="microservices at 50% utilization",
+                           target_utilization=0.5)
+
+
+def bill_total(bill: Dict[str, float]) -> float:
+    return sum(v for k, v in bill.items() if k != "vcpus")
 
 
 def orchestration_cost(requests_per_s: float, transitions: int,
@@ -236,11 +245,15 @@ def main() -> None:
 
     print("\n4. Monthly bill at 2,000 req/s (approximate list prices)")
     w = Workload()
-    for arch in (MONOLITH, MICRO):
+    base = bill_total(monthly_bill(MONOLITH, w))
+    for arch in (MONOLITH, MICRO, MICRO_EQUAL_UTIL):
         bill = monthly_bill(arch, w)
-        total = sum(v for k, v in bill.items() if k != "vcpus")
+        total = bill_total(bill)
         parts = ", ".join(f"{k} ${v:,.0f}" for k, v in bill.items() if k != "vcpus")
-        print(f"   {arch.name}: {bill['vcpus']:.0f} vCPU; {parts}; TOTAL ${total:,.0f}")
+        floor = arch.services * arch.min_vcpu_per_service
+        print(f"   {arch.name} ({arch.target_utilization:.0%} CPU target, floor {floor:g} "
+              f"vCPU): {bill['vcpus']:.0f} vCPU; {parts}; TOTAL ${total:,.0f} "
+              f"(premium ${total - base:,.0f}, {total / base - 1:+.0%})")
     for rps in (1, 10, 100):
         print(f"   orchestrating every request with 10 transitions at {rps:3d} req/s: "
               f"${orchestration_cost(rps, 10):,.0f}/month")

@@ -118,24 +118,29 @@ Authorization: Bearer <user token>
 
 The `queue_token` is signed (HMAC, see [`api_design/webhooks.py`](../api_design/webhooks.py)) and
 contains `{onsale, user_id, device_id, number, issued_at}`. A user who joins before the opening gets
-a uniformly random `number` in [0, 1) drawn at join time (the shuffle, done up front); later arrivals
-get 1, 2, 3, ... in arrival order, so every pre-open joiner sorts ahead of every late one. Re-joining
-returns the same token, so nobody can redraw. The number lives **in the token**, so the queue service
-keeps almost no state.
+a pseudorandom `number` in [0, 1) that is a pure function of who they are:
+`number = HMAC-SHA256(onsale_secret, user_id)`, first 8 bytes / $2^{64}$ (the shuffle, done up front).
+Because it is recomputed rather than drawn, re-joining from another tab or device returns the same
+number with no lookup and nobody can redraw; because `onsale_secret` is server-only, nobody can
+predict or grind it. Publish `SHA-256(onsale_secret)` before the onsale and reveal the secret after,
+and anyone can audit their own draw. Later arrivals get 1, 2, 3, ... in arrival order, so every
+pre-open joiner sorts ahead of every late one. The number lives **in the token** and, for pre-open
+joiners, is reproducible from the user id, so the queue service keeps almost no state.
 
 **Queue status** (identical for everyone, so cacheable at the CDN for 2 s):
 
 ```http
 GET /v1/onsales/os_77/queue/status
 200 Cache-Control: public, max-age=2
-{"serving": 0.0103, "preopen_count": 1950000, "admit_rate_per_s": 28, "remaining_estimate": 12850,
+{"serving": 0.0103, "preopen_count": 1950000, "admit_rate_per_s": 28, "remaining_estimate": 20000,
  "state": "SELLING"}
 ```
 
 The client computes its own position (`(number - serving) x preopen_count` for a pre-open draw,
 `number - serving` after) and wait (`position / admit_rate`). In the example, 0.0103 x 1.95M ≈
-20,000 admitted so far (~12 minutes at 28/s), ~16,000 orders, 40,000 seats gone: consistent with
-the ~12,850 unsold-or-held seats reported.
+20,000 admitted so far (~12 minutes at 28/s). About $L$ = 5,000 of them are still shopping, so
+(20,000 − 5,000) x 0.8 = 12,000 orders have completed, 30,000 seats are sold, and 20,000 seats
+are unsold or held: the `remaining_estimate` above.
 2M clients polling every 15 s cost the origin one request per CDN node per 2 s.
 
 **Admission** (exchange a queue token whose number is ≤ `serving` for an access token):
@@ -206,8 +211,11 @@ CREATE TABLE ga_tickets (               -- general admission: one row per sellab
 ```
 
 **Waiting room state** (Redis, per onsale, small): `os:{id}:next` (INCR for late arrivals),
-`os:{id}:serving` (the serving value), `os:{id}:joined` (hash user id → issued token, so a re-join
-returns the same draw), the pre-open count. 2M members x ~50 B = ~100 MB.
+`os:{id}:serving` (the serving value), `os:{id}:late` (hash user id → sequence number, only for the
+~50k post-open arrivals, so a re-join returns the same number), and the pre-open count as a
+HyperLogLog (`PFADD` per join: 12 KB, ~0.8% standard error, ample for a position estimate, and a
+re-join is not double-counted; [`probabilistic`](../probabilistic/)). Pre-open numbers need no
+state at all: they are recomputed from the HMAC. Total: a few MB.
 
 **Seat-map cache:** `seatmap:{event}` = bitmap + version, rebuilt from the database's change stream
 (CDC) every second; the database is never read for the map.
@@ -248,7 +256,7 @@ flowchart LR
 
 1. **Edge:** serves everything static, caches the queue status, scores bots, and verifies access
    tokens so that only admitted users reach the origin. This is where 99% of requests end.
-2. **Waiting room:** issues signed queue tokens (random draws before the opening, sequence numbers
+2. **Waiting room:** issues signed queue tokens (HMAC-of-user-id draws before the opening, sequence numbers
    after), advances `serving` at the admit rate, exchanges tokens for access tokens.
 3. **Admission controller:** a feedback loop (section 6.1) that sets the admit rate from concurrent
    shoppers and the hold endpoint's latency.
@@ -267,7 +275,7 @@ sequenceDiagram
     participant P as PSP
     F->>W: join queue before 10:00
     W-->>F: signed queue token
-    Note over W: random draws at join act as the shuffle, then FIFO
+    Note over W: HMAC draws per user act as the shuffle, then FIFO
     loop every 15 s
         F->>E: GET queue status
         E-->>F: serving value from CDN cache
@@ -296,14 +304,15 @@ sequenceDiagram
 |---|---|---|---|---|
 | Autoscale + rate limit (429) | scale the origin, reject the excess | no new component | autoscaling reacts in minutes, the spike lasts seconds; 429s cause retry storms; whoever retries fastest (bots) wins | steady traffic |
 | FIFO by arrival time | number = arrival order | simple, understandable | rewards arriving at 09:59:59.9, i.e. bots and fast networks | after the opening |
-| Randomized pre-queue, then FIFO | everyone who joins before open draws a random number in [0, 1); later arrivals get 1, 2, 3, ... | removes the incentive to hammer at T−1 s | must explain randomness to users | **flash onsales** |
+| Randomized pre-queue, then FIFO | everyone who joins before open gets a pseudorandom number HMAC(onsale_secret, user_id) in [0, 1); later arrivals get 1, 2, 3, ... | removes the incentive to hammer at T−1 s | must explain randomness to users | **flash onsales** |
 | Registration/lottery ahead (verified fans) | demand registers days ahead; invitations sized to supply | cuts load and bots before the day; strongest fairness | a product and policy decision; longer lead time | mega tours |
 
 **Choice: randomized pre-queue + FIFO, with an optional registration step for the largest tours.**
 Three mechanisms make it robust:
 
-- **State in the token, not the server.** The signed queue token carries the user's number, so the
-  only shared state is one value per onsale (`serving`) plus a join-dedupe hash. If Redis
+- **State in the token, not the server.** The signed queue token carries the user's number, and a
+  pre-open number is a keyed hash of the user id, so the only shared state is one value per onsale
+  (`serving`), a HyperLogLog count and the late-arrival hash. If Redis
   restarts, users keep their numbers; the waiting room restarts from the last published serving
   value.
 - **Everything the crowd reads is identical and cacheable.** One status document per onsale, 2 s CDN
@@ -362,13 +371,14 @@ COMMIT;
   event_id = :event AND user_id = :user AND status = 'ACTIVE' AND expires_at < now()`, otherwise
   the `one_active_hold` index would lock a fan out until the sweeper catches up.
 
-**The TTL is an economic parameter.** Seats locked by abandoned holds at steady state:
+**The TTL is an economic parameter.** The 20% of admits who do not buy (section 2's 80% conversion)
+abandon their holds, and each abandoned hold locks its seats for the full TTL. At steady state:
 
 ```math
-28\ \tfrac{\text{admits}}{\text{s}} \times 2.5\ \text{seats} \times 0.3\ \text{abandon} \times 600\text{ s} = 12{,}600\text{ seats} \quad (25\%\text{ of the house})
+28\ \tfrac{\text{admits}}{\text{s}} \times 2.5\ \text{seats} \times 0.2\ \text{abandon} \times 600\text{ s} = 8{,}400\text{ seats} \quad (17\%\text{ of the house})
 ```
 
-With an 8-minute hold it is 10,080; with 5 minutes 6,300. Use a short TTL during flash sales, release
+With an 8-minute hold it is 6,720; with 5 minutes 4,200. Use a short TTL during flash sales, release
 on explicit cancel and on page exit, and **extend** the hold only when payment starts (section 6.4).
 
 ### 6.3 Hot inventory rows: general admission and "best available"
@@ -405,7 +415,7 @@ and bought the seat. Charging the first fan for a seat they cannot get is the bu
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Long TTL | 20-minute holds | fewer races | locks inventory (6.2 math: 25,200 seats at 20 min) | low-demand events |
+| Long TTL | 20-minute holds | fewer races | locks inventory (6.2 math: 16,800 seats at 20 min) | low-demand events |
 | Charge, then convert | capture payment, then mark seats sold | simple | race above → refunds, angry fans | never in flash sales |
 | Extend on payment start | hold → `PAYING`, expiry + 5 min, guarded by hold version | closes the common race | a crashed payment holds seats 5 min longer | **part of the choice** |
 | Authorize → convert → capture | authorization reserves funds; convert hold in one DB txn; capture only if converted, else void | no money moves for a seat you can't deliver | two PSP calls | **the choice** |
@@ -604,8 +614,9 @@ Principal-only insights:
    <details><summary>Answer</summary>
 
    From the payment-flow duration distribution (p95 of time from hold to pay) and the cost of locked
-   seats: admit rate x seats per hold x abandon rate x TTL. At 28/s, 2.5 seats, 30% abandon, a 10-minute
-   TTL locks 12,600 seats; 5 minutes 6,300. Use a short TTL, extend on payment start, release on cancel.
+   seats: admit rate x seats per hold x abandon rate x TTL. At 28/s, 2.5 seats, 20% abandon (the
+   complement of 80% conversion), a 10-minute TTL locks 8,400 seats; 5 minutes 4,200. Use a short
+   TTL, extend on payment start, release on cancel.
 
    </details>
 

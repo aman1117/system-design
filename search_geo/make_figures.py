@@ -29,6 +29,7 @@ from inverted_index import (K1, B, block_packed_bytes, bm25_term, build_index,  
 from quadtree import QuadTree, clustered_points  # noqa: E402
 from space_curves import hilbert_index, hilbert_xy, mean_ranges, z_index, z_xy  # noqa: E402
 from trie import TopKTrie, query_log  # noqa: E402
+from vector_search import IVF, build_hnsw, dataset, evaluate, filtered_comparison  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "images")
@@ -141,6 +142,57 @@ def fig_fanout():
     b.set_title("1% slow shard calls -> most queries slow at high fan-out")
     b.legend(fontsize=8)
     save(fig, "scatter_gather_tail.png")
+
+
+# ----------------------------------------------------------------------------- 3b. vectors
+
+def fig_vector_search():
+    n, k = 3000, 10
+    data, tags, queries, truths = dataset(n, k=k)
+    fig, (a, b, c) = plt.subplots(1, 3, figsize=(13, 4.4))
+    index8 = None
+    for m, marker in ((4, "o"), (8, "s"), (16, "^")):
+        index = build_hnsw(data, M=m, ef_construction=64, seed=2)
+        index8 = index if m == 8 else index8
+        pts = [evaluate(index, queries, truths, k, ef=ef) for ef in (10, 20, 40, 80, 160, 320)]
+        a.plot([p[1] for p in pts], [p[0] for p in pts], marker + "-",
+               label=f"HNSW M = {m} (ef 10 to 320)")
+    ivf = IVF(data, nlist=int(math.sqrt(n)), seed=3)
+    pts = [evaluate(ivf, queries, truths, k, nprobe=p) for p in (1, 2, 4, 8, 16, 32)]
+    a.plot([p[1] for p in pts], [p[0] for p in pts], "D--", color="C3",
+           label=f"IVF nlist = {int(math.sqrt(n))} (nprobe 1 to 32)")
+    a.axvline(n, color="black", lw=1, ls=":", label=f"brute force ({n:,} distances)")
+    a.set_xscale("log")
+    a.set_xlabel("distance computations per query (log)")
+    a.set_ylabel("recall@10 vs exact k-NN")
+    a.set_title(f"ANN: recall vs cost ({n:,} vectors, 32 dims)")
+    a.legend(fontsize=7, loc="lower right")
+
+    sels = (0.5, 0.3, 0.2, 0.1, 0.05, 0.02, 0.01)
+    rows = [filtered_comparison(index8, data, tags, queries, k, 40, s) for s in sels]
+    pct = [100 * s for s in sels]
+    b.plot(pct, [r["in_recall"] for r in rows], "o-", label="filter inside traversal: recall")
+    b.plot(pct, [r["post_recall"] for r in rows], "s-", label="post-filter top 40: recall")
+    b.plot(pct, [r["post_hits"] / k for r in rows], "s:", color="C1",
+           label="post-filter: hits returned / k")
+    b.set_xscale("log")
+    b.set_xlabel("filter selectivity (% of vectors allowed, log)")
+    b.set_ylabel("fraction")
+    b.set_title("Post-filtering loses results as filters narrow")
+    b.legend(fontsize=7, loc="center left")
+
+    c.plot(pct, [r["in_cost"] for r in rows], "o-", label="HNSW, filter inside traversal")
+    c.plot(pct, [r["pre_cost"] for r in rows], "D-", color="C2",
+           label="pre-filter, then exact scan")
+    c.plot(pct, [r["post_cost"] for r in rows], "s:", color="C1",
+           label="post-filter (cost of an unfiltered search)")
+    c.set_xscale("log")
+    c.set_yscale("log")
+    c.set_xlabel("filter selectivity (% of vectors allowed, log)")
+    c.set_ylabel("distance computations per query (log)")
+    c.set_title("Cost: a planner should switch to the scan")
+    c.legend(fontsize=7, loc="lower right")
+    save(fig, "vector_search.png")
 
 
 # ----------------------------------------------------------------------------- 4. typeahead
@@ -441,8 +493,8 @@ def fig_drivers():
 
 
 def main(names=()):
-    figs = (fig_compression, fig_bm25, fig_fanout, fig_typeahead, fig_geohash_grid,
-            fig_geo_cost, fig_quadtree, fig_curves, fig_drivers)
+    figs = (fig_compression, fig_bm25, fig_fanout, fig_vector_search, fig_typeahead,
+            fig_geohash_grid, fig_geo_cost, fig_quadtree, fig_curves, fig_drivers)
     by_name = {fn.__name__[len("fig_"):]: fn for fn in figs}
     unknown = [n for n in names if n not in by_name]
     if unknown:

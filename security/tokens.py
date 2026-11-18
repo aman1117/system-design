@@ -434,9 +434,9 @@ def _demo() -> None:
         print(f"   {label:22} naive: {naive_verify(forged, ring_rs, now)}  "
               f"ours: {verify(forged, ring_rs, now, 'billing')}")
 
-    print("\n4. A stolen refresh token: hours of attacker access over 7 days (100 seeds)")
+    print("\n4. A stolen refresh token: hours of attacker access over 7 days (200 seeds)")
     for mode in ("static", "rotate", "rotate+reuse"):
-        hours = [theft_simulation(mode, s) for s in range(100)]
+        hours = [theft_simulation(mode, s) for s in range(200)]
         print(f"   {mode:13} mean {sum(hours) / len(hours):6.1f} h   max {max(hours):6.1f} h")
 
 

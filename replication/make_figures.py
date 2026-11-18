@@ -10,9 +10,11 @@ Draws every figure in replication/README.md from the module's own simulations (d
   lww_skew.png           writes silently lost by last-writer-wins vs clock skew
   hlc_drift.png          HLC stays within the clock skew of physical time
   quorum_availability.png  write availability vs node failure probability: strict vs sloppy
+  failure_detectors.png  phi vs silence on two links; fleet trade-off phi vs fixed timeouts
+  swim.png               SWIM: detection and dissemination vs n, load, false suspicions, group size
 
 Run:
-    python replication/make_figures.py      (~40 s)
+    python replication/make_figures.py      (~35 s)
 """
 from __future__ import annotations
 
@@ -31,6 +33,9 @@ from leader_follower import (consistent_prefix, failover, lag_samples,  # noqa: 
                              monotonic_reads, read_your_writes, simulate)
 from leaderless import (exp_latency, pareto_latency, pbs_consistency,  # noqa: E402
                         strict_availability_closed_form, write_availability)
+from membership import (BUSY, QUIET, FixedTimeout, PhiAccrual, Swim,  # noqa: E402
+                        detection_run, detector_run, false_positive_run, false_probe_formula,
+                        first_detection_formula, heartbeat_link)
 from merkle import MerkleTree, diff, make_replicas  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +49,136 @@ def save(fig, name):
     fig.savefig(path, dpi=120)
     plt.close(fig)
     print(f"  wrote images/{name} ({os.path.getsize(path) / 1024:.0f} KB)")
+
+
+def fig_detectors():
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.8))
+    links = {"quiet link": heartbeat_link(30000, seed=7, **QUIET),
+             "busy JVM (GC pauses)": heartbeat_link(30000, seed=7, **BUSY)}
+    ax = axes[0]
+    xs = np.linspace(0, 3000, 600)
+    for (name, (sends, arr)), color in zip(links.items(), ("C0", "C3")):
+        det = PhiAccrual()
+        for a in arr:
+            det.heartbeat(a)
+        ax.plot(xs, [min(det.phi(det.last + x), 20) for x in xs], color=color, label=f"phi, {name}")
+        tmo = det.timeout(8.0)
+        ax.axvline(tmo, color=color, ls=":", lw=1)
+        quiet = color == "C0"
+        ax.text(tmo + (-30 if quiet else 30), 12.0 if quiet else 3.0, f"timeout {tmo:,.0f} ms",
+                color=color, fontsize=8, ha="right" if quiet else "left")
+    ax.axhline(8, color="k", ls="--", lw=1, label="threshold 8 (Akka, Cassandra default)")
+    ax.axvline(1100, color="grey", ls="-.", lw=1, label="fixed timeout 1,100 ms")
+    ax.set_xlabel("time since the last heartbeat (ms); heartbeats every 1,000 ms")
+    ax.set_ylabel("phi = -log10 P(next heartbeat comes even later)")
+    ax.set_ylim(0, 20)
+    ax.set_title("One threshold, two adaptive timeouts")
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8, loc="upper left")
+    ax = axes[1]
+    share = 0.2
+    runs = {}
+
+    def fleet(make, th):
+        q = detector_run(*links["quiet link"], make(), th)
+        b = detector_run(*links["busy JVM (GC pauses)"], make(), th)
+        return ((1 - share) * q["detect_ms"] + share * b["detect_ms"],
+                (1 - share) * q["per_hour"] + share * b["per_hour"])
+
+    runs["phi accrual (threshold 1 ... 16)"] = [fleet(PhiAccrual, th)
+                                               for th in (1, 2, 3, 4, 6, 8, 10, 12, 16)]
+    runs["phi + Akka margins (min std 100 ms, pause 1 s)"] = [
+        fleet(lambda: PhiAccrual(min_std_ms=100.0, acceptable_pause_ms=1000.0), th)
+        for th in (1, 2, 3, 8)]
+    runs["fixed timeout (1,050 ... 3,000 ms)"] = [
+        fleet(lambda tmo=tmo: FixedTimeout(tmo), 0.0)
+        for tmo in (1050.0, 1100.0, 1200.0, 1300.0, 1600.0, 2000.0, 2500.0, 3000.0, 3500.0)]
+    for (label, pts), marker in zip(runs.items(), ("o", "^", "s")):
+        pts = [p for p in pts if p[1] > 0]           # 0 mistakes in the run: off the log axis
+        ax.plot([p[0] for p in pts], [p[1] for p in pts], marker=marker, label=label)
+    phi8 = runs["phi accrual (threshold 1 ... 16)"][5]
+    ax.annotate(f"phi 8: {phi8[0]:,.0f} ms, {phi8[1]:.1f}/h", phi8, xytext=(phi8[0] + 150,
+                phi8[1] * 4), fontsize=8, arrowprops=dict(arrowstyle="->", lw=0.6))
+    ax.set_yscale("log")
+    ax.set_xlabel("mean crash-detection time over the fleet (ms)")
+    ax.set_ylabel("false suspicions per link per hour (log)")
+    ax.set_title("Fleet: 80% quiet links, 20% busy JVMs (lower-left is better)")
+    ax.grid(alpha=0.3, which="both")
+    ax.legend(fontsize=8)
+    save(fig, "failure_detectors.png")
+
+
+def fig_swim():
+    fig, axes = plt.subplots(2, 2, figsize=(12.5, 8.4))
+    ns = [8, 16, 32, 64, 128, 256]
+    first, spread = [], []
+    for n in ns:
+        runs = [detection_run(n, seed, stop="suspected") for seed in range(24)]
+        first.append(np.mean([r["first"] for r in runs]))
+        spread.append(np.mean([r["spread"] for r in runs]))
+    ax = axes[0, 0]
+    ax.plot(ns, first, marker="o", label="first detection by any member (measured)")
+    ax.plot(ns, [first_detection_formula(n) for n in ns], ls="--", color="C0",
+            label="1/(1-(1-1/(n-1))^(n-1)) -> e/(e-1)")
+    ax.plot(ns, spread, marker="s", color="C1", label="suspicion reaches every member (measured)")
+    ax.plot(ns, np.log(ns), ls="--", color="C1", label="ln n")
+    ax.set_xscale("log", base=2)
+    ax.set_xticks(ns)
+    ax.set_xticklabels([str(n) for n in ns])
+    ax.set_xlabel("group size n")
+    ax.set_ylabel("protocol periods")
+    ax.set_title("Detection is O(1), dissemination O(log n)")
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8)
+    ax = axes[0, 1]
+    load = [false_positive_run(n, seed=1, loss=0.0, periods=12)["msgs_per_member_period"]
+            for n in ns]
+    ax.plot(ns, load, marker="o", label="SWIM: ping + ack (measured)")
+    ax.plot(ns, [n - 1 for n in ns], marker="s", label="all-to-all heartbeats: n - 1")
+    ax.set_xscale("log", base=2)
+    ax.set_yscale("log")
+    ax.set_xticks(ns)
+    ax.set_xticklabels([str(n) for n in ns])
+    ax.set_xlabel("group size n")
+    ax.set_ylabel("messages sent per member per period")
+    ax.set_title("Load per member stays constant")
+    ax.grid(alpha=0.3, which="both")
+    ax.legend(fontsize=8)
+    ax = axes[1, 0]
+    losses = [0.02, 0.05, 0.1, 0.15, 0.2]
+    grid = np.linspace(0.005, 0.2, 50)
+    for k, color in ((0, "C0"), (1, "C1"), (3, "C2")):
+        ax.plot(grid, [false_probe_formula(x, k) for x in grid], color=color, ls="--")
+        sim = [false_positive_run(24, seed=5, loss=x, k=k, periods=120)["fail_rate"]
+               for x in losses]
+        seen = [(x, v) for x, v in zip(losses, sim) if v > 0]      # 0 failures: off the log axis
+        ax.plot([x for x, _ in seen], [v for _, v in seen], "o", color=color,
+                label=f"k = {k} ping-req helpers (simulated)")
+    ax.plot([], [], "k--", label="(1 - q^2)(1 - q^4)^k")
+    ax.set_yscale("log")
+    ax.set_ylim(1e-5, 1)
+    ax.set_xlabel("message loss probability (1 - q)")
+    ax.set_ylabel("P(probe of a live member gets no ack)")
+    ax.set_title("Indirect probes cut false suspicions exponentially in k")
+    ax.grid(alpha=0.3, which="both")
+    ax.legend(fontsize=8)
+    ax = axes[1, 1]
+    for susp, k, label in ((False, 3, "basic SWIM (no suspicion), k = 3"),
+                           (True, 1, "suspicion + incarnations, k = 1"),
+                           (True, 3, "suspicion + incarnations, k = 3")):
+        sim = Swim(32, seed=3, loss=0.1, k=k, suspicion=susp)
+        sizes = []
+        for p in range(1, 151):
+            sim.run_until(p * sim.period)
+            sizes.append(len(sim.live()))
+        ax.plot(range(1, 151), sizes, label=label)
+    ax.set_xlabel("protocol periods (no member ever crashes)")
+    ax.set_ylabel("members still in the group")
+    ax.set_title("10% message loss: live members falsely removed")
+    ax.set_ylim(0, 34)
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8, loc="lower left")
+    save(fig, "swim.png")
 
 
 def fig_pbs():
@@ -318,7 +453,7 @@ def fig_availability():
 def main():
     t0 = time.time()
     for fn in (fig_pbs, fig_lag, fig_anomalies, fig_failover, fig_merkle, fig_gossip,
-               fig_lww, fig_hlc, fig_availability):
+               fig_lww, fig_hlc, fig_availability, fig_detectors, fig_swim):
         fn()
     print(f"done in {time.time() - t0:.0f} s")
 

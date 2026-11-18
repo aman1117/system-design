@@ -28,13 +28,13 @@ see every line, and a check proves each claim next to a deliberately broken vari
 | File | What it teaches |
 |------|-----------------|
 | `scheduler.py` | A 20-line deterministic scheduler: each concurrent request is a generator, each `yield` a possible context switch chosen by a seeded RNG. A seed *is* an interleaving, so races reproduce exactly. |
-| `pagination.py` | `offset_page` (walks past every skipped row) vs `keyset_page` (`WHERE (key, id) > cursor`) on an ordered `Table` with a rows-read counter; the no-tiebreaker bug; `CursorCodec` (opaque tokens: base64url JSON + HMAC, bound to the query, expiring); `list_items` (AIP-158 shape, `page_size + 1` trick); `traverse`/`audit` count duplicates and skips under concurrent writes. |
+| `pagination.py` | `offset_page` (walks past every skipped row) vs `keyset_page` (`WHERE (key, id) > cursor`) on an ordered `Table` with a rows-read counter; the no-tiebreaker bug; `CursorCodec` (opaque tokens: base64url JSON + HMAC, bound to the query, expiring); `list_items` (AIP-158 shape, `page_size + 1` trick); `Mutator` (inserts, deletes and `moves` that change a row's sort key); `traverse`/`audit` count duplicates and skips under concurrent writes. |
 | `idempotency.py` | `IdempotencyStore.begin` (atomic: started / replay / 409 in flight / 422 mismatch / recovered; TTL), `CheckThenActStore` (the race), `PaymentServer` + `PaymentProcessor` with crash injection, a lossy `Network`, retrying clients, and `simulate_payments` vs the closed form $1/(1-p)$. |
 | `webhooks.py` | `sign_header`/`verify` (HMAC-SHA256 over `timestamp.payload`, 300 s tolerance, rotation), `leaky_equals` vs `constant_time_equals` and a working `timing_attack`, `retry_delays` (capped exponential, none/full/equal jitter), `simulate_storm`, `NaiveReceiver` vs `SafeReceiver` (dedupe + version check), `poll_cost`. |
 | `etag.py` | `DocumentStore` with strong ETags, `If-Match` → 412, required preconditions → 428, `If-None-Match` → 304; `simulate` counts lost updates and retries per write under random interleavings. |
 | `schema_evolution.py` | Varints, zigzag, a protobuf-style tag-length-value codec that skips and preserves unknown fields, four versions of a `User` message (add, remove with `reserved`, and the bug: reuse a number), a positional codec for contrast, and `compatibility()` for the writer × reader matrix. |
-| `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level), `max_nodes` (static cost bound with GitHub-style limits). |
-| `api_check.py` | 36 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
+| `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included). |
+| `api_check.py` | 39 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
 | `idempotency_visual.py` | Terminal walkthrough with the real `PaymentServer`: lost response → replay, double-click → 409 → replay, key reuse → 422, crash after the charge → recovery without a second charge, and the same lost response without a key. |
 | `make_figures.py` → `images/` | The nine figures in this README, from the simulations above (~30 s). |
 
@@ -44,7 +44,7 @@ see every line, and a check proves each claim next to a deliberately broken vari
 2. Read section 3, run `python api_design/idempotency_visual.py` (Enter through six scenes),
    then read `idempotency.py` and run `python api_design/idempotency.py` (~1 s).
 3. Read section 4 and run `python api_design/pagination.py` (~2 s). Change `head_fraction` in
-   `Mutator` and watch the offset anomalies move.
+   `Mutator` and watch the offset anomalies move; set `moves=2` and watch keyset break too.
 4. Read sections 5–7 and run `python api_design/webhooks.py` (~2 s): the timing attack forges a
    valid signature in 1,024 queries.
 5. Read sections 8–9; run `python api_design/etag.py` (~3 s) and
@@ -332,8 +332,9 @@ every new post is inserted at the top.
 
 **Keyset (seek) pagination** names a page by the last key seen: `WHERE (created_at, id) < (:t,
 :id) ORDER BY created_at DESC, id DESC LIMIT 20`. With an index on `(created_at, id)` that is a
-seek plus 20 rows at any depth, and writes elsewhere can't move a boundary defined by a *value*.
-From `pagination.py`:
+seek plus 20 rows at any depth, and writes elsewhere can't move a boundary defined by a *value*,
+**provided no row's sort key ever changes** (`created_at` and `id` never do; `updated_at`, a
+score or a priority do). From `pagination.py`:
 
 ```python
 if after is None:
@@ -361,6 +362,35 @@ mutation-free tables). Append the primary key to the `ORDER BY`, the index and t
 Offset can even fail to terminate: with 6 new posts at the top between fetches and a page size
 of 5, the offset reader fetched 1,000 pages (the cap) of a 40-page table; keyset fetched 40.
 
+**Keyset is only as stable as its sort key.** "Newest first" sorts by an immutable
+`created_at`. "Recently active first" sorts by `updated_at`, and every edit *moves* a row: a row
+the reader has not reached yet that moves into the part already read is never seen (a skip); a
+row already read that moves into the part still ahead is seen twice (a duplicate).
+`Mutator(moves=2)` re-keys two rows between fetches, on the same traversal as above:
+
+```
+keyset, edits move rows anywhere   duplicates   23   skipped stable rows   30 / 1807
+keyset, edited rows go to the top  duplicates    0   skipped stable rows   80 / 1816
+keyset, edited rows go to the end  duplicates  460   skipped stable rows    0 / 1471
+```
+
+Mutable keys bring offset-sized anomalies back (the check: 237 duplicates and 255 skips over 30
+traversals; 643 skips when edits move rows to the top). Three honest options:
+
+1. **Paginate on an immutable key** (`created_at, id`) and sort by the mutable one only within a
+   page, or show "updated" badges instead of re-sorting. The default for user-facing lists.
+2. **Snapshot the list**: put a snapshot version (an MVCC timestamp, an export ID) in the token
+   and serve every page as of that version (Elasticsearch's point-in-time + `search_after`,
+   exercise 5). Consistent, at the cost of retaining old versions until the token expires.
+3. **Accept duplicates, forbid skips, dedupe by id**: a sync API ordered by `updated_at`
+   *ascending* sends every edited row to the end, after the cursor, so it is delivered again
+   but never lost (third line: 460 re-deliveries, 0 skips). The client upserts by `id`, last
+   version wins; that is the change-feed contract (incremental-sync tokens such as the Google
+   Calendar API's `syncToken`, CDC in [`../messaging/`](../messaging/)). The check runs 30 such
+   traversals: every stable row delivered, none skipped. While writes keep arriving the reader
+   never reaches a final page, so a sync API ends each pass with a token meaning "caught up to
+   here" and the client resumes from it later.
+
 ![Rows read per page vs depth, and total rows to page through everything](images/pagination_cost.png)
 
 **What to look at:** left, offset is the diagonal $y = d + 20$ on log-log axes, keyset is flat at
@@ -370,12 +400,14 @@ offset pagination works in the demo and takes the database down at the first big
 
 ![Duplicates and skips while paging under concurrent writes](images/pagination_anomalies.png)
 
-**What to look at:** with no writes both methods are perfect. Offset anomalies then rise roughly
+**What to look at:** with no writes all methods are perfect. Offset anomalies then rise roughly
 linearly: at 8 inserts and 8 deletes per page, **97 duplicates and 37 skips per 1,000 rows**.
-Keyset is exactly zero at every rate (60 randomized traversals in `api_check.py`, 17,091 stable
-rows). Skips grow more slowly than duplicates because an insert and a delete in the same gap
-cancel, and half the inserts here land at the top of the feed, so the net shift is usually
-positive.
+Keyset on an immutable key is exactly zero at every rate (60 randomized traversals in
+`api_check.py`, 17,091 stable rows). Skips grow more slowly than duplicates because an insert and
+a delete in the same gap cancel, and half the inserts here land at the top of the feed, so the
+net shift is usually positive. The purple and pink lines are keyset with $k$ rows *re-keyed* per
+page as well: 65 duplicates and 50 skips per 1,000 rows at $k = 8$, the same order as offset.
+Keyset's guarantee is a property of the key, not of the technique.
 
 **The cursor is an opaque, signed token.** Don't expose `?after_created_at=…&after_id=…`:
 encode the position so you can change the sort, index or store without breaking anyone.
@@ -416,7 +448,7 @@ there is no scatter-gather at all: that is the real design decision.
 | Option | Pros | Cons | Use when |
 |---|---|---|---|
 | Offset/limit | trivial, random access | O(depth), duplicates/skips, may never end | small admin lists with a depth cap |
-| Keyset | O(log n + L), stable under writes | no random access, needs a matching index and a unique sort key | feeds, chats, exports, every public List |
+| Keyset | O(log n + L), stable under inserts and deletes if the sort key is immutable | no random access, needs a matching index and a unique, immutable sort key | feeds, chats, exports, every public List |
 | Opaque signed token | evolvable, tamper-proof, query-bound | no hand-built links | the default wrapper for keyset |
 | Snapshot / change token | consistent across pages, enables sync | snapshot retention, more state | exports, mobile sync, CDC |
 
@@ -606,7 +638,8 @@ A → B → A gets a new ETag (no ABA). Weak ETags (`W/"…"`) are for caching, 
 ![Lost updates without If-Match and retries with it](images/etag_contention.png)
 
 **What to look at:** left, blind PUTs lose 34% of updates with 2 clients, 80% with 8 and 93%
-with 32 (mean of 3 seeds), close to the $1 - 1/n$ reference. Right, the price of correctness:
+with 32 (mean of 3 seeds), bounded above by the $1 - 1/n$ line (all $n$ writes overlap and one
+survives). Right, the price of correctness:
 requests per successful update rise from 2.0 to 2.7 (2 clients), 5.3 (8) and 9.6 (32). This is
 the worst case (everyone hammering one document with zero think time); with a couple of
 concurrent writers optimistic concurrency is nearly free. **When not to use it:** genuinely hot
@@ -734,13 +767,20 @@ argument for GraphQL or a BFF.
 ![SQL queries per request: naive vs DataLoader, and the static cost bound](images/graphql_n1.png)
 
 **What to look at:** red (naive) grows with the data returned, 780 queries at $n = 50$; green
-stays at 4. Purple is what the query *could* return, computed by `max_nodes` before execution:
-the sum over list fields of the product of `first` along the path, $n + n^2 + 2n^3$, 252,550 at
-$n = 50$. Batching fixes round trips; only a cost limit stops a client from asking for the purple
-curve. With GitHub-style rules (GitHub documents `first`/`last` of 1–100 and at most 500,000
-nodes per call), `users(100){posts(100){comments(100){author}}}` is rejected at 2,010,100 nodes,
-`users(50){posts(20){comments(10){author}}}` passes at 21,050, and a list without `first` is
-rejected. Also use **persisted queries** (clients send the hash of a query registered at build
+stays at 4. Purple is what the query *could* make the server load, computed by `max_objects`
+before execution: every object-valued field, i.e. the product of `first` along each path summed
+over users, posts, comments *and* the single `author` of each comment, $n + n^2 + 2n^3$, 252,550
+at $n = 50$. Blue is the node count as GitHub defines it (`max_nodes`): connections only, the
+sum over connections of the product of `first` along the path, $n + n^2 + n^3$ = 127,550 at
+$n = 50$ (GitHub's own example: `repositories(first: 50) { issues(first: 10) }` = 50 + 50 × 10 =
+550 nodes, which the check reproduces). Batching fixes round trips; only a cost limit stops a
+client from asking for the purple curve. Under GitHub's rules (`first`/`last` of 1–100 on every
+connection, at most 500,000 nodes per call), `users(100){posts(100){comments(100){author}}}` is
+rejected at 100 + 10,000 + 1,000,000 = 1,010,100 nodes (2,010,100 objects counting the authors),
+`users(50){posts(20){comments(10){author}}}` passes at 11,050 nodes (21,050 objects), and a list
+without `first` is rejected. Counting connections only is a choice: it is simple for clients to
+compute, but a field like `author` that costs a lookup per comment is free under it, so your own
+limit may want `max_objects`. Also use **persisted queries** (clients send the hash of a query registered at build
 time, enabling GET caching and refusing arbitrary text), depth limits and resolver-level
 authorization. **When not to use GraphQL:** fixed-shape server-to-server calls (gRPC), streaming
 and uploads, and public APIs where HTTP caching matters most.
@@ -922,7 +962,8 @@ the last few seconds" is a contract too.
   `POST` retried by the SDK, the load balancer or a proxy (some retry on connection reset);
   a key store with check-then-act (section 3.1); or a key that isn't passed downstream (3.2).
 - **"Users see the same item twice in their feed."** Offset pagination over a newest-first list
-  (section 4), or keyset without an `id` tiebreaker (which *skips* instead).
+  (section 4), keyset over a mutable sort key such as `updated_at` (edits move rows across the
+  cursor), or keyset without an `id` tiebreaker (which *skips* instead).
 - **"The export job got slower every week until it timed out."** Offset pagination: cost is
   quadratic in table size.
 - **"Webhook signatures fail for some events only."** The receiver verifies re-serialised JSON
@@ -942,25 +983,36 @@ mentioning what happens on the second attempt.
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. Safe vs idempotent: define both. Is `DELETE` idempotent if the second call returns 404?
+1. [Senior] Safe vs idempotent: define both. Is `DELETE` idempotent if the second call returns 404?
    <details><summary>Answer</summary>
 
    Safe (GET, HEAD) requests no state change. Idempotent means N identical requests have the
    same effect on server *state* as one (PUT, DELETE; not POST, not PATCH in general). Yes: the
    state (gone) is the same; idempotency is about effects, not responses.
 
+   **Follow-up:** Is `PATCH` idempotent, and can you make it so? — A JSON Merge Patch that sets
+   fields to values is idempotent; patches with relative operations (increment a counter, JSON Patch
+   `add` to the end of an array) are not. Make the risky ones conditional with `If-Match` (a replay
+   gets 412 and the client re-reads) or accept an idempotency key.
+
    </details>
 
-2. Why can't the client just "check whether the payment went through" before retrying?
+2. [Senior] Why can't the client just "check whether the payment went through" before retrying?
    <details><summary>Answer</summary>
 
    It can't name the payment it never got a response for, unless it sent its own identifier,
    which is an idempotency key under another name. And the check races with an original that may
    still be executing.
 
+   **Follow-up:** The client already sends its own `order_id`. Do you still need an idempotency key?
+   — For creation, a unique constraint on the business key (or `PUT /orders/{order_id}`) gives
+   idempotency for free and never expires. What it does not give you is response replay and
+   body-mismatch detection: decide whether a second create with different parameters is a 409
+   conflict or an update, and return the original resource either way.
+
    </details>
 
-3. Derive the expected charges per payment for a blind-retrying client when requests and
+3. [Senior] Derive the expected charges per payment for a blind-retrying client when requests and
    responses are each lost with probability $p$.
    <details><summary>Answer</summary>
 
@@ -968,9 +1020,15 @@ Answer each one out loud in under two minutes, then open the answer.
    server with probability $1-p$: $E = 1/(1-p)$ (1.25 at $p = 0.2$).
    $P(\ge 2 \text{ charges}) = p$. Simulated: 1.253 and 20.2%.
 
+   **Follow-up:** Requests and responses are lost with different probabilities $p_{req}$ and
+   $p_{resp}$. What changes? — Only response loss creates duplicates: an attempt that reaches the
+   server is the last one with probability $1-p_{resp}$, so the charges are geometric and
+   $E[\text{charges}] = 1/(1-p_{resp})$, $P(\ge 2) = p_{resp}$. Request loss only costs latency.
+   That is why the fix lives at the server (dedupe), not in the network.
+
    </details>
 
-4. Walk through an idempotency-key implementation and its possible outcomes.
+4. [Senior] Walk through an idempotency-key implementation and its possible outcomes.
    <details><summary>Answer</summary>
 
    Atomically insert `(account, key) → IN_FLIGHT + fingerprint`. New: run, store status and body,
@@ -978,18 +1036,30 @@ Answer each one out loud in under two minutes, then open the answer.
    fingerprint: 422. Expired lock: take over and re-run (safe only if effects are idempotent
    downstream). After the TTL: new. Validation failures before any effect are not stored.
 
+   **Follow-up:** The effect lives in a different database from your key store. What breaks? — You
+   lose the single transaction: the process can die between the effect and `DONE`. Record intent
+   with the key first, pass a derived key to the effect so its own dedupe covers retries, and on
+   lock expiry reconcile (ask the effect's store whether key k happened) before re-running. Or move
+   the key table into the effect's database.
+
    </details>
 
-5. Why must the key insert be atomic, and how do you make it so?
+5. [Senior] Why must the key insert be atomic, and how do you make it so?
    <details><summary>Answer</summary>
 
    Otherwise two concurrent duplicates both see "absent" and both execute (114 of 150 races
    double-charged). Use a unique constraint / `INSERT ... ON CONFLICT DO NOTHING` in the same
    database as the effect, Redis `SET NX`, or a conditional put.
 
+   **Follow-up:** You use Redis `SET NX` as the key store and Postgres for payments. What can still
+   go wrong? — Redis is not in the payment's transaction: an eviction or a failover with
+   asynchronous replication can forget a key and a retry executes again. Use Redis as a fast path at
+   most, and keep a unique constraint on the key (or the business key) in Postgres as the
+   authoritative dedupe.
+
    </details>
 
-6. The server charges, then crashes before storing the response. What happens on retry?
+6. [Staff] The server charges, then crashes before storing the response. What happens on retry?
    <details><summary>Answer</summary>
 
    The key stays IN_FLIGHT, retries get 409 until the lock expires, then the handler re-runs.
@@ -997,106 +1067,169 @@ Answer each one out loud in under two minutes, then open the answer.
    passed downstream, or intent + reconciliation. Simulated: 101/2,000 double-charged without
    propagation, 0 with.
 
+   **Follow-up:** The downstream processor has no idempotency support at all. — Reconcile: persist
+   the intent and your own reference before calling, put the reference in the call (metadata), and
+   on recovery search the downstream by that reference before charging again. Ambiguous cases go to
+   a queue for a human, and the missing idempotency contract becomes a vendor-selection criterion.
+
    </details>
 
-7. How long do keys live and how big is the store?
+7. [Staff] How long do keys live and how big is the store?
    <details><summary>Answer</summary>
 
    Longer than any client's retry horizon (Stripe documents pruning after 24 h). Size = write QPS
    × TTL × record size: 1,000/s × 86,400 s × 1 KB ≈ 86 GB, partitioned, expired by TTL. After
    expiry a retry re-executes, so the TTL is part of the contract.
 
+   **Follow-up:** A phone retries three days later after being offline, and your TTL is 24 h. — The
+   key has expired, so the request executes again: a duplicate the contract allowed. Either extend
+   the TTL for that client class (cost: QPS × TTL) or tie the operation to a business key with a
+   permanent unique constraint, so late retries hit the constraint and get the original result.
+
    </details>
 
-8. Why is offset pagination slow at depth, and what does a full export cost?
+8. [Senior] Why is offset pagination slow at depth, and what does a full export cost?
    <details><summary>Answer</summary>
 
    Skipped rows are still produced: a page at offset $d$ reads $d + L$ rows; exporting $N$ rows
    reads $\approx N^2/(2L)$, 2,505,000 for 10,000 rows at $L = 20$ (250× keyset).
 
+   **Follow-up:** An admin console really needs "jump to page 500". How do you serve it cheaply? —
+   Keep a sparse index of bookmarks (every 1,000th key) so page k seeks to the nearest bookmark and
+   reads forward, or use a deferred join (offset over a narrow covering index, then fetch 20 full
+   rows), which is cheaper but still O(depth). Cap the depth either way.
+
    </details>
 
-9. How does offset pagination duplicate and skip rows, and why doesn't keyset?
+9. [Staff] How does offset pagination duplicate and skip rows, and why doesn't keyset?
    <details><summary>Answer</summary>
 
    Inserts before the reader's position shift rows down (duplicates), deletes shift them up
-   (skips); with enough inserts it never ends. Keyset's boundary is a value `(key, id)` that
-   writes elsewhere can't move: 0 and 0 over 17,091 stable rows.
+   (skips); with enough inserts at the top the reader never finishes. Keyset's boundary is a value
+   `(key, id)`, so inserts and deletes elsewhere can't move it: 0 and 0 over 17,091 stable rows,
+   **but only if the sort key is immutable**. Sort by `updated_at` and every edit moves a row across
+   the cursor: 237 duplicates and 255 skips over 30 traversals in the check.
+
+   **Follow-up:** The product wants "recently updated first" with infinite scroll. — Paginate on an
+   immutable key and re-sort only within a page; or put a snapshot version in the token and serve
+   every page as of it; or, for sync clients, order by `updated_at` ascending so edited rows land
+   after the cursor (re-delivered, never skipped) and have the client dedupe by id.
 
    </details>
 
-10. What's wrong with `WHERE created_at < :t ORDER BY created_at DESC LIMIT 20`?
+10. [Senior] What's wrong with `WHERE created_at < :t ORDER BY created_at DESC LIMIT 20`?
     <details><summary>Answer</summary>
 
     `created_at` isn't unique: rows sharing the boundary value are skipped even with no writes
     (196 of 1,830 rows in the demo). Add `id` to the ORDER BY, index and cursor.
 
+    **Follow-up:** Many rows share each `created_at` and you can't change the index this week.
+    Workaround? — Split the boundary into two queries that each use the existing index: `created_at
+    = :t AND id < :id` (only the few tied rows, sorted in memory) and then `created_at < :t`. Ship
+    the `(created_at, id)` index next.
+
     </details>
 
-11. Why opaque, signed page tokens? What goes inside?
+11. [Senior] Why opaque, signed page tokens? What goes inside?
     <details><summary>Answer</summary>
 
     Opaque so sort, index and storage can change; HMAC-signed so positions can't be forged;
     bound to a query hash; versioned and optionally expiring. Signed isn't encrypted: encrypt
     if clients must not read it.
 
+    **Follow-up:** A partner wants to build page tokens themselves to resume from a timestamp. —
+    Give them a documented filter instead (`updated_after=...`), which is part of the contract, and
+    keep `page_token` opaque. They start a query with the filter and paginate with your tokens; you
+    keep the freedom to change the token format.
+
     </details>
 
-12. A PM wants "page 1 of 4,312" on a 50M-row list. Your answer?
+12. [Staff] A PM wants "page 1 of 4,312" on a 50M-row list. Your answer?
     <details><summary>Answer</summary>
 
     An exact filtered count is a scan per request and stale at once. Offer `has_more`, an
     estimate from statistics or a periodic count, or "10,000+". Random access only with a depth
     cap; feeds don't need it.
 
+    **Follow-up:** The count drives billing ("you have 4,312 invoices"), so it must be exact. — Then
+    it is a different query with its own SLO: maintain the count transactionally (or from CDC into
+    an aggregate table) per account and filter used for billing, instead of a `COUNT(*)` on every
+    page request.
+
     </details>
 
-13. Design the API for a 10-minute report export.
+13. [Staff] Design the API for a 10-minute report export.
     <details><summary>Answer</summary>
 
     `POST /v1/exports` + idempotency key → 202 + `Location: /v1/operations/op_1`; the operation
     has `done`, progress metadata, and `response` (presigned, expiring URI) or `error`. Suggest a
     poll interval, offer a webhook, support cancel, keep operations for a retention period.
 
+    **Follow-up:** The export is 50 GB and the client's download dies at 80%. — Serve it from object
+    storage through a presigned URL that supports HTTP Range requests so the client resumes, or
+    split it into parts with a manifest and a checksum per part. Never stream 50 GB through the API
+    tier.
+
     </details>
 
-14. How do you sign webhooks, and why include a timestamp?
+14. [Senior] How do you sign webhooks, and why include a timestamp?
     <details><summary>Answer</summary>
 
     HMAC-SHA256 with a per-endpoint secret over `t + "." + raw_body`, sent as `t=…,v1=…`;
     the receiver recomputes over raw bytes, compares in constant time and rejects
     $|now - t| > 300$ s, which defeats replays. Several `v1` values allow secret rotation.
 
+    **Follow-up:** The receiver sits behind a proxy that re-serialises JSON, and signatures fail. —
+    Verify where the raw bytes still exist (at the edge, before the proxy) or configure the proxy to
+    pass the body through untouched. Signing a "canonical" JSON is fragile; the industry standard is
+    the raw body.
+
     </details>
 
-15. Why is `received_sig == expected_sig` a vulnerability?
+15. [Senior] Why is `received_sig == expected_sig` a vulnerability?
     <details><summary>Answer</summary>
 
     Early exit leaks the length of the matching prefix through timing, so a signature can be
     found one character at a time: 1,024 queries for hex HMAC-SHA256 instead of $2^{256}$. Use
     `hmac.compare_digest`.
 
+    **Follow-up:** `compare_digest` with inputs of different lengths: does it leak? — Python's
+    documentation says a timing attack could then reveal the types and lengths of the inputs, but
+    not their values. An HMAC's length is public anyway; for secrets of variable length, compare
+    fixed-length digests of them instead.
+
     </details>
 
-16. A receiver was down 30 minutes with 10,000 deliveries pending. Design the retries.
+16. [Staff] A receiver was down 30 minutes with 10,000 deliveries pending. Design the retries.
     <details><summary>Answer</summary>
 
     Capped exponential backoff for ~3 days **with jitter**, per-endpoint queues and concurrency
     limits. Without jitter the simulation delivered only 1,250 of 10,000 (every wave hit a 50
     req/s receiver at once); with equal jitter the peak was 22 req/s and all arrived in 61 min.
 
+    **Follow-up:** One customer has 2 million events pending after a week-long outage. — Push stops
+    being the right channel: rate each endpoint by its observed capacity (back off on 5xx, ramp on
+    2xx), auto-disable after days of failure with an email, and offer a pull API ("events since
+    cursor") or a replay from the event log so the customer catches up at their own pace.
+
     </details>
 
-17. Webhooks are at-least-once and unordered. What must a receiver do?
+17. [Staff] Webhooks are at-least-once and unordered. What must a receiver do?
     <details><summary>Answer</summary>
 
     Verify, enqueue, return 2xx fast; dedupe on event ID in the same transaction as the effect;
     apply only newer versions, or re-fetch the object. Last-arrival-wins left 8 of 20 objects
     stale and sent 10 duplicate emails.
 
+    **Follow-up:** Order matters across objects (the invoice is paid before the subscription
+    renews), and per-object versions don't capture it. — Send thin events and let the receiver fetch
+    current state; or give events a per-account sequence number so receivers process one account in
+    order, buffering gaps; or design the receiver so that order doesn't matter. Internally,
+    partition the event log by account.
+
     </details>
 
-18. ETags and `If-Match`: how do they work, and when do you use something else?
+18. [Staff] ETags and `If-Match`: how do they work, and when do you use something else?
     <details><summary>Answer</summary>
 
     Writes carry the ETag read earlier; the server applies them only if unchanged, else 412
@@ -1104,9 +1237,14 @@ Answer each one out loud in under two minutes, then open the answer.
     (9.6 requests per write at 32 clients) use an atomic server-side operation or a mergeable
     type instead.
 
+    **Follow-up:** Existing clients don't send `If-Match` and you can't break them. Migration? —
+    Accept writes without it at first and log every write that would have returned 412, to size the
+    lost-update problem. Have the SDKs send it automatically, then require it (428) per new API
+    version or per client behind a flag.
+
     </details>
 
-19. Which API changes are backward compatible?
+19. [Senior] Which API changes are backward compatible?
     <details><summary>Answer</summary>
 
     Safe: new optional inputs with old-behaviour defaults, new response fields (clients must
@@ -1114,46 +1252,73 @@ Answer each one out loud in under two minutes, then open the answer.
     required inputs, tighter validation, changed defaults, new enum values for exhaustive
     clients, changed pagination or error codes.
 
+    **Follow-up:** You must add an enum value that old apps `switch` on exhaustively. How? — Gate it
+    on capability: send the new value only to clients that declare support (version header or
+    capability flag) and map it to an existing value or `UNKNOWN` for the rest. Document enums as
+    open so the next value is not a breaking change.
+
     </details>
 
-20. Why does protobuf forbid reusing a field number?
+20. [Senior] Why does protobuf forbid reusing a field number?
     <details><summary>Answer</summary>
 
     Fields are identified on the wire only by number and wire type; a reused number decodes old
     data into the new field silently (old `email` became `phone`). `reserved 3;` makes the
     compiler reject reuse.
 
+    **Follow-up:** A team wants to change `int32 count` to `int64`. Safe? — On the wire `int32`,
+    `int64`, `uint32`, `uint64` and `bool` are all varints and protobuf documents them as
+    compatible, but an old reader truncates a value that doesn't fit 32 bits, silently. Changing to
+    `sint64` is incompatible (zigzag encoding). Safe only while values fit; a new field is cleaner.
+
     </details>
 
-21. REST, gRPC or GraphQL: when each?
+21. [Principal] Your company exposes REST publicly and gRPC internally, and three product teams now want
+    GraphQL. What is your protocol strategy?
     <details><summary>Answer</summary>
 
-    REST for public/browser APIs where HTTP caching and simplicity matter; gRPC for internal
-    service calls (codegen, streaming, compact encoding); GraphQL for client-facing aggregation
-    across many UIs, with DataLoader and cost limits. Often: gRPC inside, GraphQL/REST BFF at
-    the edge.
+    Keep REST for public and partner APIs (HTTP caching, universality, simple auth) and gRPC between
+    services (codegen, streaming, compact encoding, deadlines). Allow GraphQL as a client-facing
+    aggregation layer (a BFF) over the gRPC services, not as a second public API or one server per
+    team: one schema with owners per domain, DataLoader, cost limits and persisted queries from day
+    one.
+
+    **Follow-up:** A year later the single GraphQL gateway is a bottleneck owned by one team. —
+    Federate: each domain team owns a subgraph and its resolvers, a gateway composes them, and
+    schema checks in CI block breaking changes. That is the path Netflix described for its studio
+    API (15.5); the cost is governance and a composition layer you must operate.
 
     </details>
 
-22. What is GraphQL's N+1 problem, and is DataLoader enough?
+22. [Staff] What is GraphQL's N+1 problem, and is DataLoader enough?
     <details><summary>Answer</summary>
 
     Per-parent resolvers issue 1 + users + posts + comments queries (237 for one request);
     DataLoader batches per level (4). Not enough: also static cost limits (required `first`,
     max 100, node limits like GitHub's 500,000), depth limits, persisted queries.
 
+    **Follow-up:** DataLoader now sends one `IN` list with 5,000 ids and the database chokes. — Cap
+    the batch (chunks of 500–1,000 keys), index the foreign key, and keep a per-request cost limit
+    so a query can't ask for 5,000 parents in the first place. For very wide fan-outs a
+    purpose-built join in one resolver beats generic batching.
+
     </details>
 
-23. A user creates a comment and the next list doesn't show it. Fix it.
+23. [Staff] A user creates a comment and the next list doesn't show it. Fix it.
     <details><summary>Answer</summary>
 
     The list reads a lagging replica or cache. Return the object in the 201; read from the
     primary briefly after a user's write; or return a consistency token (LSN/version) and serve
     reads only from replicas caught up to it. Document the guarantee.
 
+    **Follow-up:** You return the object in the 201, but the user's other device lists comments and
+    misses it. — The fix must not live in the client: store the user's last-write position (LSN or
+    version) server-side and route that user's reads, from any device, to a replica caught up to it,
+    or to the primary for a few seconds after their write.
+
     </details>
 
-24. (Principal) 200 services with inconsistent APIs. What do you do?
+24. [Principal] 200 services with inconsistent APIs. What do you do?
     <details><summary>Answer</summary>
 
     A style guide based on something proven (AIPs), linters in CI on OpenAPI/proto files, shared
@@ -1161,9 +1326,14 @@ Answer each one out loud in under two minutes, then open the answer.
     endpoints first (no big-bang rewrite), central review of public surface area only, and
     adoption metrics.
 
+    **Follow-up:** Teams push back: "the style guide slows us down." — Make the paved road faster
+    than the alternative: generators, linters with autofix, templates, a review SLA measured in
+    hours, and an exception process with a written decision. Enforce strictly only on public surface
+    and measure adoption and lead time, so the debate is about data.
+
     </details>
 
-25. (Principal) A breaking change to an API with 10,000 integrations. Plan it.
+25. [Principal] A breaking change to an API with 10,000 integrations. Plan it.
     <details><summary>Answer</summary>
 
     First try to make it additive (expand/contract). Otherwise: per-account version pinning
@@ -1171,9 +1341,15 @@ Answer each one out loud in under two minutes, then open the answer.
     and SDK support; `Deprecation` and `Sunset` headers and emails; brownouts; a published end
     date per the deprecation policy; and a budget for the long tail.
 
+    **Follow-up:** Six months after the sunset date, 3% of traffic still uses v1, including a top-10
+    customer. — Don't flip the switch blindly: reach those accounts directly, run brownouts of
+    increasing length, and offer engineering help. Compare revenue at risk with the cost of keeping
+    v1 alive (often a translation layer) and, if needed, extend for that customer under a contract
+    with a new date.
+
     </details>
 
-26. (Staff) The comments table is sharded 64 ways by `comment_id`, and "list a post's comments,
+26. [Staff] The comments table is sharded 64 ways by `comment_id`, and "list a post's comments,
     newest first" must paginate. Design it.
     <details><summary>Answer</summary>
 
@@ -1183,6 +1359,12 @@ Answer each one out loud in under two minutes, then open the answer.
     $64(d + L)$. The better fix is the partition key: shard comments by `post_id` so one post's
     comments live on one shard (a hot post then needs its own handling), turning a 64-way
     scatter-gather into one indexed seek.
+
+    **Follow-up:** After you shard by `post_id`, a viral post with 2 million comments makes one
+    shard hot. — Sub-partition hot posts by `(post_id, time bucket)` so writes and recent reads
+    spread, keep keyset pagination within and across buckets, cache the first pages, and rate-limit
+    writes per post. That is the bucketing Discord applied to channels
+    ([`../partitioning/`](../partitioning/)).
 
     </details>
 
@@ -1216,9 +1398,28 @@ Answer each one out loud in under two minutes, then open the answer.
 10. **Design.** A one-page design doc (template in [`../principal/`](../principal/)) for the
     public API of a payouts product: resources, idempotency, pagination, webhooks, versioning and
     deprecation policy.
+    Success criteria:
+    - Every mutating endpoint states how it is idempotent (key, business key or naturally) and
+      what a retry after the key TTL does.
+    - Lists paginate on an immutable, unique key with opaque tokens; any "sorted by status
+      change" view names its option (immutable key, snapshot, or dedupe-by-id sync).
+    - Names the one-way doors (IDs, field numbers, error codes, webhook payload shape) and the
+      two-way doors behind them.
+    - A deprecation policy with a notice period, `Sunset`/`Deprecation` headers and a brownout
+      plan.
+    - Scores ≥ 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 11. **Design.** A webhook delivery platform for 50,000 endpoints and 100,000 events/s:
     per-endpoint queues, retries with jitter, auto-disable, replay, egress security; estimate the
     storage for 3 days of retries.
+    Success criteria:
+    - Retry storage within 2× of events/s × 259,200 s × failing fraction × event size, with the
+      fraction stated (all events failing at 1 KB each is ~26 TB; 1% of endpoints down is ~260 GB).
+    - One dead or slow endpoint cannot delay delivery to the others (per-endpoint queues and
+      concurrency caps), and you say what that isolation costs.
+    - States \$/month for the queue and storage tier with the arithmetic.
+    - Names the blast radius of a bad deploy of the sender and the rollback plan (pause sends,
+      replay from the event log).
+    - SSRF defence: egress through a proxy that refuses private and metadata addresses.
 
 ## 20. Resources
 

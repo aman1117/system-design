@@ -1,16 +1,17 @@
-# Interviews: the method, the cheat sheets and 28 problems at principal depth
+# Interviews: the method, the cheat sheets and 36 problems at principal depth
 
-This folder is where everything you built turns into 45 minutes of visible reasoning: 28 full
+This folder is where everything you built turns into 45 minutes of visible reasoning: 36 full
 design docs (estimates, APIs, data model, diagrams, deep dives, failures, cost, a
 senior/staff/principal table, follow-ups with answers) and this page, the method. The judgement
 behind the method (what is graded and why, the trade-off sentence, deciding under uncertainty,
 cost and capacity models) lives in [`../principal/`](../principal/README.md); this page is the
 practical companion you keep open while you practise.
 
-> **Prerequisite:** the modules in learning order (see the [root README](../README.md)), at least
-> through [`../caching/`](../caching/), [`../partitioning/`](../partitioning/) and
-> [`../messaging/`](../messaging/) before the ★★★ problems. Read
-> [`../principal/`](../principal/README.md) sections 1–9 before your first timed mock.
+> **Prerequisite:** the modules in learning order (see the [root README](../README.md)'s 20-week
+> plan), at least through [`../caching/`](../caching/), [`../partitioning/`](../partitioning/) and
+> [`../messaging/`](../messaging/) before the ★★★ problems. In **Week 0** of that plan, read
+> sections 1–5 of this page and [`../principal/`](../principal/README.md) sections 1–4; read
+> principal sections 1–9 before your first timed mock.
 > **Used by:** every mock you run with [`../principal/mock_interview.py`](../principal/mock_interview.py).
 
 ## Files
@@ -19,29 +20,32 @@ practical companion you keep open while you practise.
 |---|---|
 | `README.md` | This page: the method, cheat sheets, problem index, patterns, red flags, mocks, schedule. |
 | [`_template.md`](_template.md) | The blank 16-section skeleton (sections 0–15) every reference doc follows. Copy it for each blank-page attempt. |
-| `01-url-shortener.md` … `28-ci-cd-platform.md` | The 28 reference designs, indexed in [section 7](#7-the-28-problems). |
+| `01-url-shortener.md` … `36-feature-flags.md` | The 36 reference designs, indexed in [section 7](#7-the-36-problems). |
 | [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md) | The 7-signal scorecard you fill in after every mock. |
 | [`../principal/mock_interview.py`](../principal/mock_interview.py) | Picks a problem, runs the phase clock, prints probes and follow-ups, maps your scores to a level. |
 | [`../principal/estimation_drill.py`](../principal/estimation_drill.py) | Seeded estimation problems with a grader (2x on target, 10x right order of magnitude). |
 
 ### Suggested order
 
-1. Read sections 1–3 (how to practise, the framework, what is graded), and
-   [`../principal/`](../principal/README.md) sections 1–2 if you have not yet (~30 min).
+1. **Week 0** of the root README's 20-week plan: read sections 1–5 (how to practise, the
+   framework, what is graded, how loops differ, the estimation cheat sheet) and
+   [`../principal/`](../principal/README.md) sections 1–4 (~3 hours).
 2. Learn the section 5 cheat sheet until you can rewrite it from memory; drill with
    `python principal/estimation_drill.py --seed 11 --quiz`.
-3. Do problem 01 from a blank page with [`_template.md`](_template.md), 45 minutes, timer on.
-   Then read [`01-url-shortener.md`](01-url-shortener.md) and grade yourself (section 1).
+3. When the plan reaches problem 01 (week 6), do it from a blank page with
+   [`_template.md`](_template.md), 45 minutes, timer on. Then read
+   [`01-url-shortener.md`](01-url-shortener.md) and grade yourself (section 1).
 4. Read sections 6–8 (building blocks, problem index, patterns); return to them whenever a
    reference doc surprises you.
-5. Read sections 9–10 (communication, red flags) before your first *recorded* mock, then follow
-   sections 11–12 (mock protocol, six-week schedule).
+5. Read sections 9–10 (communication, red flags) before your first *recorded* mock (week 8),
+   then follow section 11 (mock protocol and cadence) and, after the 20 weeks, section 12 (the
+   six-week timed second pass).
 
 ---
 
 ## 1. How to use this folder
 
-**The problem.** Reading 28 good designs feels like progress and produces almost none. Interviews
+**The problem.** Reading 36 good designs feels like progress and produces almost none. Interviews
 test *retrieval under time pressure while talking*: whether you can produce the right question,
 number and trade-off at minute 12 with someone watching. Reading trains recognition; only
 attempts train retrieval. So the rule of this folder is: **attempt first, read second, grade
@@ -106,7 +110,7 @@ section 0 applies it to that problem.
 | Phase | 45 min | 60 min | What you do | What the interviewer evaluates | Phrases that work |
 |---|---|---|---|---|---|
 | **Clarify & scope** | 0–5 | 0–7 | Users, top 3–4 features, explicit non-goals, scale, NFRs with numbers, "what is the worst day?" | Scope & requirements; handling ambiguity | "Let me pin down users, the top three features and the numbers that drive the design." "I'll put X out of scope so we can go deep on Y. OK?" |
-| **Estimate & SLOs** | 5–9 | 7–12 | QPS avg and peak, storage/year, bandwidth, cache size, machines; latency/availability/durability targets | Whether numbers drive decisions | "Peak is ~70k reads/s against ~3.5k writes/s: read-heavy 20:1, so precompute and cache." |
+| **Estimate & SLOs** | 5–9 | 7–12 | QPS avg and peak, storage/year, bandwidth, cache size, machines; latency/availability/durability targets | Whether numbers drive decisions | "Peak is ~174k reads/s against ~7k writes/s: read-heavy 25:1, so precompute and cache." |
 | **API & data model** | 9–15 | 12–20 | 3–5 calls that matter (idempotency, pagination), entities, keys, the access-pattern table | Data modelling; correctness instincts | "The access pattern 'latest 50 for user U' decides the partition key: `user_id`, clustered by time." |
 | **High-level design** | 15–25 | 20–32 | Boxes and arrows for the core flows; walk one write and one read end to end | Can you build something that works before making it fast? | "Let me walk a write through, then a read, so we know it works before we optimize." |
 | **Deep dives** | 25–40 | 32–52 | 2–3 genuinely hard parts: options, numbers, choice, revisit trigger | Depth, trade-offs, drive | "The hard part is X. Options A, B, C. A gives us ... at the cost of ...; I pick A because ...; I'd revisit if ..." |
@@ -180,7 +184,9 @@ recruiter** (questions at the end of this section); they usually tell you more t
 
 **Questions to ask the recruiter**, all fair and commonly answered: How many design rounds, and
 how long? Is it "system design" or "product/API design"? What tool (whiteboard, a shared doc, a
-drawing tool)? Is there a past-project deep dive? Which level is the loop calibrated for? Will
+drawing tool)? Is there a past-project deep dive (if so, prepare two or three projects with
+[`../principal/templates/project_deep_dive.md`](../principal/templates/project_deep_dive.md))?
+Which level is the loop calibrated for? Will
 behavioural questions appear inside design rounds?
 
 ## 5. Estimation cheat sheet
@@ -242,10 +248,13 @@ by `python estimation/estimate.py`:
 | Read 1 MB sequentially from SSD | 1 ms | a few hundred µs (NVMe) |
 | Disk seek | 10 ms | ~10 ms |
 | Read 1 MB sequentially from HDD | 20 ms | ~5–10 ms |
-| Round trip California ↔ Netherlands | 150 ms | ~150 ms (speed of light) |
+| Round trip California ↔ Netherlands | 150 ms | ~140–150 ms measured RTT; the fiber floor is ~90 ms RTT (~45 ms one way) |
 
-Light in fiber covers ~200 km/ms, so the round-trip floor is $2d / 200$ ms: New York ↔ London
-(~5,570 km) ≥ 56 ms, typically 70–80 ms measured. Any synchronous cross-region write pays it.
+Light in fiber covers ~200 km/ms, so the round-trip floor is $2d / 200$ ms: San Francisco ↔
+Amsterdam (~8,800 km great circle) ≥ ~88 ms, New York ↔ London (~5,570 km) ≥ 56 ms, typically
+70–80 ms measured; real routes are longer than great circles and add queuing, which is why
+measured RTTs sit roughly 1.3–1.7x above the floor. Quote RTT or one-way explicitly: a synchronous
+cross-region write pays at least one full RTT.
 
 ### 5.3 Per-machine capacities (rough orders of magnitude)
 
@@ -254,7 +263,7 @@ current server or cloud instance, simple requests, healthy hit ratios.
 
 | Component | Rough capacity | Usual limit |
 |---|---|---|
-| Stateless web/API server | $10^3$–$10^4$ req/s with real logic; ~$10^5$ for trivial handlers | CPU, downstream calls (repo examples use 1–2k/server) |
+| Stateless web/API server | $10^3$–$10^4$ req/s with real logic; ~$10^5$ for trivial handlers | CPU, downstream calls (repo examples: ~2k/s for a feed service doing ranking and hydration in [05](05-news-feed.md); ~20k/s for a cache-hit redirect in [01](01-url-shortener.md)) |
 | L7 proxy instance | $10^4$–$10^5$ req/s | CPU, TLS handshakes |
 | Redis, one shard | ~$10^5$ simple ops/s; ~$10^6$ pipelined | Single-threaded command execution |
 | Memcached, one box | $10^5$–$10^6$ ops/s | NIC, packets per second |
@@ -287,9 +296,18 @@ is not durability: "11 nines" is a durability *design target* for object storage
 data, not about being reachable ([`../blob_storage/`](../blob_storage/)).
 
 Cost anchors (approximate 2024 us-east-1 list prices from
-[`../principal/cost_model.py`](../principal/cost_model.py); re-check before relying on them):
-object storage ~\$0.023/GB-month; internet egress ~\$0.09/GB for the first 10 TB/month, falling
-with volume; cross-AZ ~\$0.02/GB; a 4 vCPU / 16 GiB VM ~\$0.19/hour on demand (~\$140/month).
+[`../principal/cost_model.py`](../principal/cost_model.py); re-check before relying on them).
+These are the **canonical prices** for the reference docs: each doc either uses them or states its
+own assumption next to its cost table.
+
+| Item | Canonical price | Note |
+|---|---|---|
+| General-purpose VM, 4 vCPU / 16 GiB | ~\$0.19/hour on demand, **~\$140/month** | 1-year commitment ~0.62x, 3-year ~0.40x (`COMMITMENT_FACTOR`) |
+| Cache RAM | **~\$10 per GB-month** all-in | Managed nodes list at ~\$10–12 per GiB-month (e.g. a 26 GiB `cache.r7g.xlarge` at ~\$0.35–0.44/hour); self-run memory-optimized VMs are ~\$6/GB raw, before replicas and headroom. The [`../caching/`](../caching/) cost model uses \$10 |
+| Object storage | ~\$0.023/GB-month | Infrequent access is ~half that; archive tiers roughly 6–20x cheaper, with retrieval fees and delays |
+| Internet egress | ~\$0.09/GB for the first 10 TB/month, falling to ~\$0.05/GB above 150 TB | Tiered like a tax bracket; CDN commits at PB scale go far lower |
+| Cross-AZ transfer | ~\$0.02/GB (\$0.01 each way) | Replication and consumers cross zones by default |
+
 At scale, **egress and cross-AZ traffic are the usual surprise**, not servers.
 
 ## 6. Building blocks menu
@@ -350,7 +368,7 @@ derived stores fed by CDC or an outbox, see [`../messaging/`](../messaging/)), a
 primary" deserves a number every time**: a well-sized relational primary carries more than most
 prompts need and is far simpler to operate.
 
-## 7. The 28 problems
+## 7. The 36 problems
 
 Difficulty: ★☆☆ warm-up, one hard part; ★★☆ two or three hard parts, standard senior material;
 ★★★ several interacting hard parts where staff+ depth shows. "Often asked at" is where the themes
@@ -386,11 +404,20 @@ match the company's products and commonly reported experiences; any problem can 
 | 26 | [Hotel reservation](26-hotel-reservation.md) | ★★★ | Marketplaces, e-commerce | databases, consensus, api_design | Inventory per (hotel, room type, night) without double booking; a deliberate overbooking policy |
 | 27 | [Instagram](27-instagram.md) | ★★★ | Consumer product | blob_storage, caching, messaging | Media pipeline and storage tiers plus feed generation, priced end to end |
 | 28 | [CI/CD platform](28-ci-cd-platform.md) | ★★★ | Platforms, infra, AI labs | messaging, architecture, blob_storage | Multi-tenant scheduling of untrusted workloads: isolation, fairness, artifact caching, secrets |
+| 29 | [Recommendation system](29-recommendation-system.md) | ★★★ | Consumer product, ads, media | search_geo, caching, stream_processing, observability | Candidate generation → ranking within a latency budget, with features consistent between training and serving |
+| 30 | [Experimentation platform](30-experimentation-platform.md) | ★★★ | Consumer product, platforms | observability, stream_processing, messaging | Trustworthy results at scale: deterministic assignment, exposure logging, SRM, peeking and variance reduction |
+| 31 | [ML training platform](31-ml-training-platform.md) | ★★★ | AI labs, cloud platforms | blob_storage, reliability, consensus | Keeping thousands of GPUs productive: gang scheduling on the network topology, checkpoints vs failure rate |
+| 32 | [Video conferencing](32-video-conferencing.md) | ★★★ | Collaboration, enterprise, consumer | networking, reliability, observability | Real-time media under 300 ms: SFU fan-out, simulcast layer selection, congestion control, cascading |
+| 33 | [Vector search / RAG retrieval](33-vector-search-rag.md) | ★★★ | AI labs, data platforms, search | search_geo, storage_engines, partitioning | ANN recall vs memory vs latency, filtered and hybrid search, and re-embedding without downtime |
+| 34 | [Lakehouse data platform](34-lakehouse.md) | ★★★ | Data platforms (e.g. Databricks), cloud | stream_processing, storage_engines, blob_storage | ACID commits on object storage with optimistic concurrency; small files, data skipping and shuffles |
+| 35 | [Logging platform](35-logging-platform.md) | ★★★ | Infra, observability vendors, platforms | observability, messaging, search_geo, blob_storage | Indexing cost: full-text vs label-only, tiers and retention, per-tenant isolation at TB/day |
+| 36 | [Feature flags and config](36-feature-flags.md) | ★★★ | Platforms, generalist | architecture, reliability, observability | Changing behaviour everywhere in seconds without becoming the outage: bucketing, propagation, last-known-good |
 
 **If you only have time for eight**, do 01, 02, 05, 06, 14, 15, 17 and 24: between them they
 cover read-heavy caching, distributed counters, fan-out, stateful connections, contention,
-replicated logs, money-grade correctness and GPU economics. The other twenty recombine those
-patterns (section 8).
+replicated logs, money-grade correctness and GPU economics. The other twenty-eight recombine those
+patterns (section 8); 29–36 add the ML, data-platform and infrastructure-platform problems that
+AI labs, data companies and platform teams ask.
 
 ## 8. Patterns that recur across problems
 
@@ -402,25 +429,28 @@ failure mode, and you recognise it in minute three of an unfamiliar prompt.
 | **Fan-out on write vs read** | Precompute per-user inboxes (fast reads, write amplification) or merge at read (cheap writes, slow reads); hybrid for high-fan-out producers | 05, 06, 07, 27 | [`caching`](../caching/), [`messaging`](../messaging/) |
 | **Hot keys and celebrities** | Local L1 caches, key replication, salted/split writes, request coalescing; the catch is merging the pieces | 01, 05, 13, 14, 21, 25, 27 | [`partitioning`](../partitioning/) |
 | **Idempotency keys** | Store key → result; replay duplicates; reject the same key with a different payload; TTL | 01, 07, 14, 17, 26 | [`api_design`](../api_design/) |
-| **Exactly-once effects** | At-least-once delivery + idempotent consumer (dedupe table, upserts, transactional offsets); never "exactly-once delivery" | 07, 15, 17, 18, 19, 23 | [`messaging`](../messaging/) |
+| **Exactly-once effects** | At-least-once delivery + idempotent consumer (dedupe table, upserts, transactional offsets); never "exactly-once delivery" | 07, 15, 17, 18, 19, 23, 34 | [`messaging`](../messaging/) |
 | **Outbox and CDC** | Event row in the same transaction as the state change; a relay or CDC publishes it (no dual write) | 05, 07, 11, 17, 22, 26 | [`messaging`](../messaging/), [`architecture`](../architecture/) |
 | **Geo-indexing** | Geohash/S2/H3 cells or quadtrees sized to the radius; always search neighbor cells | 12, 13, 27 | [`search_geo`](../search_geo/) |
 | **Counters at scale** | Sharded counters, local aggregation then flush, CRDT counters; HLL/count-min when approximate is acceptable | 02, 05, 18, 21, 27 | [`probabilistic`](../probabilistic/), [`replication`](../replication/) |
 | **Ordered delivery** | Order only where needed (per key, per conversation) with sequence numbers; global order needs a single sequencer | 06, 11, 15, 20, 23 | [`messaging`](../messaging/), [`consensus`](../consensus/) |
 | **Read-heavy caching** | Cache-aside + TTL + invalidate on write, CDN for public content; state the staleness bound | 01, 08, 10, 13, 21, 25, 27 | [`caching`](../caching/) |
-| **Write-heavy ingestion** | Append-only logs, LSM-trees, batching, partitioned writes, downsampling | 03, 09, 15, 16, 18 | [`storage_engines`](../storage_engines/) |
-| **Precompute vs compute on read** | Materialized views, top-k per prefix, precomputed timelines; the catch is freshness and backfills | 05, 08, 21, 22 | [`stream_processing`](../stream_processing/) |
+| **Write-heavy ingestion** | Append-only logs, LSM-trees, batching, partitioned writes, downsampling | 03, 09, 15, 16, 18, 35 | [`storage_engines`](../storage_engines/) |
+| **Precompute vs compute on read** | Materialized views, top-k per prefix, precomputed timelines; the catch is freshness and backfills | 05, 08, 21, 22, 29 | [`stream_processing`](../stream_processing/) |
 | **Contended inventory** | Conditional updates or row locks, holds with expiry, a waiting room in front of the hot item | 14, 17, 26 | [`databases`](../databases/) |
 | **Sagas and workflows** | Orchestrated steps with compensations on a durable workflow engine; every step idempotent | 17, 19, 26, 28 | [`architecture`](../architecture/) |
 | **Leases and fencing** | Time-bound leases from a consensus service; storage rejects stale fencing tokens | 03, 04, 06, 15, 19, 23, 28 | [`consensus`](../consensus/) |
-| **Consistent hashing** | Ring with virtual nodes, rendezvous or jump hash; ~1/N of keys move on resize | 03, 15, 22, 25 | [`partitioning`](../partitioning/) |
-| **Event time and watermarks** | Event-time windows, watermarks, allowed lateness, batch reconciliation for the stragglers | 08, 12, 16, 18 | [`stream_processing`](../stream_processing/) |
-| **Connection gateways** | Connection servers + a user → gateway registry + pub/sub; plan for reconnect storms | 06, 12, 20, 24 | [`networking`](../networking/) |
+| **Consistent hashing** | Ring with virtual nodes, rendezvous or jump hash; ~1/N of keys move on resize | 03, 15, 22, 25, 33 | [`partitioning`](../partitioning/) |
+| **Event time and watermarks** | Event-time windows, watermarks, allowed lateness, batch reconciliation for the stragglers | 08, 12, 16, 18, 30 | [`stream_processing`](../stream_processing/) |
+| **Connection gateways** | Connection servers + a user → gateway registry + pub/sub; plan for reconnect storms | 06, 12, 20, 24, 32 | [`networking`](../networking/) |
 | **Direct-to-blob upload** | Presigned URLs, multipart/resumable uploads, then an event triggers processing | 10, 11, 27, 28 | [`blob_storage`](../blob_storage/) |
-| **Admission control** | Token buckets, priority queues, per-tenant quotas; shed early with 429/503; retry budgets | 02, 14, 23, 24, 28 | [`reliability`](../reliability/) |
-| **Blast-radius isolation** | Cells, shuffle sharding, per-tenant quotas, staged rollouts | 02, 16, 24, 28 | [`reliability`](../reliability/), [`architecture`](../architecture/) |
+| **Admission control** | Token buckets, priority queues, per-tenant quotas; shed early with 429/503; retry budgets | 02, 14, 23, 24, 28, 31, 35 | [`reliability`](../reliability/) |
+| **Blast-radius isolation** | Cells, shuffle sharding, per-tenant quotas, staged rollouts | 02, 16, 24, 28, 35, 36 | [`reliability`](../reliability/), [`architecture`](../architecture/) |
+| **Deterministic bucketing** | hash(salt, id) → [0, 1): stable, stateless assignment; monotone percentage rollouts; a fresh salt per experiment or flag so cohorts are independent | 30, 36 | [`architecture`](../architecture/), [`observability`](../observability/) |
+| **ANN retrieval** | Embed, index with HNSW or IVF-PQ, search with a recall budget, filter during traversal, rerank the top candidates exactly | 29, 33 | [`search_geo`](../search_geo/) |
+| **Optimistic commits on a log** | Put-if-absent of the next log entry (or compare-and-swap of a pointer); losers re-read, check conflicts, retry | 17, 34 | [`stream_processing`](../stream_processing/), [`consensus`](../consensus/) |
 | **Approximate dedupe** | Bloom filter first (no false negatives), exact check behind it where correctness matters | 09, 18, 22 | [`probabilistic`](../probabilistic/) |
-| **Control plane vs data plane** | Consensus-backed metadata; the data plane caches it and keeps serving if the control plane is down (static stability) | 03, 15, 24, 25, 28 | [`consensus`](../consensus/), [`reliability`](../reliability/) |
+| **Control plane vs data plane** | Consensus-backed metadata; the data plane caches it and keeps serving if the control plane is down (static stability) | 03, 15, 24, 25, 28, 32, 36 | [`consensus`](../consensus/), [`reliability`](../reliability/) |
 
 **How to use the table in an interview.** When you hear the prompt, name the patterns out loud
 ("this is contended inventory plus a waiting room") and you have chosen your deep dives. When a
@@ -443,13 +473,13 @@ interviewer take notes and let you recover your place.
 **Checking in.** At phase boundaries, with a proposed default: "Does this scope match what you
 had in mind?", "I'd like to go deep on X first; or is there a part you'd prefer?". Never an
 open "what should I do?". Silence longer than ~20 seconds loses the interviewer: narrate what
-you are checking ("does the cache fit: 200M users × 800 IDs × 8 bytes ..."), not keystrokes.
+you are checking ("does the cache fit: 500M users × 800 entries × 16 bytes ..."), not keystrokes.
 
 **Whiteboarding diagrams.**
 
 - Layout: requirements and numbers in a top-left box you never erase; clients left, storage
   right; a column for decisions and parked questions ("parked: ranking; decided: cursors").
-- Label boxes with role *and* key property ("Timeline cache: user_id → 800 post IDs, ~2.6 TB"),
+- Label boxes with role *and* key property ("Timeline cache: user_id → 800 entries, ~12.8 TB for 2 copies"),
   not just a brand. Show which boxes hold state and which is the source of truth.
 - Number the write path's arrows (1, 2, 3 ...), letter the read path's, and walk them in order.
 - In a shared document, keep an outline with [`_template.md`](_template.md)'s sections and
@@ -501,7 +531,7 @@ a staff+ score.
 |---|---|---|---|
 | 1 | Drawing a memorized architecture before agreeing on scope | Pattern-matching, not designing | Clarify for ~5 minutes; then say what differs from the textbook version and why |
 | 2 | Non-functional requirements without numbers ("fast", "scalable") | Cannot turn needs into a design | Every NFR gets a number and a consequence: "p99 < 200 ms, so no fan-out read at request time" |
-| 3 | Estimates that never change a decision | Ritual, not reasoning | End every number with "so ...": "2.6 TB of timelines, so dozens of cache nodes" |
+| 3 | Estimates that never change a decision | Ritual, not reasoning | End every number with "so ...": "12.8 TB of timelines, so ~130 cache nodes, not thousands" |
 | 4 | Technology by brand ("use Kafka") | Knows names, not properties | Name the property first: "an ordered, replayable, partitioned log; Kafka is one" |
 | 5 | One consistency word for the whole system | Has not thought about read paths | State consistency per path: "read-your-writes for the author, bounded staleness for followers" |
 | 6 | Deep-diving the easy part (the load balancer) and skipping the hard one | Cannot find the crux | Name the hard part explicitly at the transition and justify the choice |
@@ -522,8 +552,12 @@ a staff+ score.
 
 ## 11. Mock interviews and self-grading
 
-Mocks are where you find out what you can produce under pressure. Do at least one a week from
-week 2 of the schedule, alternating solo and partner mocks.
+Mocks are where you find out what you can produce under pressure. **Cadence** in the root
+README's 20-week plan: one solo mock every other week from week 8 (a mock must draw a problem you
+studied at least two weeks earlier, and the first full practice problem, 01, is in week 6),
+weekly from week 16 (alternating solo and partner mocks), and close to daily in the last two
+weeks before a real loop. `mock_interview.py --problem N` keeps the draw to problems you have
+already studied.
 
 ### 11.1 Solo protocol (timer and recording)
 
@@ -550,7 +584,7 @@ week 2 of the schedule, alternating solo and partner mocks.
 
 ### 11.3 With an experienced interviewer
 
-Two or three calibration mocks in the last three weeks. Ask them to grade against your target
+Two or three calibration mocks in the last three weeks before your loop. Ask them to grade against your target
 level, to name the first moment they would have written something negative, and to push
 follow-ups until you break, so you find your depth limit.
 
@@ -560,8 +594,13 @@ follow-ups until you break, so you find your depth limit.
 signals in
 [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md),
 each scored 1–4 (missed or rescued / adequate with prompting / solid unprompted / changed the
-framing). `python principal/mock_interview.py --grade 3,3,3,3,3,3,3` grants a level when no
-signal is more than one point below its bar and the total meets the bar's total.
+framing; the per-signal level-4 anchors are in the scorecard).
+`python principal/mock_interview.py --grade 3,3,3,3,3,3,3` grants senior or staff when no signal
+is more than one point below its bar and the total meets the bar's total; principal needs 4 on
+scope and trade-offs, nothing below 3, and any two other signals at 4 (e.g. `4,3,4,3,4,3,4`).
+Staff+ loops often add a past-project deep dive: rehearse it with
+[`../principal/templates/project_deep_dive.md`](../principal/templates/project_deep_dive.md) and
+`python principal/mock_interview.py --deep-dive`.
 
 **The coverage score** compares your attempt with the reference doc. Score each line 0 (missing),
 1 (present but shallow or late) or 2 (present, quantified, on time):
@@ -590,20 +629,20 @@ the level signal without coverage is charm. You need both.
 
 ## 12. The six-week practice schedule
 
-The [16-week plan](../README.md) introduces every problem once, next to its module (first pass).
-This schedule is the **second, timed pass over all 28**. Run it either after week 16 as the final
-sprint before your loop, or overlapped with weeks 11–16 (the plan week is in brackets), where it
-replaces those weeks' practice column and mocks and costs ~12 hours a week. The order guarantees
-that no problem comes before the plan week that first introduces it.
+The root README's [20-week plan](../README.md) introduces every problem once, next to its
+prerequisite modules (first pass). This schedule is the **second, timed pass**, run **after the
+20 weeks** as the final sprint before your loop, or on its own by experienced candidates who
+already know the modules (then do Week 0 first and read each problem's "Concepts" modules as
+needed). It costs ~10–12 hours a week and covers problems 01–28.
 
-| Week (plan week) | Theme | Problems | Mock | Focus drill |
+| Week | Theme | Problems | Mock | Focus drill |
 |---|---|---|---|---|
-| 1 (11) | Foundations and warm-ups | 01, 04, 21, 02, 25 | 1 solo | Estimation chain under 4 minutes (`estimation_drill.py --quiz`) |
-| 2 (12) | Data and contention | 03, 26, 14, 19, 15 | 1 peer | The trade-off sentence for every choice; access-pattern tables |
-| 3 (13) | Async and streams | 07, 08, 09, 18, 16 | 1 solo | "Exactly-once" as mechanism; event time and watermarks |
-| 4 (14) | Geo, search and media | 13, 22, 10, 11, 27 | 1 peer | Cost: one line of \$ arithmetic per design |
-| 5 (15) | Product and money | 05, 06, 17, 12, 20 | 1 peer + 1 solo | Failure answers: detect, contain, recover, user impact |
-| 6 (16) | Staff+ specials and the gaps | 23, 24, 28, then redo your three weakest | 2 full mocks (one 60-minute) | Principal-only points; migration and ownership stories |
+| 1 | Foundations and warm-ups | 01, 04, 21, 02, 25 | 1 solo | Estimation chain under 4 minutes (`estimation_drill.py --quiz`) |
+| 2 | Data and contention | 03, 26, 14, 19, 15 | 1 peer | The trade-off sentence for every choice; access-pattern tables |
+| 3 | Async and streams | 07, 08, 09, 18, 16 | 1 solo | "Exactly-once" as mechanism; event time and watermarks |
+| 4 | Geo, search and media | 13, 22, 10, 11, 27 | 1 peer + 1 solo | Cost: one line of \$ arithmetic per design |
+| 5 | Product and money | 05, 06, 17, 12, 20 | 1 peer + 2 solo | Failure answers: detect, contain, recover, user impact |
+| 6 | Staff+ specials and the gaps | 23, 24, 28, then redo your three weakest | a mock most days, incl. two 60-minute ones and a past-project deep dive (`--deep-dive`) | Principal-only points; migration and ownership stories |
 
 **A week** (about 10 hours standalone):
 
@@ -614,7 +653,7 @@ that no problem comes before the plan week that first introduces it.
 | 7 | Gap day: fix the three most common gaps at their source; answer the docs' follow-ups out loud |
 
 **Adjusting it.** Behind schedule: drop to the eight in section 7 and keep the mocks; mocks
-matter more than coverage. Targeting staff or principal: from week 3, always reserve the last
+matter more than coverage. Targeting staff or principal: from week 3 of this pass, always reserve the last
 five minutes for the wrap-up, where the principal points live. A specific company: re-weight with
 the "over-practise" column in section 4.
 
@@ -634,7 +673,7 @@ start: interviewers grade the whole arc, and recovering visibly is itself eviden
 - Martin Kleppmann, *Designing Data-Intensive Applications* (O'Reilly, 2017): the mechanism
   depth behind almost every deep dive here.
 - Alex Xu, *System Design Interview: An Insider's Guide* (2020), and Alex Xu and Sahn Lam,
-  *System Design Interview: An Insider's Guide, Volume 2* (2022): many of the same 28 problems at
+  *System Design Interview: An Insider's Guide, Volume 2* (2022): many of the same problems at
   a senior level; compare their answers with the principal columns here.
 - Betsy Beyer et al. (eds.), *Site Reliability Engineering* (Google/O'Reilly, 2016) and *The Site
   Reliability Workbook* (2018): SLOs, overload, capacity: https://sre.google/books/

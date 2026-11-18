@@ -73,7 +73,7 @@ diurnal curves, so its peak ratio is lower than one consumer app's).
 - Leveled LSM space amp about 1.1x ([`storage_engines`](../storage_engines/) section 10): 330 TB.
 - Bloom filters at 10 bits/key: $10^{11} \times 3 \times 1.25\ \text{B} = 375$ GB, which must fit in RAM cluster-wide.
 - Fill disks to 60% (compaction temporaries, AZ re-replication, growth): $330 / 0.6 = 550$ TB raw.
-- Node: 32 vCPU, 256 GB RAM, 7.5 TB NVMe. $550 / 7.5 = 73$ nodes.
+- Node: 32 vCPU, 256 GB RAM, 7.5 TB NVMe. $550 / 7.5 = 73.3$, rounded up to 74 nodes.
 
 **Operations (peak)**
 
@@ -81,15 +81,16 @@ diurnal curves, so its peak ratio is lower than one consumer app's).
 - Replica writes: $400\text{k} \times 3 = 1.2$M/s. Replica reads at R = 2 (one data, one digest): $1.6\text{M} \times 2 = 3.2$M/s.
 - Assume 100k replica ops/s per node at about 70% CPU (validate with a load test): $4.4\text{M} / 100\text{k} = 44$ nodes; with an AZ down survivors carry 1.5x: 66 nodes.
 
-Storage (73) dominates. Add about four months of growth (10x in 3 years is ~6.6% per month;
-$1.066^4 \approx 1.29$): $73 \times 1.29 = 94$, rounded to **96 nodes, 32 per AZ**: 46k ops/s per
+Storage (74) dominates. Add about four months of growth (10x in 3 years is ~6.6% per month;
+$1.066^4 \approx 1.29$): $74 \times 1.29 = 95.5$, rounded to **96 nodes, 32 per AZ**: 46k ops/s per
 node at peak, 69k with an AZ down.
 
-**SSD endurance** (most candidates never compute this):
+**SSD endurance** (most candidates never compute this). Drive writes per day is a daily total, so
+use the **average** write rate (200k/s), not the peak:
 
-- User bytes written per node: $1.2\text{M} \times 1\ \text{KB} / 96 = 12.5$ MB/s.
-- With WAL (1x) and leveled compaction (assume ~10x): $12.5 \times 11 \approx 140$ MB/s.
-- $140\ \text{MB/s} \times 86{,}400\ \text{s} \approx 12$ TB/day on 7.5 TB: **1.6 drive writes per day**, above the ~1 DWPD rating of many read-optimised drives.
+- User bytes written per node: $200\text{k} \times 3 \times 1\ \text{KB} / 96 = 600\ \text{MB/s} / 96 = 6.25$ MB/s.
+- With WAL (1x) and leveled compaction (assume ~10x): $6.25 \times 11 \approx 69$ MB/s (peak hours run at 2x that).
+- $69\ \text{MB/s} \times 86{,}400\ \text{s} \approx 5.9$ TB/day on 7.5 TB: **~0.8 drive writes per day**, a thin margin under the ~1 DWPD rating of many read-optimised drives. A write-heavier tenant mix, or compaction amplification nearer 20x, crosses the rating, so wear is a monitored budget, not a solved problem.
 
 **Network**
 
@@ -106,7 +107,7 @@ partition replica (120 GB at 10x, then split). $8{,}192 \times 3 / 96 = 256$ par
 node, so a dead node's load spreads over all 95 survivors.
 
 **So what:** the cluster is **storage-bound**, so disk fill, space amp and compression drive cost;
-leveled compaction **wears SSDs** at this write rate; **cross-AZ replication** is a real line item;
+leveled compaction leaves **SSD wear a thin margin** (~0.8 of a 1-DWPD rating); **cross-AZ replication** is a real line item;
 a **75-minute rebuild** means N = 3 across AZs, not N = 2.
 
 ---
@@ -341,7 +342,11 @@ write is harmless; the data owner must decide.
 accrual computes $\varphi = -\log_{10} P(\text{a heartbeat this late})$ from each node's observed
 inter-arrival history; $\varphi = 8$ means one-in-$10^8$ lateness. Suspicion only reroutes; the
 control plane declares death and re-replicates after ~10 minutes, because rebuilding 4.5 TB for a
-node that reboots in 3 minutes wastes 75 minutes of network.
+node that reboots in 3 minutes wastes 75 minutes of network. Both detectors are built and measured
+in [`replication` section 14](../replication/README.md#14-failure-detection-and-membership-phi-accrual-and-swim)
+([`replication/membership.py`](../replication/membership.py)): on a GC-paused link a fixed 1,100 ms
+timeout raises 361 false suspicions an hour against 17.9 for phi at threshold 8, and SWIM keeps
+detection load at 2 messages per member per period at any cluster size.
 
 **Merkle sizing** ([`replication`](../replication/) section 8): 50,000 keys, depth 14: 1 differing
 key costs 29 hashes and 8 keys shipped; at depth 10 with 3,000 differences it ships 93,926 keys,
@@ -370,8 +375,9 @@ production (the metastable recovery storm of [`reliability`](../reliability/) se
 
 **Numbers.** [`storage_engines/compare.py`](../storage_engines/compare.py) measures write amp, I/Os
 per get and space amp on one workload. Bitcask is out: $3 \times 10^{11} / 96 \approx 3.1$ billion
-keys per node at 40–60 B of keydir each is 125–190 GB of the 256 GB RAM. The 1.6 DWPD of
-section 2 argues for tiered compaction or value separation on write-heavy tables.
+keys per node at 40–60 B of keydir each is 125–190 GB of the 256 GB RAM. The ~0.8 DWPD of
+section 2 leaves little headroom under a 1-DWPD drive, which argues for tiered compaction or value
+separation on write-heavy tables.
 
 **Choice:** LSM per partition replica; leveled by default, tiered when writes exceed reads, value
 log above 4 KB. Per-partition instances make moves a file copy and compaction throttleable per
@@ -485,7 +491,7 @@ reads; TTLs and archiving cold tables.
 - **Recovery traffic is the next outage.** When an AZ returns, hints, read repair and anti-entropy
   all hit the disks serving production. Without a recovery bandwidth budget a 30-minute AZ event
   becomes a multi-hour brownout.
-- **The bill is storage-bound.** Nodes are bought for disk (73 for storage vs 44 for ops), so the
+- **The bill is storage-bound.** Nodes are bought for disk (74 for storage vs 44 for ops), so the
   levers are fill (60% → 70% saves ~14 of 96 nodes), compression, TTLs and commitments (~48% off
   the bill), not faster code; and fill trades directly against AZ-rebuild headroom.
 - **Conflict policy is a product decision.** LWW silently drops concurrent writes, siblings push
@@ -638,14 +644,14 @@ reads; TTLs and archiving cold tables.
 
    </details>
 
-2. **The store becomes an event-ingest store: 2 M writes/s of 1 KB items with a 30-day TTL, read
+2. **The store becomes an event-ingest store: 2 M writes/s (daily average) of 1 KB items with a 30-day TTL, read
    mostly as recent ranges of one partition key.**
 
    <details><summary>What changes</summary>
 
    Section 6.5's leveled default now wears out the disks: 2 M x 3 replicas x 1 KB over 96 nodes is
    62.5 MB/s of user writes per node, and with the WAL plus ~10x leveled compaction about 690 MB/s,
-   ~60 TB/day on 7.5 TB drives, 8 drive writes per day. Switch to time-window compaction: SSTables
+   ~60 TB/day on 7.5 TB drives, 8 drive writes per day (10x section 2's ~0.8). Switch to time-window compaction: SSTables
    are grouped by write-time window, compacted about once, and dropped whole when every item in them
    has expired, so expiry needs no per-item tombstones and no longer races repair (section 6.4;
    [`storage_engines`](../storage_engines/) section 7). Even at ~3x total write amplification that
@@ -667,7 +673,7 @@ reads; TTLs and archiving cold tables.
    cross-region transfer becomes a cost line: 200 MB/s of average write ingress sent to two remote
    regions is ~1 PB a month. Local `QUORUM` reads can now miss a write acknowledged elsewhere, so
    state that cross-region reads are eventual, or route read-your-writes to the writer's region
-   ([`replication`](../replication/) section 6).
+   ([`replication`](../replication/) section 4).
 
    </details>
 

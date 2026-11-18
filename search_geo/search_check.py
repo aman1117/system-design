@@ -8,7 +8,9 @@ brute-force scan, a closed-form formula or an invariant, over many seeded random
      deletes, merges) == a fresh index of the live documents
   2. Distributed search: scatter-gather top-k with global stats == one big index; local
      stats on topic-routed shards do NOT (negative control); the fan-out tail matches
-     1 - (1 - p)^S; hedging cuts p99
+     1 - (1 - p)^S; hedging cuts p99; doc-values facets == counting the raw field; the
+     sharded terms aggregation is exact with full histograms, always within its reported
+     error bound, and wrong with shard_size = size (negative control)
   3. Typeahead: the cached top-k trie == brute force over all terms after random increments
      AND decrements; a naive cache that never recomputes goes stale (negative control);
      the prefix hash table == the trie
@@ -29,6 +31,7 @@ import random
 import time
 from collections import Counter
 
+from aggregations import DocValues, accuracy, catalog, exact_terms, terms_aggregation
 from distributed_search import Cluster, p_any_slow, percentile, simulate_fanout
 from driver_index import p_cross_formula, simulate
 from geohash import (EARTH_RADIUS_M, GeohashIndex, bbox, cell_size_deg, cell_size_m,
@@ -241,6 +244,29 @@ def check_distributed():
     report("hedged requests (re-send after 20 ms) cut p99", hp99 < 0.5 * p99 and
            extra / (16 * 3000) < 0.05,
            f"p99 {p99:.0f} -> {hp99:.0f} ms for {100 * extra / (16 * 3000):.1f}% extra requests")
+
+    shards = catalog(40_000, 8, 500, seed=0)
+    values = [v for s in shards for v in s]
+    dv = DocValues(values)
+    matching = [d for d in range(len(values)) if d % 7 in (0, 3)]
+    ok = dv.facet_counts(matching) == Counter(values[d] for d in matching)
+    report("doc values facet counts == counting the raw field of every matching doc", ok,
+           f"{len(matching):,} docs, {len(dv.terms)} values, {dv.bits_per_doc()} bits per doc")
+    catalogs = [catalog(40_000, 8, 500, seed=seed) for seed in range(10)]
+    exact_full = all([(t, c) for t, c, _ in terms_aggregation(c, 10, 500)[0]]
+                     == exact_terms(c, 10) for c in catalogs)
+    report("terms aggregation with shard_size >= distinct values == brute force", exact_full,
+           "10 catalogs, 8 topic-routed shards, size 10")
+    rows = {ss: [accuracy(c, 10, ss) for c in catalogs] for ss in (10, 25, 100)}
+    held = all(not violated for res in rows.values() for _, _, violated in res)
+    report("every bucket: reported <= true count <= reported + doc_count_error_upper_bound",
+           held, "shard_size 10, 25, 100 x 10 catalogs")
+    exact = {ss: sum(same for same, _, _ in res) for ss, res in rows.items()}
+    worst = max(w for _, w, _ in rows[10])
+    report("negative control: shard_size = size gets the top 10 wrong; the default "
+           "size * 1.5 + 10 = 25 fixes most", exact[10] == 0 and exact[25] >= 6,
+           f"top 10 identical in {exact[10]}/10, {exact[25]}/10, {exact[100]}/10 catalogs at "
+           f"shard_size 10, 25, 100; worst undercount {worst} at 10")
 
 
 # ----------------------------------------------------------------------------- 3. typeahead

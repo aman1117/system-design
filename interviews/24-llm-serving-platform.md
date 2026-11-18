@@ -105,25 +105,38 @@ attention, which adds $4 \cdot L \cdot d_{\text{model}} \cdot i$ FLOP for the to
 ($L = 80$, $d_{\text{model}} = 8{,}192$): ~2.6 GFLOP at an average position of 1,000 (2%), but
 ~157 GFLOP at an average position of 60,000, i.e. a 120k-token prompt costs **twice** per token.
 
-**Fleet size:**
+**Fleet size: a range, because prefill and decode share the GPU.**
 
-- GPU-seconds per request: prefill 1,000 uncached tokens ÷ 5,650 = 0.18 GPU-s; decode 400 ÷ 1,450 =
-  0.28 GPU-s; total **≈ 0.45 GPU-s**.
-- Peak: 35k × 0.45 = **15,800 GPUs busy**; at a 70% target utilization (bursts, failures, rollouts)
-  ≈ **22,600 GPUs** ≈ 5,650 replicas.
-- Average: 11.6k × 0.45 = 5,200 GPUs busy → **average fleet utilization ≈ 23%**.
+- Naive sum (no overlap): prefill 1,000 uncached tokens ÷ 5,650 = 0.18 GPU-s; decode 400 ÷ 1,450 =
+  0.28 GPU-s; total ≈ 0.45 GPU-s per request. Peak: 35k × 0.45 = 15,800 GPUs busy; at a 70% target
+  utilization (bursts, failures, rollouts) ≈ **22,600 GPUs**. This double-counts prefill.
+- With **chunked prefill**, prefill tokens ride in the decode steps' idle compute. A decode step
+  at $B = 128$ takes 22 ms, in which a replica could do 4 × 790 TFLOP/s × 22 ms ≈ 70 TFLOP but
+  decode uses only 2 × 70 × 10⁹ × 128 ≈ 18 TFLOP. The spare ~52 TFLOP is ~370 prefill tokens per
+  step (at 140 GFLOP each) without lengthening the memory-bound step: ~16,800 prefill tokens/s
+  per replica. Demand per replica is 5,800 output tokens/s ÷ 400 = 14.5 req/s × 1,000 uncached
+  tokens = 14,500 prefill tokens/s, **86% of the free budget**. So the lower bound is decode
+  alone: 35k × 0.28 = 9,800 GPUs busy → **~14,000 GPUs** at 70%.
+- **Plan ~16,000 GPUs (~4,000 replicas), range 14,000–22,600**: prefill fits at the mean, but
+  bursts, TTFT-driven prefill priority and long prompts (whose attention doubles the FLOPs per
+  token) spill past the free budget and stretch steps. Load tests at the real mix move the number
+  inside the range (section 6.1).
+- Average: 11.6k req/s needs ~3,250–5,200 GPUs busy → **average fleet utilization ≈ 23%** at
+  either end of the range.
 - Concurrent streams (Little's law): 35k req/s × (0.5 s TTFT + 400 × 25 ms) ≈ 35k × 10.5 s ≈
   **370k open SSE streams** at peak.
 
 **So what**
 
-1. **Tokens, not requests, size the fleet**, and an output token costs ~4x an uncached input
-   token (0.28 GPU-s per 400 output vs 0.18 per 1,000 uncached input): price and plan them apart.
+1. **Tokens, not requests, size the fleet**, and output tokens dominate: on its own an uncached
+   input token costs ~0.18 ms of GPU vs ~0.7 ms per output token (~4x), and with chunked prefill
+   most input tokens ride free in decode steps until the prefill budget is exhausted: price and
+   plan them apart.
 2. **The batch size is the cost knob** and TPOT is its constraint: 32 → 256 cuts \$/token ~3x.
 3. **KV memory is the binding resource** (300 sequences per replica): admission, preemption and
    routing are all KV-cache management.
-4. **Prefix caching is worth a quarter of the fleet** (deep dive 6.2) if routing keeps
-   conversations where their KV lives.
+4. **Prefix caching is worth about a quarter of the fleet** (deep dive 6.2) if routing keeps
+   conversations where their KV lives: it is what keeps prefill inside the free budget.
 5. **The trough is the biggest waste**: 23% average utilization; fill it with batch and offline work.
 
 ---
@@ -301,7 +314,10 @@ because the curve differs:
 **Choice:** plan on GPU-seconds per token class, measured by load tests (the ML repo's section 10
 method) at the batch size that meets each tier's TPOT. Long-context (> 32k) requests get their own
 pool: a 120k-token prompt needs 39 GB of KV and ~11 s of prefill on one replica (297 GFLOP per token with attention), which would wreck everyone
-else's TPOT. Chunked prefill (Sarathi-Serve) caps how much prefill joins any decode step.
+else's TPOT. Chunked prefill (Sarathi-Serve) caps how much prefill joins any decode step: a
+per-step token budget of ~512 at $B = 128$ (128 decode + ~370 prefill tokens, section 2) uses the
+idle compute without stretching TPOT, which is why the plan sits near the low end of the
+14,000–22,600 range.
 Disaggregate once a dedicated prefill pool would run hot; the KV transfer (0.72 GB at
 400 Gbit/s ≈ 15 ms) fits a TTFT budget. The 70% target covers N+2 replicas per pool, a 5% rollout
 wave and 1-minute bursts; forecast with growth and seasonality ([`principal`](../principal/)
@@ -328,10 +344,14 @@ blocks they hold. The load penalty uses queued prefill tokens and KV utilization
 beating round robin with one slow server).
 
 **What it is worth.** With 2,000-token prompts, going from a 10% to a 50% prefix-hit rate cuts
-uncached prefill from 1,800 to 1,000 tokens: 0.32 → 0.18 GPU-s, so total GPU time per request
-falls from 0.60 to 0.45 GPU-s, **25% of the fleet**. Host-DRAM KV offload makes it practical: a
-replica's share of host memory (~1 TB) holds ~3M tokens (1,400 conversations), while at peak a
-replica needs to keep about 6.2 req/s × 60 s think time = 370 conversations warm (270 GB). Reloading
+uncached prefill from 1,800 to 1,000 tokens. Without overlap, GPU time per request falls from
+0.60 to 0.45 GPU-s, **25% of the fleet**. With chunked prefill the effect is a threshold: a
+replica has ~1,160 free prefill tokens per request (16,800 ÷ 14.5, section 2), so 1,000 uncached
+tokens ride free, while 1,800 spill ~640 tokens per request onto dedicated compute (+0.11 GPU-s on
+0.28) and the fleet grows ~40%, so the higher hit rate saves ~28% of it. Either way, about a
+quarter of the fleet. Host-DRAM KV offload makes it practical: a replica's share of host memory
+(~1 TB) holds ~3M tokens (1,400 conversations), while at peak each of ~4,000 replicas needs to
+keep about 8.8 req/s × 60 s think time = ~530 conversations warm (~380 GB). Reloading
 0.72 GB over PCIe (~50 GB/s) takes ~15 ms vs ~90 ms to recompute.
 
 **Herding.** A viral system prompt makes every request prefer the same replica. The bounded-load
@@ -367,7 +387,7 @@ than a synchronous ledger read).
 ### 6.4 Model rollout and canary
 
 A model version is a 70 GB artifact whose behaviour cannot be fully tested offline, deployed to
-22,600 GPUs. Treat it as both a capacity event and a product event.
+~16,000 GPUs. Treat it as both a capacity event and a product event.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
@@ -381,7 +401,7 @@ offline evals. Routing is sticky per conversation (versions do not share KV cach
 pin dated versions and deprecations take months, so **several versions coexist** and capacity is
 planned per version.
 
-**Weight distribution.** 5,650 replicas × 70 GB = 395 TB per rollout. One node pulls 70 GB at
+**Weight distribution.** ~4,000 replicas × 70 GB = 280 TB per rollout. One node pulls 70 GB at
 25 Gbit/s in 70 × 8 ÷ 25 ≈ 22 s, but no store serves the whole fleet at once: stage to regional
 caches, fan out peer-to-peer, verify the registry's SHA-256 before serving.
 
@@ -478,14 +498,15 @@ Assumed \$2.50 per H100-hour (blended reserved price; real prices vary widely by
 
 | Item | Arithmetic | Monthly |
 |---|---|---|
-| Inference fleet | 22,600 GPUs × \$2.50 × 730 h | ≈ \$41M |
-| Of which actually busy | 5,200 GPUs average × \$2.50 × 730 | ≈ \$9.5M |
+| Inference fleet (plan) | 16,000 GPUs × \$2.50 × 730 h (range 14,000–22,600: \$26–41M) | ≈ \$29M |
+| Of which actually busy | ~3,250–5,200 GPUs average × \$2.50 × 730 | ≈ \$6–9.5M |
 | CPU, gateways, Redis, logs, networking | ~5% of GPU | ≈ \$2M |
 
 Unit economics: 10⁹ requests/day × 30 × 400 = 1.2 × 10¹³ output tokens/month. All-in,
-\$41M ÷ 12M million-tokens ≈ **\$3.4 per million output tokens** (input cost folded in). At 100%
-utilization the same work would cost \$9.5M, ≈ \$0.80: **utilization is a 4x lever**, bigger than
-any kernel optimization.
+\$29M ÷ 12M million-tokens ≈ **\$2.4 per million output tokens** (input cost folded in), with a
+range of **\$2.1–3.4** from perfect chunked-prefill overlap to none. At 100% utilization the same
+work would cost \$6–9.5M, ≈ \$0.50–0.80: **utilization is a 4x lever**, bigger than any kernel
+optimization.
 
 Levers in order of size: (1) **fill the trough** with the discounted batch tier, evals, synthetic
 data and preemptible training, and route free traffic follow-the-sun; (2) **batch size at the SLO
@@ -512,7 +533,7 @@ and speculative decoding**, which help most at low batch, far below the compute 
 - **Plan in GPU-seconds per token class, not requests.** Output tokens cost ~4x input per token in
   this setup, and the mix shifts with every product change (longer histories, agents, long
   documents); a requests/s plan silently goes wrong.
-- **Routing is cache placement.** Where a conversation's KV lives determines a quarter of the
+- **Routing is cache placement.** Where a conversation's KV lives determines about a quarter of the
   fleet's cost; the load balancer is now a cache-aware scheduler with a bounded-load guard.
 - **Utilization, not kernels, is the biggest cost lever.** A 23% average utilization means the
   pricing of batch and reserved tiers is an engineering decision: they exist to fill the trough
@@ -538,7 +559,7 @@ and speculative decoding**, which help most at low batch, far below the compute 
 - Round-robin load balancing (no cache locality, no token-aware load).
 - Queueing without deadlines (a 504 after 60 s instead of an early 429); limiting requests but
   not tokens.
-- Ignoring client disconnects; switching model versions mid-conversation; blue/green on 22k GPUs.
+- Ignoring client disconnects; switching model versions mid-conversation; blue/green on ~16k GPUs.
 - Billing from gateway estimates instead of engine counts, without dedupe on retries.
 - Treating the KV cache as an implementation detail instead of the binding resource.
 

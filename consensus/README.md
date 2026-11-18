@@ -1023,39 +1023,60 @@ desired state in etcd while containers run without it.
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. What are the properties of consensus, and which does FLP say you cannot guarantee?
+1. [Senior] What are the properties of consensus, and which does FLP say you cannot guarantee?
    <details><summary>Answer</summary>
 
    Agreement, validity, termination. FLP: with asynchrony and one possible crash, no deterministic
    protocol guarantees termination. Protocols keep safety always and get liveness under partial
    synchrony with randomized timeouts.
 
+   **Follow-up:** FLP says termination cannot be guaranteed, yet etcd elects leaders every day.
+   Which assumption do real systems relax? — Partial synchrony: the network is eventually timely
+   (Dwork, Lynch and Stockmeyer), and randomized timeouts make livelock improbable. Safety never
+   depends on timing, only liveness, so a hostile network can stall Raft but never make it
+   disagree.
+
    </details>
-2. Define linearizability; contrast serializability and strict serializability.
+2. [Senior] Define linearizability; contrast serializability and strict serializability.
    <details><summary>Answer</summary>
 
    Linearizable: each op on an object takes effect at one instant inside its interval, so real
    time is respected; it is local (per object). Serializable: transactions in *some* serial order,
    maybe not real-time order. Strict serializable: both (Spanner's external consistency).
 
+   **Follow-up:** Is a Redis primary with asynchronous replicas linearizable? — No: a failover
+   can lose acknowledged writes and replica reads are stale; even primary reads are not
+   linearizable across a failover, because a deposed primary can keep serving. Redis's own docs
+   say `WAIT` does not make it strongly consistent.
+
    </details>
-3. Why $2f + 1$ servers for $f$ crash failures, and why is 4 a bad size?
+3. [Senior] Why $2f + 1$ servers for $f$ crash failures, and why is 4 a bad size?
    <details><summary>Answer</summary>
 
    Progress needs a live majority and safety needs quorums to intersect; with $2f + 1$ the majority
    $f + 1$ survives $f$ failures. Four needs 3 for a majority, so it still tolerates one failure,
    with a slower quorum and more ways to fail than 3.
 
+   **Follow-up:** Five nodes across three zones as 2-2-1, or three nodes as 1-1-1: what does
+   each survive? — Both survive one zone. With 2-2-1, losing the one-node zone leaves 4 of 5, so
+   one more node can fail; losing a two-node zone leaves 3 of 5 and no further failure is
+   tolerated. 1-1-1 after a zone loss has 2 of 3 and no margin at all.
+
    </details>
-4. What does CAP actually say, and what does PACELC add?
+4. [Senior] What does CAP actually say, and what does PACELC add?
    <details><summary>Answer</summary>
 
    With partitions possible you cannot be both linearizable and available to every non-failed
    node; during a partition you refuse (CP) or serve stale (AP). PACELC: else, latency vs
    consistency. Raft is PC/EC; Dynamo-style stores are PA/EL.
 
+   **Follow-up:** During a partition the minority side of a CP store still gets reads. What may
+   it answer? — Nothing linearizable. It may serve explicitly stale reads if the API says so:
+   etcd's serializable reads, follower reads at a past timestamp in Spanner or CockroachDB. The
+   contract has to name the staleness, not hide it.
+
    </details>
-5. Walk through a Raft election, including a split vote.
+5. [Senior] Walk through a Raft election, including a split vote.
    <details><summary>Answer</summary>
 
    On timeout a follower increments its term, votes for itself and sends RequestVote with its last
@@ -1063,62 +1084,102 @@ Answer each one out loud in under two minutes, then open the answer.
    which heartbeats. On a split vote nobody wins; randomized timeouts make one candidate retry first
    in a higher term.
 
+   **Follow-up:** Two candidates keep splitting the vote term after term. What do you check? —
+   That the timeout spread is several one-way delays wide, that each node seeds its randomness
+   independently (identical seeds after a simultaneous restart give identical timeouts), and
+   that GC pauses or a shared timer tick are not lining the timers up.
+
    </details>
-6. Why randomize election timeouts, and how much?
+6. [Staff] Why randomize election timeouts, and how much?
    <details><summary>Answer</summary>
 
    To break symmetry. Here 150–150 ms left 139 of 200 trials leaderless after 10 s, 150–155 ms gave
    a 300 ms median, and 150–175 ms or wider finished in one round 88–97% of the time. The spread
    should be several one-way delays.
 
+   **Follow-up:** Why not use a huge spread, say 150–3,000 ms? — The lower bound sets how fast a
+   dead leader is noticed, and the spread sets how long a split vote takes to resolve, so a huge
+   spread lengthens the worst-case failover by seconds. Keep the minimum above the heartbeat
+   interval plus jitter and the spread a few delays wide; more buys nothing.
+
    </details>
-7. State Log Matching and how AppendEntries enforces it.
+7. [Senior] State Log Matching and how AppendEntries enforces it.
    <details><summary>Answer</summary>
 
    Same index and term means identical logs up to there. AppendEntries carries the previous index
    and term; followers accept only on a match. With one entry per index per term per leader,
    induction gives the property; conflicting suffixes are truncated.
 
+   **Follow-up:** A follower holds entries from a term that never committed. What happens to
+   them? — The new leader's consistency check fails at those indexes, it backs `nextIndex` down
+   (a whole term at a time with the conflict hint) until the logs match, and the follower
+   truncates the uncommitted suffix. No client was ever told those writes succeeded, so nothing
+   visible is lost.
+
    </details>
-8. What is the election restriction, and what breaks without it?
+8. [Staff] What is the election restriction, and what breaks without it?
    <details><summary>Answer</summary>
 
    Vote only for a candidate whose (last term, last index) is at least yours. A committed entry is
    on a majority, a winner needs a majority, so a voter in the intersection forces the winner to
    hold it (Leader Completeness). Without it, 51 of 100 fuzz runs here break safety.
 
+   **Follow-up:** Is 'the longest log wins' ever right? — Not in general: a long log full of
+   old-term entries can be missing a committed entry of a newer term. Exercise 1 makes exactly
+   that change and the safety checks fail; compare (last term, last index), in that order.
+
    </details>
-9. Explain Figure 8: why not commit an older-term entry once it is on a majority?
+9. [Staff] Explain Figure 8: why not commit an older-term entry once it is on a majority?
    <details><summary>Answer</summary>
 
    A server whose last entry has a newer term can still win (its log is more up-to-date by term)
    and overwrite it. So leaders commit by counting only current-term entries; older ones commit
    indirectly beneath them. The broken rule applies two commands at index 2 in `figure8_scenario`.
 
+   **Follow-up:** Then how does an older-term entry ever become committed? — When the leader
+   commits an entry of its own term at a higher index, everything before it is committed too,
+   because Log Matching makes the prefixes identical on that majority. The no-op of question 10
+   provides that current-term entry at once.
+
    </details>
-10. Why does a new leader append a no-op?
+10. [Senior] Why does a new leader append a no-op?
     <details><summary>Answer</summary>
 
     Earlier-term entries commit only beneath a current-term entry; the no-op commits them in one
     round trip and tells the leader the real commit index, which it needs before serving
     linearizable reads.
 
+    **Follow-up:** Can the new leader serve reads before its no-op commits? — Not linearizable
+    ones: its `commitIndex` may lag the real commit point left by the previous leader, so it
+    could miss a write that was already acknowledged. That is the `_committed_in_term()` guard;
+    exercise 3 removes it.
+
     </details>
-11. What must be persisted, and what breaks if `votedFor` is not?
+11. [Senior] What must be persisted, and what breaks if `votedFor` is not?
     <details><summary>Answer</summary>
 
     currentTerm, votedFor and the log, before replying. Without votedFor a server can vote, restart
     and vote again in the same term: two leaders in one term (`forgotten_vote_scenario`).
 
+    **Follow-up:** The disk acknowledges fsync from a volatile write cache. What breaks? — An
+    entry counted toward a majority can vanish on power loss, so a committed entry can be lost
+    or overwritten, and a forgotten `votedFor` allows two votes in one term. Raft assumes
+    durable storage: use drives with power-loss protection or disable volatile caches.
+
     </details>
-12. How do you make writes exactly-once on top of Raft?
+12. [Staff] How do you make writes exactly-once on top of Raft?
     <details><summary>Answer</summary>
 
     Clients retry (at-least-once); the state machine deduplicates with sessions: per-client sequence
     numbers and the last result, replicated, snapshotted, expired by log timestamps.
 
+    **Follow-up:** Sessions expire after an hour and a client retries a two-hour-old request.
+    What happens? — The dedup record is gone, so the state machine must reject the request as
+    'session expired' rather than run it twice; the client then reconciles. Expiry is driven by
+    timestamps in the log, so every replica expires the session at the same point.
+
     </details>
-13. Compare log reads, ReadIndex and lease reads.
+13. [Staff] Compare log reads, ReadIndex and lease reads.
     <details><summary>Answer</summary>
 
     Log: replicate the read, costs a commit. ReadIndex: note the commit index, confirm leadership
@@ -1126,56 +1187,92 @@ Answer each one out loud in under two minutes, then open the answer.
     holds; needs bounded drift and voters that refuse elections during the lease. Plain local reads
     are unsafe (7/100 fuzz runs here).
 
+    **Follow-up:** The leader's clock runs 2× faster than the drift you assumed. Which read mode
+    breaks? — Lease reads: the old leader still believes its lease is valid after followers have
+    elected a successor, and serves stale data. ReadIndex and log reads use no clocks and stay
+    correct, which is why leases are the optimization, not the default.
+
     </details>
-14. Estimate commit latency for replicas in us-east (leader), us-west and Europe (RTTs 65 and
+14. [Staff] Estimate commit latency for replicas in us-east (leader), us-west and Europe (RTTs 65 and
     75 ms, fsync 0.5 ms), and for a client in Europe.
     <details><summary>Answer</summary>
 
     Majority 2: $65 + 0.5 = 65.5$ ms. The European client adds its ~75 ms round trip to the leader:
     about 140 ms. Levers: leader placement, home-region data.
 
+    **Follow-up:** Europe now produces half the writes. Do you move the leader? — Moving it just
+    shifts the 75 ms penalty to US clients. Shard by home region instead: one Raft group per
+    region's data, each with its leader near its writers and a majority that still spans
+    regions, plus follower reads for reads that tolerate bounded staleness.
+
     </details>
-15. How can 9 servers have a lower p99 commit latency than 3?
+15. [Staff] How can 9 servers have a lower p99 commit latency than 3?
     <details><summary>Answer</summary>
 
     The commit waits for an order statistic (4th of 8), not the slowest, and a middle order
     statistic of many has a tighter tail. Measured: p99 18.85 ms (3) vs 16.85 ms (9); waiting for
     all grows to 32.2 ms. The leader's fan-out still grows.
 
+    **Follow-up:** So why not run 9 voters everywhere? — The leader sends every entry 8 times,
+    so the bandwidth cap per group drops 4× against 3 voters, and elections and membership
+    changes involve more machines, for a small tail gain. Add non-voting learners or read
+    replicas for read scale.
+
     </details>
-16. Your control plane's API p99 doubled after moving etcd to network disks. Why, and what now?
+16. [Staff] Your control plane's API p99 doubled after moving etcd to network disks. Why, and what now?
     <details><summary>Answer</summary>
 
     Every write waits for the leader's and the majority-th follower's fsync (in parallel), so commit
     ≈ RTT + fsync, and network disks have slower, spikier fsync. Move the WAL to local SSD; watch
     `etcd_disk_wal_fsync_duration_seconds`, backend commit duration and leader changes.
 
+    **Follow-up:** Local SSD is not an option (managed Kubernetes on network volumes). What
+    else? — Put the WAL on its own provisioned-IOPS volume, raise the heartbeat and election
+    timeouts so fsync spikes do not cause leader churn, cut write load (lease and watch churn,
+    compaction) and alert on WAL fsync p99, which etcd's docs want below about 10 ms.
+
     </details>
-17. Design leader election for a cron scheduler on ZooKeeper or etcd.
+17. [Staff] Design leader election for a cron scheduler on ZooKeeper or etcd.
     <details><summary>Answer</summary>
 
     Ephemeral sequential node (or a key on a lease); lowest wins; others watch their predecessor.
     The leader stamps dispatches with its sequence number or revision as a fencing token that the
     job store checks. On session or lease loss it stops at once and rejoins as a candidate.
 
+    **Follow-up:** The leader's lease expired but a dispatch it sent earlier reaches the job
+    store afterwards. Safe? — Only if the store checks the fencing token (the revision) and
+    rejects anything older than the newest it has seen; otherwise the job runs twice. Make
+    dispatch idempotent per (job, tick) as a second line of defence.
+
     </details>
-18. Why is a lease not enough? What is a fencing token?
+18. [Senior] Why is a lease not enough? What is a fencing token?
     <details><summary>Answer</summary>
 
     A holder can pause past its lease and act after someone else got the lock; checking first does
     not help. A fencing token increases per grant and the resource rejects older ones. Here:
     lease-only loses 66 of 1,018 increments, fencing every access loses 0.
 
+    **Follow-up:** The resource cannot check tokens (an object store). What now? — Use its
+    conditional writes (compare an ETag or version and fail if it changed), or write versioned
+    keys that embed the token so readers take the highest, or route writes through a small
+    service that checks tokens before writing.
+
     </details>
-19. Is Redlock safe? When is a Redis lock fine?
+19. [Principal] Is Redlock safe? When is a Redis lock fine?
     <details><summary>Answer</summary>
 
     Kleppmann: no fencing, and safety needs bounded pauses, delays and drift; antirez argued those
     hold in practice. For efficiency locks a single `SET NX PX` is fine; for correctness use a
     consensus lease plus fencing.
 
+    **Follow-up:** Billing already uses Redlock to pick a leader. What do you do this quarter? —
+    Size the blast radius of two leaders (duplicate charges?), add idempotency keys at the
+    payment provider so a double run cannot double-charge, log and alert on overlapping holders,
+    and plan the move to an etcd or ZooKeeper lease with fencing; do not rewrite everything at
+    once.
+
     </details>
-20. Explain 2PC, why it blocks, and what presumed abort saves.
+20. [Senior] Explain 2PC, why it blocks, and what presumed abort saves.
     <details><summary>Answer</summary>
 
     Prepare (force a prepared record, vote), then the coordinator forces the decision and sends it.
@@ -1183,24 +1280,41 @@ Answer each one out loud in under two minutes, then open the answer.
     holds its locks for the outage (1,008 ms for 1,000 ms here). Presumed abort: no forced write for
     aborts; no record means abort.
 
+    **Follow-up:** The coordinator logged commit and then lost its disk. What happens to
+    prepared participants? — They can ask each other: if any participant saw the decision, or
+    never voted yes, they can decide. If all voted yes and none heard, they block until the
+    coordinator's log is recovered, which is why Paxos Commit replicates that log.
+
     </details>
-21. Why not 3PC, and what do Spanner and CockroachDB do?
+21. [Staff] Why not 3PC, and what do Spanner and CockroachDB do?
     <details><summary>Answer</summary>
 
     3PC avoids blocking only without partitions and costs a round trip. They make coordinator and
     participants consensus groups, so an outage is one election (p99 lock hold 544 ms vs 1,966 ms in
     the simulation).
 
+    **Follow-up:** The participant group's leader dies mid-transaction. What does the client
+    see? — A stall of about one election, not a failure: the prepared record is in the group's
+    replicated log, so the new leader finishes the protocol. Locks are held for that election,
+    so the latency spike shows up on every transaction touching those rows.
+
     </details>
-22. What is TrueTime commit wait and what does it buy?
+22. [Staff] What is TrueTime commit wait and what does it buy?
     <details><summary>Answer</summary>
 
     Pick $s \ge$ `TT.now().latest`, wait until `TT.now().earliest` $> s$, then acknowledge. Later
     transactions get larger timestamps, so timestamp order is real-time order: external
     consistency and lock-free snapshot reads, for about 2ε per commit.
 
+    **Follow-up:** You have no atomic clocks and NTP gives ε ≈ 100 ms. Now what? — Commit wait
+    of ~200 ms per write is too slow. CockroachDB's answer is HLC timestamps plus an uncertainty
+    interval (500 ms maximum offset by default): reads that meet a value inside the interval
+    restart at a higher timestamp, which gives serializable transactions but not Spanner's
+    external consistency. Tighter bounded clocks (AWS's ClockBound) make a TrueTime-style wait
+    cheaper.
+
     </details>
-23. Node A can't reach leader C but reaches B; B reaches both. What happens in Raft, and how do
+23. [Staff] Node A can't reach leader C but reaches B; B reaches both. What happens in Raft, and how do
     PreVote and CheckQuorum help?
     <details><summary>Answer</summary>
 
@@ -1209,8 +1323,13 @@ Answer each one out loud in under two minutes, then open the answer.
     hearing C) refuses A's pre-vote, so terms do not rise; CheckQuorum makes a cut-off leader step
     down.
 
+    **Follow-up:** PreVote and CheckQuorum are on and the leader still changes every few
+    minutes. What next? — Look at the leader itself: fsync stalls, GC pauses or CPU starvation
+    that delay heartbeats past the election timeout are real failures to the followers.
+    Correlate leader changes with disk and pause metrics before touching timeouts.
+
     </details>
-24. Principal: one ZooKeeper ensemble serves 300 services. What is your three-year plan?
+24. [Principal] One ZooKeeper ensemble serves 300 services. What is your three-year plan?
     <details><summary>Answer</summary>
 
     Risks: correlated failure (Roblox), noisy neighbours, upgrade bottleneck. Inventory uses, move
@@ -1218,14 +1337,26 @@ Answer each one out loud in under two minutes, then open the answer.
     with fencing, keep observability independent, run partition and slow-disk game days. Track
     dependents per cluster, commit p99, term churn.
 
+    **Follow-up:** Finance asks why you want 15 ensembles instead of one. Answer in dollars. —
+    At 3 VMs of ~\$140/month each, 15 ensembles cost about \$6,300/month. Compare that with the
+    expected cost of one correlated outage of every dependent service (Roblox's 2021 Consul
+    outage lasted 73 hours); bounding the blast radius is cheap insurance.
+
     </details>
-25. Principal: when do you argue *against* strong consistency for a new product's data?
+25. [Principal] When do you argue *against* strong consistency for a new product's data?
     <details><summary>Answer</summary>
 
     When writes commute or have one owner, staleness is tolerable, and cross-region latency or
     availability matter more (feeds, presence, mergeable carts). Use causal or read-your-writes,
     CRDTs or per-key owners; keep linearizability for uniqueness, money and leadership. Global
     consensus costs a majority round trip per write (40–75 ms across continents here).
+
+    **Follow-up:** Product wants usernames globally unique and sign-up available during a region
+    outage. Reconcile. — Uniqueness needs coordination, so put the username registry in one
+    consensus group with voters in three or more regions: it keeps working through the loss of
+    any one region, and only a region cut off from the majority cannot sign users up. If even
+    that is unacceptable, accept provisional names and resolve conflicts later, a UX cost to
+    state explicitly.
 
     </details>
 
@@ -1234,8 +1365,23 @@ Answer each one out loud in under two minutes, then open the answer.
 1. **Break the up-to-date check.** In `_log_up_to_date`, compare only log lengths. Predict which
    check fails, run `consensus_check.py`, and explain why a longer log of older terms is not more
    up-to-date.
+   <details><summary>Observed</summary>
+
+   Four checks fail: Leader Completeness (49 violations), State Machine Safety (157 violations),
+   convergence after healing, and linearizability of client histories (2 violations). A server
+   with many old-term entries wins an election and overwrites a committed entry of a newer term.
+
+   </details>
 2. **Break AppendEntries idempotence.** In `_on_append_entries`, truncate at `m.prev_index + 1`
-   unconditionally. Which property fails? Does it still fail with `duplicate=0, long_delay=0`?
+   unconditionally (before the loop). Which property fails? Then try it with
+   `duplicate=0, long_delay=0` in the fuzzer and explain the difference.
+   <details><summary>Observed</summary>
+
+   Five checks fail, including State Machine Safety with 5,678 violations and Leader
+   Completeness with 278: a delayed or duplicated AppendEntries for an older prefix now cuts off
+   entries the follower already acknowledged, some of them committed.
+
+   </details>
 3. **Break ReadIndex.** Remove the `_committed_in_term()` guard in `_read`; raise seeds and clients
    until the checker finds a violation, and explain the printed history.
 4. **Pipelining.** Allow $k$ AppendEntries in flight per follower; measure `drain_throughput` at
@@ -1256,9 +1402,25 @@ Answer each one out loud in under two minutes, then open the answer.
     cron scheduler (thousands of jobs, exactly one runner per tick, survive a zone loss) that uses
     consensus only for leadership and fencing; compare with
     [`../interviews/19-job-scheduler.md`](../interviews/19-job-scheduler.md).
+
+    Success criteria:
+    - Shows why each tick runs at most once: a fencing token checked by the job store, plus
+      idempotent dispatch per (job, tick).
+    - Failover time within 2× of (election timeout + one commit) with your numbers, and how many
+      ticks can be late during it.
+    - Survives a zone loss with the voter placement stated (e.g. 3 or 5 voters over 3 zones).
+    - Names what consensus is *not* used for (job payloads, history) and where those live.
+    - States the blast radius if the coordination cluster is down and the fallback behaviour.
 11. **Design.** A multi-region inventory must never oversell, but most reads may be stale. Choose
     placement, leaders and read paths per data type, estimate write p50 with `quorum_latency.py`,
     and say where you refuse writes during a partition.
+
+    Success criteria:
+    - Write p50 per region within 2× of the `quorum_latency.py` estimate for your placement.
+    - Names the trade-off per data type (stock counts linearizable, catalog and prices stale-ok).
+    - Says which side refuses writes in a partition and what the user sees there.
+    - Costs the replicas: VMs × \$/month plus cross-region transfer for the write rate you assume.
+    - Scores >= 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
 ## 21. Resources
 

@@ -18,8 +18,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from cache_sim import (COST, POLICY_NAMES, che_lru_hit_ratio,  # noqa: E402
-                       cost_per_month, hit_ratio, lru_curve, percentile,
+                       cost_optimum, cost_per_month, hit_ratio, lru_curve, percentile,
                        sample_latencies, windowed_hit_ratio)
+from expiry import simulate as expiry_sim  # noqa: E402
 from hot_keys import shard_loads  # noqa: E402
 from stampede import simulate  # noqa: E402
 from workloads import (harmonic, loop_trace, scan_polluted,  # noqa: E402
@@ -223,7 +224,10 @@ def fig_latency():
 def fig_cost():
     cfg = COST
     buckets = zipf_buckets(cfg["n_objects"], cfg["alpha"])
-    fr = np.logspace(-4, 0, 41)
+    opt_f, opt_c, opt_h, opt = cost_optimum(cfg, buckets)
+    table = [0.001, 0.01, 0.1, 0.2, 0.3, 0.5, 1.0]          # the README table's rows
+    fr = np.array(sorted(set(np.logspace(-4, 0, 81)) | set(np.linspace(0.1, 0.6, 201))
+                         | set(table) | {opt_f}))
     rows = []
     for f in fr:
         c = int(cfg["n_objects"] * f)
@@ -232,16 +236,19 @@ def fig_cost():
     ram = [r["ram"] for r in rows]
     db = [r["db"] for r in rows]
     total = [r["total"] for r in rows]
-    i = int(np.argmin(total))
+    i = int(np.argmin(np.abs(fr - opt_f)))                  # the exact optimum (cost_optimum)
     fig, ax = plt.subplots(figsize=(11, 4.8))
     x = fr * 100
     ax.plot(x, ram, label="cache RAM", color="#1f77b4")
     ax.plot(x, db, label="database nodes for the misses", color="#d62728", drawstyle="steps-mid")
     ax.plot(x, total, label="total", color="black", lw=2)
+    tx = [k for k, f in enumerate(fr) if f in table]
+    ax.plot(x[tx], [total[k] for k in tx], "s", color="#7f7f7f", ms=5,
+            label="rows of the README table")
     ax.plot(x[i], total[i], "o", color="black")
-    ax.annotate(f"minimum \${total[i]:,.0f}/month at {x[i]:.0f}% of the catalogue\n"
+    ax.annotate(f"minimum \${total[i]:,.0f}/month at {x[i]:.1f}% of the catalogue\n"
                 f"({rows[i]['gb']:,.0f} GB, LRU hit ratio "
-                f"{1 - rows[i]['miss_qps'] / cfg['qps']:.0%})",
+                f"{1 - rows[i]['miss_qps'] / cfg['qps']:.1%}, {rows[i]['db_nodes']} DB nodes)",
                 (x[i], total[i]), textcoords="axes fraction", xytext=(0.40, 0.30),
                 arrowprops=dict(arrowstyle="->"))
     ax.set_xscale("log")
@@ -271,10 +278,38 @@ def fig_hot_keys():
     save(fig, "hot_keys.png")
 
 
+def fig_expiry():
+    fig, (a, b) = plt.subplots(1, 2, figsize=(12.5, 4.6))
+    ttl = lambda r: r.uniform(30, 90)  # noqa: E731
+    for label, kw, color in (("lazy expiry only", dict(active=False), "#d62728"),
+                             ("+ active slow cycle (10/s)", dict(fast_cycles=False), "#ff7f0e"),
+                             ("+ fast cycles (Redis default)", dict(), "#2ca02c")):
+        s = expiry_sim(300, 2000.0, ttl, measure_every=2.0, **kw)
+        a.plot(s["t"], [100 * x for x in s["stale_frac"]], label=label, color=color)
+    a.axhline(10, color="gray", ls=":", label="10% repeat threshold")
+    a.set_xlabel("time (s)")
+    a.set_ylabel("expired but resident (% of keys with a TTL)")
+    a.set_title("2,000 keys/s expire; reads touch only the newest 1,000 keys")
+    a.legend(fontsize=9)
+    a.grid(True, alpha=0.3)
+    for label, pttl, color in (("one 60 s TTL", 60.0, "#d62728"),
+                               ("TTL x U(0.8, 1.2)", lambda r: r.uniform(48, 72), "#2ca02c")):
+        s = expiry_sim(90, 200.0, ttl, preload=(500_000, pttl), measure_every=10.0)
+        b.plot(s["cycle_t"], [c for c in s["cycle_ms"]], label=label, color=color)
+    b.axhline(25, color="gray", ls=":", label="slow-cycle budget: 25 ms per 100 ms")
+    b.set_xlim(40, 80)
+    b.set_xlabel("time (s)")
+    b.set_ylabel("ms spent expiring per 100 ms window")
+    b.set_title("Expiry storm: 500,000 keys written at t = 0")
+    b.legend(fontsize=9, loc="upper right")
+    b.grid(True, alpha=0.3)
+    save(fig, "expiry.png")
+
+
 def main():
     os.makedirs(IMG, exist_ok=True)
     figures = [fig_zipf, fig_hit_curves, fig_scan_shift, fig_che, fig_stampede, fig_avalanche,
-               fig_latency, fig_cost, fig_hot_keys]
+               fig_latency, fig_cost, fig_hot_keys, fig_expiry]
     wanted = sys.argv[1:]
     for f in figures:
         if not wanted or any(w in f.__name__ for w in wanted):

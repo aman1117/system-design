@@ -567,7 +567,7 @@ flowchart LR
    availability, health and network. *Why:* video is the overwhelming share of bytes and demand
    is predictable, so content is **pushed** to OCAs during off-peak fill windows instead of pulled
    on a miss. Module: [`networking/cdn.py`](../networking/cdn.py) and the Open Connect case
-   study in [`networking`](../networking/) section 16.
+   study in [`networking`](../networking/) section 17.
 2. **Every call has a fallback.** Timeouts, circuit breakers and bulkheads (Hystrix, now in
    maintenance mode in favour of adaptive concurrency limits) with degraded responses, such as an
    unpersonalized row instead of an error. Module:
@@ -647,7 +647,7 @@ flowchart LR
 
 **What went wrong / how it evolved.** The "Fail Whale" era of the Ruby on Rails monolith led to a
 move to JVM services and the Finagle RPC stack (see [`principal`](../principal/) section 17 and
-[`networking`](../networking/) section 16). The chronological timeline later became ranked: in
+[`networking`](../networking/) section 17). The chronological timeline later became ranked: in
 2023 Twitter published its recommendation pipeline, which ranks about 1,500 candidate tweets per
 request; the resulting timeline averaged about half in-network and half out-of-network tweets.
 
@@ -716,7 +716,7 @@ flowchart LR
    behind one gateway each, in layers that restrict dependency direction; long multi-step
    processes run on Cadence (open-sourced 2017), which persists workflow state. Modules:
    [`architecture/service_graph.py`](../architecture/service_graph.py),
-   [`architecture/saga.py`](../architecture/saga.py), [`architecture`](../architecture/) sections 7 and 15.
+   [`architecture/saga.py`](../architecture/saga.py), [`architecture`](../architecture/) sections 7 and 16.
 
 **What went wrong / how it evolved.** A Python monolith split into thousands of microservices,
 tangled enough that DOMA was needed (2020). Trip storage moved from PostgreSQL to Schemaless
@@ -909,7 +909,7 @@ flowchart LR
    the channel, which sends it to every gateway server with a subscribed user. The database stays
    the source of truth, so losing a channel server costs seconds of delay, not messages. Module:
    [`networking/ws_fanout.py`](../networking/ws_fanout.py) and the Slack case study in
-   [`networking`](../networking/) section 16.
+   [`networking`](../networking/) section 17.
 2. **Consistent hashing of channels onto channel servers.** CHARM replaces an unhealthy channel
    server in under 20 seconds, and only the channels on that host see delayed delivery. Module:
    [`partitioning/hashing.py`](../partitioning/hashing.py) (`HashRing`, `fraction_moved`).
@@ -991,7 +991,7 @@ flowchart LR
 3. **Online migrations in four phases.** Dual-write, switch reads (comparing old and new results),
    switch writes, delete the old path, with a bulk backfill in between. Module:
    [`architecture/migration.py`](../architecture/migration.py) and the Stripe case study in
-   [`architecture`](../architecture/) section 15.
+   [`architecture`](../architecture/) section 16.
 4. **A database service whose core feature is moving data.** DocDB's Data Movement Platform
    migrates chunks between shards with a bulk import, catch-up replication from the oplog (via
    Kafka and S3, not the source shard), a correctness check, and a short traffic switch. In 2023
@@ -1056,7 +1056,7 @@ flowchart LR
    so no timestamps are needed. *Rejected:* operational transformation (more complex than the
    problem needed) and full CRDTs (overhead that a central server makes unnecessary). Module:
    [`replication/crdt.py`](../replication/crdt.py) (`LWWRegister`) and the Figma case study in
-   [`replication`](../replication/) section 14.
+   [`replication`](../replication/) section 15.
 2. **One process per document.** All editors of a file connect to the same process, so there is
    no cross-server coordination, and documents are processed in parallel, isolated from each other. Module:
    [`architecture/cells.py`](../architecture/cells.py) (blast radius).

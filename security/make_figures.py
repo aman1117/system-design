@@ -9,9 +9,11 @@ Draw every figure in security/README.md from the module's own code (deterministi
     envelope_rotation.png    bytes touched by a key rotation: re-encrypt vs re-wrap
     credential_stuffing.png  accounts compromised as defence layers are added, two botnets
     merkle_proofs.png        inclusion / consistency proof size vs log size, vs a hash chain
+    security_plane.png       a JWKS outage under three cache policies; CA outage vs certificate
+                             lifetime (simulated fleet on the closed form)
 
 Run:
-    python security/make_figures.py        (~40 s)
+    python security/make_figures.py        (~20 s)
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ import numpy as np  # noqa: E402
 
 import abuse  # noqa: E402
 import audit_log as al  # noqa: E402
+import degraded as dg  # noqa: E402
 import envelope as env  # noqa: E402
 import passwords as pw  # noqa: E402
 import tokens as tk  # noqa: E402
@@ -328,9 +331,51 @@ def fig_merkle_proofs():
     save(fig, "merkle_proofs.png")
 
 
+def fig_security_plane():
+    outages = [0.25, 0.5, 1, 2, 4, 8, 16, 24, 36, 48]
+    fig, (a, b) = plt.subplots(1, 2, figsize=(12.5, 4.8))
+    for name, ttl, stale, color in (("no cache (fetch JWKS per request)", 0, 0, "tab:red"),
+                                    ("cache TTL 1 h", 3600, 0, "tab:orange"),
+                                    ("TTL 1 h + stale-if-error 24 h", 3600, 86400, "tab:green")):
+        rej = []
+        for d in outages:
+            r = dg.verifier_outage(ttl, stale, False, d * 3600, horizon=(d + 3) * 3600, rate=0.2)
+            rej.append(100 * r["rejected_legit"] / max(1, r["legit_in_outage"]))
+        a.plot(outages, rej, "o-", color=color, label=f"fail closed, {name}")
+    a.axvline(24.5, color="tab:green", ls=":", lw=1)
+    a.annotate("TTL + stale window\nruns out here", (24.5, 20), textcoords="offset points",
+               xytext=(-110, 0), fontsize=8, color="tab:green")
+    a.set_xscale("log")
+    a.set_xlabel("IdP / JWKS outage duration (hours, log)")
+    a.set_ylabel("legitimate requests rejected during the outage (%)")
+    a.set_title("Token verification while the IdP is down\n(failing OPEN rejects nothing "
+                "and accepts every forgery)")
+    a.legend(fontsize=8, loc="center left")
+    a.grid(True, which="both", alpha=0.3)
+
+    grid = np.logspace(-1, 3.7, 120)
+    for life, label, color in ((1.0, "1 h (short-lived workload certs)", "tab:red"),
+                               (24.0, "24 h (SPIFFE-style SVIDs)", "tab:orange"),
+                               (2160.0, "90 days (public web PKI)", "tab:blue")):
+        b.plot(grid, [100 * dg.cert_expiry_formula(d, life, 0.5) for d in grid], color=color,
+               label=f"lifetime {label}")
+        pts = [life * f for f in (0.4, 0.6, 0.75, 0.9, 1.1)]
+        b.plot(pts, [100 * dg.cert_expiry_fraction(d, life, 0.5, fleet=5000) for d in pts], "o",
+               color=color, mfc="none")
+    b.set_xscale("log")
+    b.set_xlabel("CA outage duration (hours, log)")
+    b.set_ylabel("fleet with an expired certificate (%)")
+    b.set_title("Renew at 50% of lifetime: you survive a CA outage\nof half a lifetime "
+                "(lines: formula, circles: simulated fleet)")
+    b.legend(fontsize=8, loc="upper left")
+    b.grid(True, which="both", alpha=0.3)
+    save(fig, "security_plane.png")
+
+
 def main():
     for f in (fig_password_cost, fig_token_tradeoffs, fig_zanzibar_fanout, fig_new_enemy,
-              fig_envelope_rotation, fig_credential_stuffing, fig_merkle_proofs):
+              fig_envelope_rotation, fig_credential_stuffing, fig_merkle_proofs,
+              fig_security_plane):
         f()
 
 

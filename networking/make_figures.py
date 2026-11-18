@@ -11,6 +11,8 @@ Deterministic (seeded); about half a minute.
   cdn_origin.png       origin load vs TTL and number of PoPs, with and without an origin shield
   ws_servers.png       connection servers needed vs concurrent users; pub/sub copies per message
   reconnect_storm.png  reconnect attempts/s after a connection server dies: lockstep vs jitter
+  rtc_topologies.png   mesh vs SFU vs MCU: per-participant and server bandwidth vs call size
+  rtc_media.png        jitter buffer trade-off; delay-based vs loss-based congestion control
 
 Run:
     python networking/make_figures.py
@@ -32,6 +34,7 @@ from lb_sim import (balls_into_bins, bounded_load_experiment, run_all,  # noqa: 
 from request_timeline import PROTOCOLS, hol_experiment, timeline, total_ms  # noqa: E402
 from ws_fanout import (ConnServerSpec, fanout_experiment, reconnect_storm,  # noqa: E402
                        servers_needed)
+import rtc  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMG = os.path.join(HERE, "images")
@@ -287,6 +290,92 @@ def fig_storm() -> None:
     save(fig, "reconnect_storm.png")
 
 
+def fig_rtc() -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    ns = list(range(2, 51))
+    ax = axes[0]
+    lay_sum = sum(k for _, k in rtc.LAYERS)
+    mesh = [rtc.topology_load(n, "mesh", 1500) for n in ns]
+    sfu = [rtc.topology_load(n, "sfu", 1500) for n in ns]
+    sim = [rtc.topology_load(n, "sfu", lay_sum, recv_kbps=rtc.LAYERS[0][1]) for n in ns]
+    ax.plot(ns, [x["client_up"] / 1000 for x in mesh], color="tab:red", lw=4, alpha=0.5,
+            label="mesh: up (and down), (n-1) x 1.5 Mb/s")
+    ax.plot(ns, [x["client_down"] / 1000 for x in sfu], color="tab:blue",
+            label="SFU, 720p from everyone: down")
+    ax.plot(ns, [x["client_down"] / 1000 for x in sim], color="tab:cyan",
+            label="SFU + simulcast, 180p tiles: down")
+    ax.plot(ns, [x["client_up"] / 1000 for x in sim], color="tab:cyan", ls="--",
+            label="SFU + simulcast: up (all 3 layers, 2.15 Mb/s)")
+    ax.plot(ns, [1.5] * len(ns), color="tab:green", ls="--",
+            label="SFU up without simulcast; MCU up and down (1.5 Mb/s)")
+    ax.axhline(10, color="grey", ls=":", lw=1)
+    ax.text(30, 11, "a 10 Mb/s home uplink", fontsize=8, color="grey")
+    ax.set_yscale("log")
+    ax.set_xlabel("participants on camera")
+    ax.set_ylabel("per-participant bandwidth (Mb/s, log)")
+    ax.set_title("What each participant sends and receives")
+    ax.legend(fontsize=7, loc="lower right")
+    ax.grid(True, which="both", alpha=0.3)
+    ax = axes[1]
+    for mode, col, lab, kw in (("sfu", "tab:blue", "SFU, 720p to all", {}),
+                               ("sfu", "tab:cyan", "SFU + simulcast, 180p tiles",
+                                {"recv_kbps": rtc.LAYERS[0][1]}),
+                               ("mcu", "tab:green", "MCU", {})):
+        send = lay_sum if "simulcast" in lab else 1500
+        ax.plot(ns, [rtc.topology_load(n, mode, send, **kw)["server_out"] / 1000 for n in ns],
+                color=col, label=f"{lab}: egress")
+    ax.plot(ns, [rtc.topology_load(n, "mcu", 1500)["transcodes"] for n in ns], color="tab:green",
+            ls=":", label="MCU: decodes + encodes (count, same axis)")
+    ax.set_yscale("log")
+    ax.set_xlabel("participants on camera")
+    ax.set_ylabel("server egress (Mb/s, log)")
+    ax.set_title("Server cost: SFU egress grows as n(n-1), MCU pays in CPU")
+    ax.legend(fontsize=8)
+    ax.grid(True, which="both", alpha=0.3)
+    save(fig, "rtc_topologies.png")
+
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4.4))
+    ax = axes[0]
+    tr = rtc.jitter_trace(90, seed=2)
+    ds = list(range(0, 121, 5))
+    ax.plot(ds, [100 * rtc.fixed_buffer(tr, d)[0] for d in ds], "o-", ms=3, color="tab:red",
+            label="fixed playout delay")
+    late, mean_d, _ = rtc.adaptive_buffer(tr)
+    ax.scatter([mean_d], [100 * late], s=80, marker="*", color="tab:green", zorder=3,
+               label=f"adaptive (p95 of last 5 s): {late:.1%} at {mean_d:.0f} ms")
+    ax.set_yscale("log")
+    ax.set_xlabel("added playout delay (ms)")
+    ax.set_ylabel("packets late (%, log)")
+    ax.set_title("Jitter buffer: delay vs late packets", fontsize=10)
+    ax.legend(fontsize=7)
+    ax.grid(True, which="both", alpha=0.3)
+    traces = {c: rtc.cc_sim(c) for c in ("delay", "loss")}
+    ax = axes[1]
+    t = traces["delay"]["t"]
+    ax.plot(t, [c / 1000 for c in traces["delay"]["cap"]], color="black", lw=1.5,
+            label="bottleneck capacity")
+    ax.plot(t, [r / 1000 for r in traces["delay"]["rate"]], color="tab:green",
+            label="delay-based (GCC-like)")
+    ax.plot(t, [r / 1000 for r in traces["loss"]["rate"]], color="tab:red", alpha=0.7,
+            label="loss-based AIMD")
+    ax.set_xlabel("time (s)")
+    ax.set_ylabel("sending rate (Mb/s)")
+    ax.set_title("Sending rate vs capacity", fontsize=10)
+    ax.legend(fontsize=7)
+    ax.grid(True, alpha=0.3)
+    ax = axes[2]
+    ax.plot(t, traces["loss"]["qdelay_ms"], color="tab:red", alpha=0.7, label="loss-based AIMD")
+    ax.plot(t, traces["delay"]["qdelay_ms"], color="tab:green", label="delay-based (GCC-like)")
+    ax.axhline(150, color="grey", ls=":", lw=1)
+    ax.text(1, 170, "150 ms: conversation starts to feel laggy", fontsize=7, color="grey")
+    ax.set_xlabel("time (s)")
+    ax.set_ylabel("queueing delay at the bottleneck (ms)")
+    ax.set_title("1 s drop-tail buffer: who keeps it empty?", fontsize=10)
+    ax.legend(fontsize=7, loc="upper right")
+    ax.grid(True, alpha=0.3)
+    save(fig, "rtc_media.png")
+
+
 def main() -> None:
     os.makedirs(IMG, exist_ok=True)
     print("Simulating load balancers...")
@@ -299,6 +388,7 @@ def main() -> None:
     fig_cdn()
     fig_ws()
     fig_storm()
+    fig_rtc()
 
 
 if __name__ == "__main__":

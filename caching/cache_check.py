@@ -14,6 +14,9 @@ with a brute-force reference, a closed-form formula or an invariant, over seeded
   8. races: exhaustive interleavings - cache-aside goes stale (negative control), leases and
      versioned deletes never do
   9. hot keys and the latency formula
+ 10. Redis-style expiry (expiry.py): lazy expiry never serves an expired key; the stale fraction
+     matches E / (hz * k); expiry CPU matches E * cost / stale; lazy-only keeps expired keys
+     (negative control); an expiry storm hits the 25 ms budget, TTL jitter avoids it
 
 Run:
     python caching/cache_check.py
@@ -26,6 +29,8 @@ import time
 from collections import Counter
 from functools import lru_cache
 
+from expiry import ExpiringStore, expected_stale_fraction, mean, storm
+from expiry import simulate as expiry_sim
 from cache_sim import (che_lru_hit_ratio, hit_ratio, lru_curve, mean_latency, sample_latencies,
                        stack_distances)
 from hot_keys import shard_loads
@@ -380,6 +385,53 @@ def check_hot_and_latency():
            f"simulated {sim:.3f} ms vs formula {formula:.3f} ms at h = 95%")
 
 
+def check_expiry():
+    print("\n10. Redis-style expiry: lazy + active sampling (expiry.py)")
+    rng = random.Random(31)
+    st, ref, bad, now = ExpiringStore(seed=31), {}, 0, 0.0
+    for _ in range(20000):
+        now += rng.expovariate(50.0)
+        k, r = rng.randrange(300), rng.random()
+        if r < 0.4:
+            ttl = rng.uniform(0.5, 20)
+            st.set(k, now, ttl)
+            ref[k] = now + ttl
+        elif r < 0.9:
+            bad += st.get(k, now) != (k in ref and now < ref[k])
+        else:
+            st.active_cycle(now, fast=rng.random() < 0.5)
+            bad += any(k2 not in st.expire_at for k2, e in ref.items() if e > now)
+    report("GET never serves an expired key, active cycles never delete a live one",
+           bad == 0, f"20,000 random set/get/cycle ops, {bad} wrong; {st.deleted_lazy} lazy and "
+                     f"{st.deleted_active:,} active deletions")
+    low = expiry_sim(1500, 5.0, lambda r: r.uniform(200, 600), measure_from=700, measure_every=5.0)
+    got, want = mean(low["stale_frac"]), expected_stale_fraction(5.0)
+    report("low expiry rate: stale fraction == E / (hz * k)", abs(got / want - 1) < 0.15,
+           f"{got:.2%} measured vs {want:.2%}, ~{mean(low['keys']):,.0f} keys, 5 expiries/s")
+    runs = {fast: expiry_sim(120, 500.0, lambda r: r.uniform(20, 60), measure_from=70,
+                           fast_cycles=fast) for fast in (False, True)}
+    errs = []
+    for h in runs.values():
+        s, cpu = mean(h["stale_frac"]), mean(h["cycle_ms"][700:]) / 100
+        errs.append(abs(cpu / (500e-6 / s) - 1))
+    s_slow, s_fast = mean(runs[False]["stale_frac"]), mean(runs[True]["stale_frac"])
+    report("high rate: expiry CPU == E * cost / stale; fast cycles cut the stale share",
+           max(errs) < 0.1 and s_fast < s_slow,
+           f"stale {s_slow:.1%} slow-only -> {s_fast:.1%} with fast cycles; CPU vs formula "
+           f"within {max(errs):.1%}")
+    lazy = expiry_sim(120, 500.0, lambda r: r.uniform(20, 60), measure_from=70, active=False)
+    report("negative control: lazy expiry alone keeps expired, never-read keys in memory",
+           lazy["stale_frac"][-1] > 0.5, f"{lazy['stale_frac'][-1]:.0%} of resident keys are "
+                                         f"expired after 120 s vs {s_fast:.0%} with active expiry")
+    same, jit = storm(50_000, 60.0), storm(50_000, lambda r: r.uniform(48, 72))
+    report("expiry storm: one TTL hits the 25 ms budget; TTL jitter keeps cycles short",
+           same["worst_block_ms"] >= same["budget_ms"] - 1e-9
+           and jit["worst_block_ms"] < same["budget_ms"] / 5,
+           f"50,000 keys: longest block {same['worst_block_ms']:.1f} ms, peak expiry share "
+           f"{same['peak_cpu']:.0%} -> with +-20% jitter {jit['worst_block_ms']:.2f} ms, "
+           f"{jit['peak_cpu']:.0%}")
+
+
 def main():
     t0 = time.time()
     check_references()
@@ -391,6 +443,7 @@ def main():
     check_stampede()
     check_races()
     check_hot_and_latency()
+    check_expiry()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Caching check", "PASSED" if ok else "FAILED")

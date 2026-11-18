@@ -768,8 +768,13 @@ have exactly this read → write gap).
    wrong rows per run. This race is easy to miss in testing because it needs a write to hit the
    exact row in the copier's read → write window.
 3. **Double write + versioned backfill.** Same, but the backfill only writes if its row is newer
-   (`INSERT ... ON CONFLICT DO NOTHING`, or compare a version/LSN/updated_at): 0 wrong rows in
-   every run.
+   than what the target holds: 0 wrong rows in every run. Two ways to say "newer", each with a
+   precondition. `INSERT ... ON CONFLICT DO NOTHING` (insert only if absent) is safe **only if
+   every dual write is a full-row upsert**, so any row already on the target is at least as new as
+   the backfill's copy; a dual write that is a plain `UPDATE` matches nothing on a row not yet
+   copied, is silently lost, and the backfill then inserts the stale row. The general fix compares
+   a **monotonic per-row version or the source's LSN**, never `updated_at`: application clocks
+   skew and two writes in the same millisecond tie, so a timestamp compare can keep the older row.
 
    ```python
    def put_if_newer(store, key, row):
@@ -1187,7 +1192,7 @@ inside the tenant: Slack moved some tables from workspace-sharding to channel-sh
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. What is the difference between partitioning and replication, and why do real systems use both?
+1. [Senior] What is the difference between partitioning and replication, and why do real systems use both?
    <details><summary>Answer</summary>
 
    Partitioning splits the data so each node stores and writes 1/P of it: it scales storage and
@@ -1195,9 +1200,16 @@ Answer each one out loud in under two minutes, then open the answer.
    availability, but every replica still stores and applies everything. Systems combine them:
    P partitions, each replicated R times, with nodes hosting many partitions (some as leader).
 
+   **Follow-up:** One server hosting 30 partition replicas dies. What does recovery look like,
+   and why does placement matter? — Its 30 replicas are rebuilt from the survivors. If each
+   partition's replicas are scattered over many nodes, the rebuild runs in parallel and finishes
+   fast; the price is that more combinations of three simultaneous failures lose some partition
+   (the copysets trade-off), so placement is a choice between recovery speed and loss
+   probability.
+
    </details>
 
-2. Range vs hash partitioning: what do you gain and lose with each?
+2. [Senior] Range vs hash partitioning: what do you gain and lose with each?
    <details><summary>Answer</summary>
 
    Range: efficient range scans and ordered iteration, natural splitting; but skewed or
@@ -1206,9 +1218,14 @@ Answer each one out loud in under two minutes, then open the answer.
    fan out to all partitions. A compound key (hash-spread prefix + ordered suffix) gets both
    for the common query.
 
+   **Follow-up:** Your table is range-partitioned by timestamp and every write hits the last
+   range. Fix it without losing time-range scans? — Prefix a small bucket: key = (hash(id) mod
+   B, timestamp). Writes spread over B ranges and a time-range scan becomes B parallel range
+   scans merged; if queries are per entity, (entity_id, timestamp) is better still.
+
    </details>
 
-3. Derive the fraction of keys that move under `hash mod N` when N becomes N+1.
+3. [Senior] Derive the fraction of keys that move under `hash mod N` when N becomes N+1.
    <details><summary>Answer</summary>
 
    A key stays iff $h \bmod N = h \bmod (N+1)$, which over a period of $N(N+1)$ values holds for
@@ -1216,9 +1233,13 @@ Answer each one out loud in under two minutes, then open the answer.
    $P(\text{move}) = N/(N+1)$: 90.9% at 10 → 11 (measured 91.1%). Ideal is $1/(N+1)$, all to the
    new node.
 
+   **Follow-up:** And with consistent hashing, which keys move, and to where? — About $1/(N+1)$
+   of them, all to the new node; with $v$ vnodes per node they come from many existing nodes in
+   small slices instead of from one successor.
+
    </details>
 
-4. Explain consistent hashing and why virtual nodes are needed.
+4. [Senior] Explain consistent hashing and why virtual nodes are needed.
    <details><summary>Answer</summary>
 
    Nodes and keys hash onto a circle; a key belongs to the next node token clockwise. A joining
@@ -1227,9 +1248,15 @@ Answer each one out loud in under two minutes, then open the answer.
    std/mean ≈ $\sqrt{(N-1)/(Nv+1)} \approx 1/\sqrt{v}$. Vnodes also spread a failed node's load
    over many successors and allow weighting by capacity.
 
+   **Follow-up:** One node has twice the hardware of the others, and the cluster grows to 1,000
+   nodes. What changes? — Give the big node twice the tokens. With 256 random tokens per node
+   the ring is 256,000 tokens that every node must store and gossip, and repairs and streaming
+   touch many ranges; that is why Cassandra 4.0 lowered the default `num_tokens` to 16 and
+   places tokens with an allocation algorithm instead of at random.
+
    </details>
 
-5. Why does a node's share of the ring have relative std $\approx 1/\sqrt{v}$?
+5. [Staff] Why does a node's share of the ring have relative std $\approx 1/\sqrt{v}$?
    <details><summary>Answer</summary>
 
    $Nv$ uniform random tokens cut the circle into Dirichlet(1, ..., 1) arcs; a node's share is
@@ -1237,9 +1264,14 @@ Answer each one out loud in under two minutes, then open the answer.
    $\frac{(N-1)}{N^2(Nv+1)}$. Divide the std by the mean $1/N$: $\sqrt{(N-1)/(Nv+1)}$. The check
    fits a log-log slope of −0.50. 100x more tokens for 10x better balance.
 
+   **Follow-up:** Tokens don't have to be random. Does $1/\sqrt{v}$ still bind? — No: it is the
+   price of *random* placement. Deliberately placed tokens (Cassandra's allocator, or equal-size
+   fixed partitions assigned by a balancer) get near-perfect balance with few tokens, at the
+   cost of a component that computes placement.
+
    </details>
 
-6. How does rendezvous hashing work and when would you prefer it to a ring?
+6. [Senior] How does rendezvous hashing work and when would you prefer it to a ring?
    <details><summary>Answer</summary>
 
    Score every node with hash(node, key) and pick the max. Removing a node moves only its keys;
@@ -1247,9 +1279,14 @@ Answer each one out loud in under two minutes, then open the answer.
    weighted by $w/-\ln u$, and the top-r scores give a replica set. Cost O(N) per lookup, so
    prefer it for small N (tens of nodes), weighted pools, or hierarchically (racks then nodes).
 
+   **Follow-up:** Rendezvous over 10,000 nodes is too slow per lookup. Fix? — Make it
+   hierarchical: score ~100 groups (racks or cells), then the ~100 nodes in the winning group,
+   about 200 hashes instead of 10,000. Each level keeps minimal disruption, and a failure moves
+   only the keys of that node or group.
+
    </details>
 
-7. What is jump consistent hash's limitation, and where does it fit?
+7. [Senior] What is jump consistent hash's limitation, and where does it fit?
    <details><summary>Answer</summary>
 
    It maps keys to buckets 0..n-1 with no memory, O(ln n) time and exactly minimal movement, but
@@ -1257,9 +1294,14 @@ Answer each one out loud in under two minutes, then open the answer.
    shards that are themselves replicated and never disappear, not to physical servers that fail
    arbitrarily.
 
+   **Follow-up:** Your physical servers fail all the time. How can jump hash still be used? —
+   Map key → logical shard number with jump, and keep a separate table shard → replica set of
+   servers. Servers are replaced in the table without changing the bucket count; jump's minimal
+   movement is only exercised when you deliberately grow the shard count.
+
    </details>
 
-8. Why did Google's Maglev load balancer not use a ring?
+8. [Staff] Why did Google's Maglev load balancer not use a ring?
    <details><summary>Answer</summary>
 
    It must choose a backend per packet at line rate: Maglev's lookup is one array read
@@ -1267,9 +1309,15 @@ Answer each one out loud in under two minutes, then open the answer.
    It accepts slightly more than minimal disruption on backend changes (0.24% extra slots in our
    run with M = 65,537), mitigated by connection tracking, with M much larger than N.
 
+   **Follow-up:** How do established TCP connections survive a backend change if the table
+   remaps their hash? — Each Maglev machine keeps a connection-tracking table that pins existing
+   flows to their backend; only new flows use the new lookup table. If a flow also moves to a
+   different Maglev machine (an ECMP change) at the same time, that machine has no entry and the
+   remapped table decides, so connections survive nearly always, not always.
+
    </details>
 
-9. Fixed number of partitions vs dynamic splitting: how do you choose, and how do you pick P?
+9. [Principal] Fixed number of partitions vs dynamic splitting: how do you choose, and how do you pick P?
    <details><summary>Answer</summary>
 
    Fixed (P >> N, e.g. 16,384 slots): simple, keys never rehash, moves are whole partitions; but P
@@ -1278,9 +1326,15 @@ Answer each one out loud in under two minutes, then open the answer.
    largest planned partition still moves in minutes and $P/N_{\max} \geq$ ~10; a number with many
    divisors (Notion's 480) helps.
 
+   **Follow-up:** You picked 256 fixed partitions five years ago and now need 1,000 nodes.
+   Options? — Split every partition (256 → 1,024) in a resharding migration; with hash mod a
+   power of two each partition splits cleanly into four children, so each split is local. Or
+   move to dynamic splitting. Either way it is section 11's migration, which is why P is chosen
+   for the largest cluster you can imagine.
+
    </details>
 
-10. Design the rebalancing algorithm for fixed partitions when a node joins.
+10. [Staff] Design the rebalancing algorithm for fixed partitions when a node joins.
     <details><summary>Answer</summary>
 
     Targets: floor(P/N) each, with the P mod N extras given to the nodes currently holding the
@@ -1289,9 +1343,14 @@ Answer each one out loud in under two minutes, then open the answer.
     for 4 → 5 nodes, and the check matches a brute force over all target choices in 240 changes.
     Then copy, catch up, fence, flip the epoch, delete.
 
+    **Follow-up:** While a partition is being copied to the new node, it keeps taking writes.
+    How do you not lose them? — Copy a snapshot and stream the changes after it (or dual-write
+    with versioned backfill), catch up, fence the old owner by bumping the epoch, drain the tail
+    and flip the map; after the flip the old owner rejects or forwards writes.
+
     </details>
 
-11. How do clients find the right node, and what prevents two nodes from both serving a partition?
+11. [Staff] How do clients find the right node, and what prevents two nodes from both serving a partition?
     <details><summary>Answer</summary>
 
     Options: any node forwards, a routing tier (VTGate, mongos), or a smart client with a cached
@@ -1301,9 +1360,14 @@ Answer each one out loud in under two minutes, then open the answer.
     prevented by leases/epochs: the old owner stops before the new one starts, and storage
     rejects stale epochs (fencing).
 
+    **Follow-up:** A client with a stale map writes to the old owner right after the flip. What
+    must happen? — The old owner checks ownership and epoch on every request and answers MOVED
+    (or forwards); the storage layer rejects writes carrying an older epoch. It must never
+    accept the write and hope to reconcile later.
+
     </details>
 
-12. A key gets 8% of all traffic. You have 64 shards. What happens and what do you do?
+12. [Staff] A key gets 8% of all traffic. You have 64 shards. What happens and what do you do?
     <details><summary>Answer</summary>
 
     Mean shard load is 1/64 = 1.6%, so that shard runs at ≥ 5x the mean, whatever the hash. More
@@ -1311,9 +1375,15 @@ Answer each one out loud in under two minutes, then open the answer.
     or replicate it to r shards; write-heavy → salt into s sub-keys and merge on read (for a
     counter, sum); or change the design (pull instead of push for celebrities).
 
+    **Follow-up:** The hot key is a celebrity's like counter at 200k writes/s and a shard takes
+    10k/s. Design it. — Salt into at least 20 sub-counters (use 32) on different shards and sum
+    them on read, caching the sum for a second; or combine writes: each app server buffers
+    increments and flushes one delta per key every 100 ms, so 500 servers send 5,000 writes/s.
+    Either way the count is approximate for about a second, which a like counter tolerates.
+
     </details>
 
-13. What does salting cost, quantitatively?
+13. [Staff] What does salting cost, quantitatively?
     <details><summary>Answer</summary>
 
     Reads of a salted key fan out to s sub-keys. In `hotkeys.py`, salting the top 8 keys 16 ways
@@ -1321,9 +1391,14 @@ Answer each one out loud in under two minutes, then open the answer.
     to 6.06, because those keys are a big share of traffic. Use the smallest s that fixes the
     write hot spot and salt only write-hot keys.
 
+    **Follow-up:** The hot set shifts every few minutes. Is static salting enough? — No: you
+    need detection per window, salting with hysteresis (salt fast, unsalt slowly) and a
+    versioned hot list that routers and readers share, and readers must handle a key in both
+    forms during the transition (read both and merge).
+
     </details>
 
-14. How do you detect hot keys at millions of requests per second?
+14. [Senior] How do you detect hot keys at millions of requests per second?
     <details><summary>Answer</summary>
 
     Sample, or use a top-k sketch such as Space-Saving: k counters; a new key evicts the minimum
@@ -1331,9 +1406,14 @@ Answer each one out loud in under two minutes, then open the answer.
     over-count by at most n/k. Run it per node per window and publish the hot list to routers and
     caches.
 
+    **Follow-up:** Space-Saving reports key X at 50,000 with error up to 10,000. Can you bill on
+    that? — No: it is an over-estimate with error up to n/k, fine for detection. Use it to pick
+    the heavy hitters, then count those keys exactly (a second pass or exact counters once
+    flagged).
+
     </details>
 
-15. Local vs global secondary index: compare write cost, read cost and consistency.
+15. [Senior] Local vs global secondary index: compare write cost, read cost and consistency.
     <details><summary>Answer</summary>
 
     Local: a write touches 1 partition, consistent; a query hits all P (scatter-gather). Global:
@@ -1342,9 +1422,14 @@ Answer each one out loud in under two minutes, then open the answer.
     transaction or asynchronously, which gives stale reads (282 of 600 queries missed a recent
     write with 40 pending updates).
 
+    **Follow-up:** Your global index is asynchronous; a user creates a listing and searches for
+    it at once. Fix? — Give the index read-your-writes: merge the user's own recent writes from
+    the primary into the results, or wait until the index has applied the write's position (a
+    token), or update the index synchronously only for the author's own view.
+
     </details>
 
-16. Why does scatter-gather latency get worse with more shards? Give the number.
+16. [Staff] Why does scatter-gather latency get worse with more shards? Give the number.
     <details><summary>Answer</summary>
 
     The query waits for the slowest shard. If each is slow with probability q, the query is slow
@@ -1352,9 +1437,14 @@ Answer each one out loud in under two minutes, then open the answer.
     at 100. Fixes: hedged/tied requests, partial results with deadlines, lower fan-out
     (co-partition by the queried attribute or a global index).
 
+    **Follow-up:** Hedging fixes the tail. What does it cost, and when does it backfire? — Extra
+    load (about 5% when hedging at p95) and wasted work unless losers are cancelled (tied
+    requests). It backfires when the slowness comes from overload, because hedges add load to an
+    overloaded cluster; cap it with a hedge budget and turn it off under saturation.
+
     </details>
 
-17. How would you enforce a unique email across a user table sharded by user_id?
+17. [Staff] How would you enforce a unique email across a user table sharded by user_id?
     <details><summary>Answer</summary>
 
     A second table `email -> user_id` partitioned by email (a global unique index). Insert the
@@ -1362,9 +1452,14 @@ Answer each one out loud in under two minutes, then open the answer.
     reservation on failure. Or write both in a distributed transaction if the store supports it.
     Without this, two shards can accept the same email concurrently.
 
+    **Follow-up:** The reservation succeeded, then user creation failed and the process crashed.
+    The email is stuck. Now what? — Make the reservation a state machine (pending, with owner
+    and created_at) and run a sweeper that releases pending reservations older than a timeout
+    with no user row; make user creation idempotent so a retry completes instead of colliding.
+
     </details>
 
-18. You must move from 4 to 16 shards with no downtime. Walk through it.
+18. [Staff] You must move from 4 to 16 shards with no downtime. Walk through it.
     <details><summary>Answer</summary>
 
     Set up targets; snapshot at log position L and copy, then stream the change log from L (or
@@ -1373,18 +1468,30 @@ Answer each one out loud in under two minutes, then open the answer.
     copy; go range by range or tenant by tenant. Copy-then-switch lost 513 of 5,000 rows in our
     simulation; blind backfill corrupted 14–25; the correct methods 0.
 
+    **Follow-up:** Halfway through, the new shards' p99 doubles and you must stop. How do you
+    roll back? — If only reads moved, send reads back and pause the copy. If writes moved,
+    reverse replication has kept the old shards current, so bump the epoch back and flip the
+    map. That is why reads move first, reverse replication runs, and the source is deleted last.
+
     </details>
 
-19. Why is a blind backfill during dual writes unsafe, and what fixes it?
+19. [Staff] Why is a blind backfill during dual writes unsafe, and what fixes it?
     <details><summary>Answer</summary>
 
     The copier reads row k (v1), the app dual-writes v2, then the copier writes v1 over v2 on the
-    target. Fix: backfill only inserts if absent or newer (`ON CONFLICT DO NOTHING`, compare a
-    version/LSN), and handle deletes with tombstones so the backfill cannot resurrect them.
+    target. Fix: the backfill writes only if its row is newer: `ON CONFLICT DO NOTHING` works
+    only when every dual write is a full-row upsert; otherwise compare a monotonic row version or
+    the source LSN (not `updated_at`: clock skew and same-millisecond writes). Handle deletes with
+    tombstones so the backfill cannot resurrect them.
+
+    **Follow-up:** How do you prove the copy lost nothing before you cut over? — Compare
+    per-range checksums of source and target taken at the same log position (Vitess `VDiff`
+    does this with replication paused at a consistent point), run shadow reads that query both
+    and log every mismatch, and explain every non-zero diff before moving writes.
 
     </details>
 
-20. Design a Snowflake ID: bits, capacity, failure modes.
+20. [Senior] Design a Snowflake ID: bits, capacity, failure modes.
     <details><summary>Answer</summary>
 
     1 sign | 41 ms since a custom epoch (69.7 years) | 10 worker (1,024) | 12 sequence (4,096/ms,
@@ -1392,9 +1499,14 @@ Answer each one out loud in under two minutes, then open the answer.
     large (our negative control produced 150 duplicates after a 5 ms step without handling).
     Worker ids from config or leases. IDs are k-sorted, not totally ordered across workers.
 
+    **Follow-up:** You run 1,500 containers that come and go hourly. Where do worker ids come
+    from? — 10 bits give only 1,024, so lease ids from a coordination service (etcd, ZooKeeper)
+    with a TTL, reuse an id only after its lease expired plus the maximum clock step you
+    tolerate, or re-split the bits (e.g. 12 worker bits, 10 sequence bits).
+
     </details>
 
-21. UUIDv4 vs UUIDv7 as a primary key: what changes in the database?
+21. [Staff] UUIDv4 vs UUIDv7 as a primary key: what changes in the database?
     <details><summary>Answer</summary>
 
     UUIDv4 is random: each insert hits a random leaf, leaves end ~ln 2 = 69% full, and once the
@@ -1402,17 +1514,27 @@ Answer each one out loud in under two minutes, then open the answer.
     `ids.py`). UUIDv7 puts 48 bits of ms first, so inserts append on the right: full pages, few
     misses. Both are 128 bits; v7 leaks creation time.
 
+    **Follow-up:** You are stuck with UUIDv4 keys on a 2 TB table. Cheapest mitigation? — Where
+    the primary key is the clustered index (InnoDB), add a k-sorted surrogate key (bigint or
+    UUIDv7) for clustering and keep the UUIDv4 as a unique secondary column; in PostgreSQL the
+    heap is not clustered but the UUID index still takes random inserts, so make sure that index
+    fits in memory or index a v7 column instead.
+
     </details>
 
-22. How likely are collisions with random 64-bit IDs at a billion rows?
+22. [Senior] How likely are collisions with random 64-bit IDs at a billion rows?
     <details><summary>Answer</summary>
 
     $1 - e^{-n^2/2^{65}}$ with $n = 10^9$: about 2.7%. Not negligible, so random 64-bit IDs need a
     uniqueness check; 122 random bits give $9.4 \times 10^{-14}$ even at $10^{12}$.
 
+    **Follow-up:** How many random bits for a one-in-a-billion chance of any collision among
+    $10^{12}$ IDs? — $p \approx n^2/2^{b+1}$, so $2^{b+1} = 10^{24}/10^{-9} = 10^{33}$ and $b
+    \approx 109$ bits; UUIDv4's 122 random bits are enough, 64 are far from it.
+
     </details>
 
-23. Your p99 doubled the day after you added shards. What do you check?
+23. [Staff] Your p99 doubled the day after you added shards. What do you check?
     <details><summary>Answer</summary>
 
     (1) Rebalancing traffic competing with foreground I/O (throttle it); (2) scatter-gather
@@ -1420,9 +1542,13 @@ Answer each one out loud in under two minutes, then open the answer.
     partitions; (4) clients with stale maps paying redirects; (5) a hot partition that landed on
     a weaker node. Look at per-shard latency and per-query fan-out before the aggregate.
 
+    **Follow-up:** Per-shard latency is unchanged; only the end-to-end p99 got worse. Where do
+    you look? — At fan-out: queries now touch more shards and wait for the slowest. Check
+    partition pruning in the query plans, then co-partition, add a global index, or hedge.
+
     </details>
 
-24. (Principal) A SaaS has 50,000 tenants; the top 10 are 40% of data. How do you shard?
+24. [Principal] A SaaS has 50,000 tenants; the top 10 are 40% of data. How do you shard?
     <details><summary>Answer</summary>
 
     Tenant id as the partition key (queries are tenant-scoped), many logical shards with a
@@ -1431,9 +1557,14 @@ Answer each one out loud in under two minutes, then open the answer.
     rate limits so one whale cannot starve a shard. State what becomes hard: cross-tenant analytics
     (go to a warehouse via CDC).
 
+    **Follow-up:** One whale outgrows even a dedicated shard. Now what? — Sub-partition the
+    whale by a secondary key inside it (workspace, then project or channel) across its own set
+    of shards. That requires its queries to be scoped by the sub-key; the rest scatter only
+    across the whale's shards, not the fleet.
+
     </details>
 
-25. (Principal) Your team proposes sharding a 2 TB Postgres now "to be ready". Respond.
+25. [Principal] Your team proposes sharding a 2 TB Postgres now "to be ready". Respond.
     <details><summary>Answer</summary>
 
     Ask which limit is near: 2 TB and moderate writes fit one modern primary with replicas.
@@ -1442,21 +1573,46 @@ Answer each one out loud in under two minutes, then open the answer.
     don't require a central sequence, and build the migration tooling when a limit is ~12–18 months
     away (with a measured growth curve).
 
+    **Follow-up:** A year later growth is 3× the forecast and the limit is 6 months away. What
+    changes? — Buy time and shard in parallel: scale up, add replicas, archive cold data and
+    split heavy tables out vertically first (Figma's first step), while the horizontal sharding
+    program starts with the largest, most self-contained table. The pre-chosen partition key and
+    scoped queries are what make the 6 months enough.
+
     </details>
 
 
 ## 18. Exercises
 
 1. **Break the ring's boundary.** In `HashRing.lookup_hash` (`hashing.py`) change `bisect_right`
-   to `bisect_left`. Predict which check fails before you run `partition_check.py`. (The
-   lookup-vs-linear-scan check: the 20 probes that sit exactly on a token now go to that token's
-   node instead of the next one. Two clients with different conventions would disagree.)
+   to `bisect_left`. Predict which check fails before you run `partition_check.py`.
+   <details><summary>Observed</summary>
+
+   The lookup-vs-linear-scan check: the 20 probes that sit exactly on a token now go to that
+   token's node instead of the next one. Two clients with different conventions would disagree.
+
+   </details>
 2. **Break minimal rebalancing.** In `rebalance.targets` sort by `current.get(n, 0)` ascending
    instead of descending (give the extra partitions to the emptiest nodes). Which check fails and
    by how many moves? Explain why the result is still balanced but no longer minimal.
-3. **Break Snowflake.** In `Snowflake.next_id` delete the `if self.seq == 0:` wait. Predict the
-   failing check and the number of duplicates in the 1M-ID run (hint: 6,000 calls per ms vs a
-   4,096 sequence space).
+   <details><summary>Observed</summary>
+
+   "fixed partitions: balanced and moves == brute-force minimum" fails: 12,302 partition moves
+   over the 240 membership changes instead of the minimal 12,144 (158 extra). Every node still
+   ends within one partition of the mean, but the P mod N extra slots now go to the emptiest
+   nodes, so the fullest nodes must each give away one more partition than necessary.
+
+   </details>
+3. **Break Snowflake.** In `Snowflake.next_id` delete the `if self.seq == 0:` wait (both lines).
+   Predict the failing check and the number of duplicates in the 1M-ID run (hint: 6,000 calls per
+   ms vs a 4,096 sequence space).
+   <details><summary>Observed</summary>
+
+   "Snowflake: 1M IDs strictly increasing" fails with **316,059 duplicate IDs** (and only the 2
+   waits caused by the clock steps): each millisecond issues 6,000 IDs, the sequence wraps after
+   4,096, so ~1,904 IDs per ms repeat, over ~166 ms.
+
+   </details>
 4. **Bounded-load consistent hashing.** Implement Mirrokni, Thorup and Zadimoghaddam's
    "consistent hashing with bounded loads": a key walks clockwise past nodes already at
    $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$. Measure max/mean and keys moved on resize for
@@ -1484,10 +1640,31 @@ Answer each one out loud in under two minutes, then open the answer.
     yearly growth, an EU data-residency requirement. Choose the partition key, the logical shard
     count, the directory, whale placement and the migration plan from the current single
     Postgres. One page, using the templates in [`../principal/`](../principal/).
+
+    Success criteria:
+    - Partition key justified by the access patterns (every hot query scoped by it) and the
+      cross-tenant queries named with where they go instead (warehouse via CDC).
+    - Logical shard count with arithmetic: largest planned shard size, years of 20% growth
+      ($1.2^5 \approx 2.5\times$ in five years), and a move time per shard within 2× of your
+      copy-rate assumption.
+    - Whale placement and the blast radius of one shard or cell failing (tenants and % of
+      revenue affected).
+    - EU residency enforced by the directory, with what happens when an EU tenant's shard fails.
+    - Migration plan with verification (checksums, shadow reads) and a rollback path (reverse
+      replication) at every step.
 12. **Design: an ID service for payments.** 64-bit IDs, 3 regions, 200k IDs/s peak, IDs must be
     k-sorted and must never repeat, even through a region failover. Choose the layout, worker-id
     leasing, clock-step policy and capacity math; compare with UUIDv7. Then check your answer
     against [`../interviews/04-unique-id-generator.md`](../interviews/04-unique-id-generator.md).
+
+    Success criteria:
+    - Bit layout sums to 63 usable bits and shows the arithmetic: epoch lifetime in years, IDs
+      per ms per worker, and workers needed for 200k/s with headroom.
+    - Worker-id leasing survives a region failover with no id reuse (lease TTL plus the maximum
+      tolerated clock step before reuse).
+    - Clock-step policy states the threshold between "wait" and "refuse" and what callers see.
+    - Names the trade-off against UUIDv7 (64 vs 128 bits, coordination vs none).
+    - Scores >= 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
 ## 19. Resources
 

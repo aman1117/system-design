@@ -10,8 +10,9 @@ What it builds:
   - hedged requests: if the first copy hasn't answered after delay d, send a second copy to
     another replica and take whichever finishes first. Cheap model (independent copies) and a
     cluster model with real queues, where the extra load of hedging feeds back into latency:
-    near saturation, hedges slow the servers, which triggers more hedges (a hedge storm),
-    unless a hedge budget caps them;
+    near saturation, hedges slow the servers, which triggers more hedges (a hedge storm): the
+    effective load rho_eff = util x (1 + hedges per request) exceeds 1, there is no steady state
+    and every percentile grows with the length of the run, unless a hedge budget caps them;
   - the negative control used by the check: estimating p99 from the mean.
 
 Run:
@@ -79,12 +80,17 @@ def hedged_sim(leaf, delay: float, trials: int, seed: int):
 
 
 def cluster_sim(n_servers: int, util: float, service: Dist, n_requests: int, seed: int,
-                hedge_delay=None, budget=None, warmup: float = 0.05):
+                hedge_delay=None, budget=None, warmup: float = 0.05, windows: int = 0):
     """N FCFS servers, Poisson arrivals at `util` of total capacity, each request sent to a random
     server. With hedging, a copy goes to a different random server if the first copy has not
     finished `hedge_delay` after arrival. Copies are NOT cancelled, so hedges add real load.
     `budget` caps hedges at that fraction of requests seen so far (a token-bucket-style hedge budget).
-    Events are processed in time order, so assigning a copy to a server is exact FCFS."""
+    Events are processed in time order, so assigning a copy to a server is exact FCFS.
+
+    The offered load including hedges is rho_eff = util * (1 + extra). If rho_eff > 1 there is no
+    steady state: the backlog, and every percentile, grows with the length of the run. With
+    `windows` = k > 0 the result also holds, per k equal slices of the arrivals, the mean latency,
+    the hedge fraction and rho_eff, so you can watch the backlog grow inside one run."""
     rng = random.Random(seed)
     lam = util * n_servers / service.mean
     free = [0.0] * n_servers
@@ -94,6 +100,7 @@ def cluster_sim(n_servers: int, util: float, service: Dist, n_requests: int, see
         events.append((t, 0, i))
     heapq.heapify(events)
     arrival, first_server, done = [0.0] * n_requests, [0] * n_requests, [0.0] * n_requests
+    hedged = [False] * n_requests
     hedges = 0
 
     def assign(server, now):
@@ -115,12 +122,22 @@ def cluster_sim(n_servers: int, util: float, service: Dist, n_requests: int, see
             other = rng.randrange(n_servers - 1)
             other += other >= first_server[i]
             hedges += 1
+            hedged[i] = True
             done[i] = min(done[i], assign(other, now))
     skip = int(n_requests * warmup)
     lat = sorted(d - a for d, a in zip(done[skip:], arrival[skip:]))
-    return {"p50": percentile(lat, 50), "p95": percentile(lat, 95), "p99": percentile(lat, 99),
-            "p999": percentile(lat, 99.9), "mean": sum(lat) / len(lat),
-            "extra": hedges / n_requests}
+    out = {"p50": percentile(lat, 50), "p95": percentile(lat, 95), "p99": percentile(lat, 99),
+           "p999": percentile(lat, 99.9), "mean": sum(lat) / len(lat),
+           "extra": hedges / n_requests, "rho_eff": util * (1 + hedges / n_requests)}
+    if windows:
+        size = n_requests // windows
+        out["window_end_s"], out["window_mean"], out["window_rho_eff"] = [], [], []
+        for w in range(windows):
+            lo, hi = w * size, (w + 1) * size
+            out["window_end_s"].append(arrival[hi - 1] / 1000)
+            out["window_mean"].append(sum(done[j] - arrival[j] for j in range(lo, hi)) / size)
+            out["window_rho_eff"].append(util * (1 + sum(hedged[lo:hi]) / size))
+    return out
 
 
 def naive_p99_from_mean(samples) -> float:
@@ -164,16 +181,30 @@ def main() -> None:
               f"p99.9 {percentile(lat, 99.9):7.1f} ms   extra requests {extra:.1%}")
 
     print("\n4. Hedging in a cluster with queues (20 servers, lognormal service cv = 2, E[S] = 1 ms)")
-    print("   hedge delay = the no-hedge p95 at that load; 'budget' caps hedges at 5% of requests")
+    print("   hedge delay = the no-hedge p95 at that load; 'budget' caps hedges at 5% of requests;")
+    print("   rho_eff = utilization x (1 + hedges per request), measured on the last tenth of the run")
     svc = lognormal(1.0, 2.0)
-    for util in (0.3, 0.5, 0.7, 0.85):
+    for util in (0.3, 0.5, 0.7, 0.75, 0.85):
         b = cluster_sim(20, util, svc, 60_000, seed=3)
-        h = cluster_sim(20, util, svc, 60_000, seed=3, hedge_delay=b["p95"])
+        h = cluster_sim(20, util, svc, 60_000, seed=3, hedge_delay=b["p95"], windows=10)
         g = cluster_sim(20, util, svc, 60_000, seed=3, hedge_delay=b["p95"], budget=0.05)
-        print(f"   util {util:.0%}: p99 {b['p99']:5.1f} ms | hedged {h['p99']:6.1f} ms "
-              f"(+{h['extra']:.0%} load) | hedged + budget {g['p99']:5.1f} ms (+{g['extra']:.0%})")
+        late = h["window_rho_eff"][-1]
+        hedged = (f"{h['p99']:7.1f} ms" if late < 1 else
+                  f"unbounded (p99 {h['p99']:,.0f} ms and growing)")
+        print(f"   util {util:.0%}: p99 {b['p99']:5.1f} ms | hedged {hedged} "
+              f"(+{h['extra']:.0%} load, rho_eff {late:.2f}) | "
+              f"hedged + budget {g['p99']:5.1f} ms (+{g['extra']:.0%})")
 
-    print("\n5. Negative control: estimating p99 from averages (leaf with 2% slow mode)")
+    print("\n5. The hedge storm has no steady state: util 85%, hedge at a fixed 43.6 ms (the no-hedge")
+    print("   p95 of a 60k-request run), no budget. Longer run = bigger backlog = higher p99")
+    for n in (20_000, 60_000, 120_000, 240_000):
+        h = cluster_sim(20, 0.85, svc, n, seed=3, hedge_delay=43.6)
+        g = cluster_sim(20, 0.85, svc, n, seed=3, hedge_delay=43.6, budget=0.05)
+        print(f"   {n:>7,} requests ({n / 17_000:4.1f} s simulated): p99 {h['p99']:7,.0f} ms, "
+              f"rho_eff {h['rho_eff']:.2f} | with budget p99 {g['p99']:5.1f} ms, "
+              f"rho_eff {g['rho_eff']:.2f}")
+
+    print("\n6. Negative control: estimating p99 from averages (leaf with 2% slow mode)")
     s = base
     print(f"   true p99 {percentile(s, 99):.0f} ms; 'p99 ~ mean' says {naive_p99_from_mean(s):.0f} ms;"
           f" normal approximation says {normal_p99(s):.0f} ms")

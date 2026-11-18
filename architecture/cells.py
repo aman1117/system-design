@@ -91,6 +91,10 @@ class Plan:
 
 GLOBAL = Plan("all at once", [1.0], 0.0)
 WAVES = Plan("waves 1/2/4/6/7 cells, 60 min bake", [1 / 20, 2 / 20, 4 / 20, 6 / 20, 7 / 20], 60)
+# A shared fleet rolled out by HOSTS: the weights are shares of hosts, i.e. of requests.
+# Every tenant's requests are spread over all hosts, so every exposed wave touches every
+# tenant; expected_blast() then gives the expected share of requests exposed, not tenants.
+HOST_WAVES = Plan("waves 1/4/15/80% of hosts, 60 min bake", [0.01, 0.04, 0.15, 0.80], 60)
 
 
 def expected_blast(plan: Plan, mean_detect: float, rollback: float) -> Tuple[float, float]:

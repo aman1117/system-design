@@ -20,6 +20,14 @@ broken variant (a negative control) that must FAIL the same test.
   6. abuse: k-anonymity lookups == brute force and reveal only prefixes; which defence layer
      stops credential stuffing (and which one does nothing)
   7. tenant isolation: scoped queries == brute force; string-built filters leak; RLS holds
+  8. federation: legitimate SSO logins map to (tenant, issuer, subject); signature wrapping,
+     tampering, wrong audience/recipient, expiry, replay and another tenant's IdP rejected,
+     while a naive ACS falls for wrapping and email linking (negative control); SCIM ends
+     access within the push delay, JIT leaves orphans with live access (negative control)
+  9. degraded security plane: stale-if-error survives a JWKS outage, fail-open accepts
+     forgeries (negative control); revocation honoured at most TTL (+ stale while down); key
+     rollover fails exactly when the publish lead or the removal delay is too short; DEK cache
+     == request-log reference; CA-outage expiry == the closed form
 
 PBKDF2 runs with 1,000 iterations here instead of 600,000: the check proves the LOGIC
 (formats, salts, upgrades), which does not depend on the work factor, and must finish in seconds.
@@ -29,13 +37,16 @@ Run:
 """
 from __future__ import annotations
 
+import copy
 import math
 import random
 import time
 
 import abuse
 import audit_log as al
+import degraded as dg
 import envelope as env
+import federation as fed
 import passwords as pw
 import rls
 import tokens as tk
@@ -191,7 +202,7 @@ def check_tokens():
     report("refresh rotation: reusing an old token revokes the whole family",
            (s1, s_reuse, s_after) == ("ok", "reuse_detected", "revoked"),
            "the thief's AND the victim's newest token die together")
-    hours = {m: [tk.theft_simulation(m, s) for s in range(40)]
+    hours = {m: [tk.theft_simulation(m, s) for s in range(200)]
              for m in ("static", "rotate", "rotate+reuse")}
     mean = {m: sum(v) / len(v) for m, v in hours.items()}
     report("negative control: without reuse detection the newer token in the chain survives",
@@ -269,7 +280,7 @@ def check_zanzibar():
     report("Expand (userset trees, flattened) == brute force", exp_mis == 0,
            "viewer and member sets identical")
     report("cached Check returns the same answers (tainted cycle results never cached)",
-           cache_mis == 0 and hits > 0, f"{hits:,} cache hits, 0 wrong")
+           cache_mis == 0 and hits > 0, f"{hits:,} cache hits, {cache_mis} wrong")
     report("Leopard index (MEMBER2GROUP x GROUP2GROUP) == Check for group#member",
            leo_mis == 0, f"{leo_n:,} membership questions, one set intersection each")
     report("snapshot reads: Check at an old version == brute force at that version",
@@ -313,15 +324,16 @@ def check_envelope():
     key, nonce, msg, aad = rb(32), rb(16), b"amount=100;to=alice;memo=rent!!!!!!!!!!", b"p/1"
     sealed = env.seal(key, nonce, msg, aad)
     detected, flips = 0, 0
-    for byte in range(len(sealed)):
-        for bit in range(8):
-            bad = bytearray(sealed)
-            bad[byte] ^= 1 << bit
-            flips += 1
-            try:
-                env.open_(key, nonce, bytes(bad), aad)
-            except env.InvalidTag:
-                detected += 1
+    for target in (sealed, env.seal(key, nonce, b"ok", aad)):
+        for byte in range(len(target)):
+            for bit in range(8):
+                bad = bytearray(target)
+                bad[byte] ^= 1 << bit
+                flips += 1
+                try:
+                    env.open_(key, nonce, bytes(bad), aad)
+                except env.InvalidTag:
+                    detected += 1
     others = 0
     for k2, n2, a2 in ((rb(32), nonce, aad), (key, rb(16), aad), (key, nonce, b"p/2")):
         try:
@@ -546,6 +558,134 @@ def check_rls():
            f"without RLS {forgot_leaks}/300 leak, with RLS 0/300")
 
 
+def check_federation():
+    print("\n8. Enterprise federation: SAML-style assertions, per-tenant IdPs, SCIM vs JIT")
+    sp, idp_a, idp_b = fed.build_world(seed=5)
+    now = 1_700_000_000.0
+    rng = random.Random(8)
+    good = 0
+    for i in range(20):
+        tenant, idp, dom = (("acme", idp_a, "acme.com"),
+                            ("mallory-inc", idp_b, "mallory.io"))[i % 2]
+        rid = sp.start_login(tenant)
+        resp = idp.issue(f"u{i}", f"user{i}@{dom}", ["staff"], sp.entity_id, sp.acs_url, rid,
+                         now + rng.uniform(0, 100))
+        ok, _, key = sp.acs(resp, now + 120)
+        good += ok and key == (tenant, idp.issuer, f"u{i}") \
+            and sp.accounts[key]["email"] is not None
+    report("legitimate SSO logins land on (tenant, issuer, subject) accounts",
+           good == 20, f"{good}/20 across two tenants, emails kept only for verified domains")
+
+    def fresh(tenant, idp, subject, email, **over):
+        rid = sp.start_login(tenant)
+        resp = idp.issue(subject, email, ["staff"], sp.entity_id, sp.acs_url, rid, now)
+        resp["assertions"][0].update(over)
+        if over:
+            resp["signature"]["value"] = idp.key.sign(fed.canonical(resp["assertions"][0]))
+        return resp
+
+    rid = sp.start_login("acme")
+    ceo = idp_a.issue("u-ceo", "ceo@acme.com", ["admins"], sp.entity_id, sp.acs_url, rid, now)
+    sp.acs(copy.deepcopy(ceo), now)
+    mine = fresh("acme", idp_a, "u-mal", "mal@acme.com")
+    tampered = fresh("acme", idp_a, "u-t", "t@acme.com")
+    tampered["assertions"][0]["groups"] = ["admins"]
+    rid = sp.start_login("acme")
+    other_idp = idp_b.issue("u-ceo", "ceo@acme.com", ["admins"], sp.entity_id, sp.acs_url, rid,
+                            now)
+    attacks = {
+        "signature wrapping": fed.wrap_attack(mine, "u-ceo", "ceo@acme.com", ["admins"]),
+        "tampered groups": tampered,
+        "wrong audience": fresh("acme", idp_a, "u1", "a@acme.com", audience="https://other"),
+        "wrong recipient": fresh("acme", idp_a, "u1", "a@acme.com", recipient="https://evil/acs"),
+        "expired": fresh("acme", idp_a, "u1", "a@acme.com", not_on_or_after=now - 3600),
+        "replayed": copy.deepcopy(ceo),
+        "unsolicited": fresh("acme", idp_a, "u1", "a@acme.com", in_response_to="req-forged"),
+        "another tenant's IdP": other_idp,
+    }
+    rejected = {name: not sp.acs(copy.deepcopy(r), now)[0] for name, r in attacks.items()}
+    report("safe ACS rejects every forged, misdirected, stale or replayed assertion",
+           all(rejected.values()), ", ".join(k for k, v in rejected.items() if v))
+    sp2, a2, b2 = fed.build_world(seed=5)
+    rid = sp2.start_login("acme")
+    sp2.acs(a2.issue("u-ceo", "ceo@acme.com", ["admins"], sp2.entity_id, sp2.acs_url, rid, now),
+            now)
+    rid = sp2.start_login("acme")
+    mine2 = a2.issue("u-mal", "mal@acme.com", ["staff"], sp2.entity_id, sp2.acs_url, rid, now)
+    xsw = fed.naive_acs(sp2, fed.wrap_attack(mine2, "u-ceo", "ceo@acme.com", ["admins"]), now)
+    rid = sp2.start_login("mallory-inc")
+    cross = fed.naive_acs(sp2, b2.issue("u-x", "ceo@acme.com", ["admins"], sp2.entity_id,
+                                        sp2.acs_url, rid, now), now)
+    target = ("acme", a2.issuer, "u-ceo")
+    report("negative control: the naive ACS logs attackers in as acme's CEO",
+           xsw[2] == target and cross[2] == target,
+           "signature wrapping AND an email claim from another tenant's IdP both succeed")
+    report("home-realm discovery routes only verified domains",
+           sp.discover("x@acme.com") == "acme" and sp.discover("x@mallory.io") == "mallory-inc"
+           and "acme.com" in sp.tenants["mallory-inc"].claimed
+           and "acme.com" not in sp.tenants["mallory-inc"].verified,
+           "mallory-inc claimed acme.com without the DNS proof: ignored")
+    scim = fed.lifecycle_simulation("scim", seed=3)
+    jit = fed.lifecycle_simulation("jit", seed=3)
+    report("SCIM deprovisioning: no orphans, access ends within the push delay",
+           scim["orphans"] == 0 and scim["max_h"] <= 40 / 60 and scim["leavers"] > 50,
+           f"{scim['leavers']} leavers, worst {scim['max_h'] * 60:.0f} min after termination")
+    report("negative control: JIT-only provisioning leaves orphaned accounts with live access",
+           jit["orphans"] == jit["leavers"] and jit["over_1h"] > 0.9 * jit["leavers"],
+           f"{jit['orphans']} orphans, {jit['over_1h']} still in 1 h later "
+           f"({jit['via_token']} via API tokens), worst {jit['max_h'] / 24:.0f} days")
+
+
+def check_degraded():
+    print("\n9. When the security plane fails: bounded staleness, rollover, KMS and CA outages")
+    six = 6 * 3600.0
+    closed = dg.verifier_outage(0, 0, False, six)
+    swr = dg.verifier_outage(3600, 86400, False, six)
+    opened = dg.verifier_outage(0, 0, True, six)
+    report("JWKS outage: stale-if-error keeps verifying; no cache rejects every request",
+           swr["rejected_legit"] == 0 and swr["forged_accepted"] == 0
+           and closed["rejected_legit"] == closed["legit_in_outage"] > 0,
+           f"6 h outage: {swr['rejected_legit']} vs {closed['rejected_legit']}/"
+           f"{closed['legit_in_outage']} legit requests rejected")
+    report("negative control: failing OPEN accepts forged tokens",
+           opened["forged_accepted"] > 0, f"{opened['forged_accepted']} forgeries accepted")
+    rows, ok = [], True
+    for ttl, stale in ((60.0, 0.0), (60.0, 3600.0), (300.0, 900.0)):
+        up = dg.revocation_staleness(ttl, stale, False, trials=100)
+        down = dg.revocation_staleness(ttl, stale, True, trials=100)
+        ok &= up <= ttl and down <= ttl + stale and (stale == 0 or down > ttl)
+        rows.append(f"TTL {ttl:.0f}/stale {stale:.0f}: {up:.0f} s up, {down:.0f} s down")
+    report("a revoked permission is honoured at most TTL (source up) or TTL + stale (down)",
+           ok, "; ".join(rows))
+    agree, cells = True, 0
+    for lead in (0, 1800, 3600):
+        for remove in (600, 3600, 7200):
+            for refetch in (False, True):
+                fails = dg.key_rollover(3600, lead, remove, 3600, refetch, verifiers=15)
+                expect = (lead < 3600 and not refetch) or remove < 3600
+                agree &= (fails > 0) == expect
+                cells += 1
+    report("key rollover fails iff (lead < cache TTL and no refetch) or removal < token life",
+           agree, f"{cells} (lead, removal, refetch) cells, TTL 1 h, tokens 1 h")
+    swr_k, ttl_k = dg.kms_outage(300, 6 * 3600), dg.kms_outage(3600, 0)
+    none_k = dg.kms_outage(0, 0)
+    report("KMS outage: DEK cache serves exactly the reads the log says it can",
+           swr_k["served"] == swr_k["reference"] and ttl_k["served"] == ttl_k["reference"]
+           and swr_k["served"] > 0.99 * swr_k["reads"] and ttl_k["served"] < 0.25 * ttl_k["reads"]
+           and none_k["served"] == 0,
+           f"4 h outage: stale-if-error {swr_k['served'] / swr_k['reads']:.1%}, TTL 1 h "
+           f"{ttl_k['served'] / ttl_k['reads']:.1%}, no cache 0%")
+    worst = 0.0
+    for life in (1.0, 24.0, 2160.0):
+        for frac in (0.25, 0.5, 0.75, 1.0, 1.5):
+            for r in (0.5, 2 / 3):
+                d = frac * life
+                worst = max(worst, abs(dg.cert_expiry_fraction(d, life, r, fleet=4000)
+                                       - dg.cert_expiry_formula(d, life, r)))
+    report("CA outage: fleet expiry == max(0, D - (1 - r) L) / (r L)", worst < 0.03,
+           f"30 (D, L, r) cells, worst |sim - formula| = {worst:.3f}")
+
+
 def main():
     t0 = time.time()
     check_passwords()
@@ -555,6 +695,8 @@ def main():
     check_audit_log()
     check_abuse()
     check_rls()
+    check_federation()
+    check_degraded()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Security check", "PASSED" if ok else "FAILED")

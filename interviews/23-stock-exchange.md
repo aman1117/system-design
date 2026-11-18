@@ -73,6 +73,7 @@ message, 40 B per market data message.
 | Input journal | 500 M x 100 B | **50 GB/day**; peak 100 MB/s |
 | Output journal (acks, fills, book events) | ~2x input | ~100 GB/day |
 | Resting orders | 8,000 x 5,000 = 40 M x 64 B | **2.6 GB** (+ ~0.6 GB order-id index) |
+| Used-ClOrdID sets (sequenced dedupe, section 3) | up to 500 M x ~24 B | **~12 GB by the close**, in RAM; one hash probe (~100 ns cache miss) per order |
 | One hot book | 50,000 orders x 64 B | **3.2 MB: fits in L3 cache** |
 | Full-day replay | 500 M msgs / ~2–5 M msgs/s (no I/O, one thread) | **100–250 s** |
 | Market data | ~1.5 events per message x 1 M x 40 B | **60 MB/s peak per feed** |
@@ -122,7 +123,12 @@ struct NewOrder {          /* 48 bytes on the wire                     */
 - **Session layer:** every message carries a session sequence number (FIX `34=MsgSeqNum`); after a
   reconnect the client requests a resend from its last seen number, and duplicates are detected by
   sequence number. **ClOrdID** must be unique per session per day: a resubmitted order with a used
-  ClOrdID is rejected, so a client unsure whether an order arrived can safely resend.
+  ClOrdID is rejected, so a client unsure whether an order arrived can safely resend. That promise
+  survives a gateway crash only if the set of used ClOrdIDs is **sequenced state**: the partition's
+  engine checks `(session, ClOrdID)` against a per-day set that is built from the input journal,
+  included in snapshots and therefore rebuilt identically by replay and on the standby (section 5).
+  A resend of a lost order carries the same symbol, so it reaches the same partition and is caught
+  (reusing a ClOrdID on another symbol is a client bug, not a duplicate execution).
 - **Responses:** an ack (or reject with reason: risk limit, price collar, halted, unknown symbol),
   then fills as they happen.
 - **Throttles:** per-session message rate limits (token bucket,
@@ -143,11 +149,15 @@ approval, and every admin action enters the system **as a sequenced message**.
 
 ```text
 Order      { order_id u64, symbol u32, side u8, price_ticks i64, orig_qty u32, leaves_qty u32,
-             member u32, session u32, client_order_id u64, seq u64, tif u8, prev*, next* }
+             member u32, session u32, client_order_id u64, stp_key u32, seq u64, tif u8, prev*, next* }
 PriceLevel { price_ticks i64, total_qty u64, count u32, head*, tail* }   // FIFO by seq
 Book       { bids[]: PriceLevel by tick offset, asks[]: same,
              best_bid_idx, best_ask_idx, orders: hash map order_id -> Order*, status }
+UsedIds    { per partition, per day: hash set of (session, client_order_id) }   // ClOrdID dedupe
 ```
+
+`UsedIds` holds at most one entry per inbound message (FIX cancels and replaces carry their own
+ClOrdID): 500 M x ~24 B ≈ 12 GB/day across all partitions, cleared at the start of each day.
 
 **On disk and downstream:**
 
@@ -155,7 +165,7 @@ Book       { bids[]: PriceLevel by tick offset, asks[]: same,
 |---|---|---|---|
 | Input journal | Every sequenced inbound message | `(partition, seq)` | The source of truth; replay input |
 | Output journal | Acks, fills, book events | `(partition, out_seq)` with `input_seq` | Audit; market data recovery |
-| Snapshots | Serialized books + risk state + session state at `seq` | `(partition, seq)` | Bound replay time |
+| Snapshots | Serialized books + risk state + used ClOrdIDs + session state at `seq` | `(partition, seq)` | Bound replay time |
 | Trades store (relational/columnar) | `trades(trade_id, symbol, price, qty, buy_order, sell_order, buy_member, sell_member, seq, ts)` | `trade_id`, index `(symbol, ts)` | Clearing, surveillance, reporting |
 | Reference data | Symbols, tick sizes, lot sizes, price bands, member limits | `symbol_id`, `member_id` | Loaded before the open; changes intraday only as sequenced messages |
 
@@ -177,7 +187,7 @@ the output journal, like a projection in [`architecture/event_sourcing.py`](../a
 flowchart LR
     M["Member firms<br/>colocated"] --> GW["Order gateways<br/>sessions, parse, throttle"]
     GW --> RISK["Stateless risk<br/>price collars, max qty"]
-    RISK --> SEQ["Sequencer<br/>global seq, timestamp"]
+    RISK --> SEQ["Sequencer<br/>per-partition seq, timestamp"]
     SEQ --> JRN[("Input journal<br/>replicated")]
     SEQ --> ME1["Matching engine<br/>partition 1, one thread"]
     SEQ --> ME2["Matching engine<br/>partition N, one thread"]
@@ -195,8 +205,12 @@ flowchart LR
     JRN -->|"async"| DR["DR site<br/>journal replica"]
 ```
 
-- **Gateways** terminate sessions, parse, check session sequence numbers and ClOrdID uniqueness,
-  apply throttles, and normalize to the internal binary format.
+- **Gateways** terminate sessions, parse, check session sequence numbers, apply throttles, and
+  normalize to the internal binary format. They keep no state the market depends on: ClOrdID
+  uniqueness is enforced inside the partition's engine (section 3), so a backup gateway needs
+  nothing from a dead one, and the session's sequence numbers and order statuses are rebuilt from
+  the input and output journals before the session reopens. A gateway-only ClOrdID cache would forget on a
+  crash, and a member's resend after failover would execute twice.
 - **Pre-trade risk** is split by whether it has state. Stateless checks (price collars around a
   reference price, max quantity and notional per order) run before the sequencer, where they can be
   parallel and lose nothing on a crash. **Stateful** checks (a member's open exposure against its
@@ -228,7 +242,7 @@ sequenceDiagram
     participant E as Matching engine
     participant P as Publishers
     C->>G: NewOrder buy 500 XYZ at 100.05, ClOrdID 7781
-    G->>G: session seq ok, ClOrdID unused, throttle ok
+    G->>G: session seq ok, throttle ok
     G->>R: normalized order
     R->>R: collar ok, max quantity and notional ok
     R->>S: order
@@ -236,7 +250,8 @@ sequenceDiagram
     S->>B: replicate seq 88,412,907
     B-->>S: ack, in memory
     S->>E: seq 88,412,907
-    E->>E: member credit slice ok, best ask 100.04 has 300, fill 300, rest 200 at 100.05
+    E->>E: ClOrdID unused for session, credit slice ok, no self-match
+    E->>E: best ask 100.04 has 300, fill 300, rest 200 at 100.05
     E->>P: Executed 300 at 100.04, AddOrder 200 at 100.05
     P->>G: ack and fill reports for both sides
     P->>P: multicast book events after replication confirmed
@@ -260,6 +275,10 @@ def match_buy(book, order):
         level = book.best_ask
         while order.leaves > 0 and level.head is not None:
             resting = level.head
+            if order.stp_key and resting.stp_key == order.stp_key:   # self-trade prevention
+                if apply_stp(book, order, resting):    # mode on the order; True: incoming canceled
+                    break
+                continue                               # resting canceled or decremented
             qty = min(order.leaves, resting.leaves)
             emit_trade(price=level.price, qty=qty, buy=order, sell=resting)   # resting price
             order.leaves -= qty
@@ -295,6 +314,19 @@ the last bit between two machines and break determinism.
 **Cancel/replace priority rule:** reducing quantity keeps time priority; increasing quantity or
 changing price loses it (cancel + new order at the tail). It must be in the spec because members'
 strategies depend on it.
+
+**Self-trade prevention (STP).** A firm running several strategies can send a buy that would match
+its own resting sell. That trade changes no beneficial ownership, prints volume that never happened
+and can look like a wash trade to surveillance (section 9), so venues let members tag orders with an
+STP key (member, account or a member-chosen group) and pick what happens when the incoming order
+would match a resting order with the same key: **cancel newest** (cancel the incoming remainder),
+**cancel oldest** (cancel the resting order and keep matching), **cancel both**, or **decrement**
+(reduce both by the smaller quantity, no trade printed). CME Globex's self-match prevention, for
+example, cancels the resting or the aggressing order per the order's instruction (resting by
+default); other venues also offer cancel-both or decrement. Two design consequences: the check runs **inside** the
+deterministic engine at the moment of the match (`apply_stp` above), because only there is the
+resting order known, and the STP key and mode travel in the sequenced order, so replay and the
+standby make the same decision. Cost: one integer comparison per match step.
 
 ### 6.2 The sequencer and deterministic replay
 
@@ -425,7 +457,7 @@ mean two orders of arrival, which is two markets.
 | Matching engine crash | Heartbeats, sequence stalls | Standby at the same sequence takes over with a new epoch | Sub-second to seconds pause |
 | Sequencer crash | Control-plane heartbeats | Standby sequencer promoted; epoch fencing | Seconds; sessions resend |
 | Network partition between primary and standby | Replication acks stop | Primary halts accepting rather than run un-replicated; control plane decides | Brief halt, no divergence |
-| Gateway crash | Session drop | Members reconnect to a backup gateway; session seq + ClOrdID dedupe resends | Seconds for those members |
+| Gateway crash | Session drop | Members reconnect to a backup gateway; it rebuilds session state from the journals, and the engine's sequenced ClOrdID set rejects duplicate resends | Seconds for those members |
 | Market data packet loss | Sequence gaps | A/B arbitration; retransmission; snapshot channel | None or brief for one subscriber |
 | Runaway algorithm at a member | Message rates, position growth | Per-session throttles, credit limits, **member kill switch** (cancel all, block new) | Contained to that member |
 | Erroneous price (fat finger) | Price collars | Reject outside the band; LULD-style pauses; erroneous-trade rules | Order rejected |
@@ -447,7 +479,8 @@ safety and replay-based release testing apply to exchanges as much as anywhere
 - **Fairness as security:** no privileged paths, identical cable lengths, feed published to all
   simultaneously; any member-specific latency advantage is a regulatory problem.
 - **Market abuse surveillance** (spoofing, layering, wash trades) runs on the output journal
-  asynchronously; replay makes investigations exact.
+  asynchronously; replay makes investigations exact. Self-trade prevention (section 6.1) stops
+  accidental self-matches at the source, so surveillance sees mostly intentional patterns.
 - **Confidentiality:** order identities are not in the public feed (only anonymous order
   references); drop copies are per member.
 - **Regulatory controls:** in the US, broker-dealers with market access must have pre-trade risk
@@ -515,7 +548,7 @@ guarantees (shared hosts, variable network paths).
 5. **Risk controls are the blast-radius tool.** Per-member kill switches, credit slices and price
    collars contain a runaway client the way cells contain a bad deploy.
 6. **Draw the line at state, not at component.** Anything whose state can change whether an order
-   trades (credit used, halts, reference data, kill switches) belongs on the sequenced,
+   trades (credit used, halts, reference data, kill switches, used ClOrdIDs, self-trade keys) belongs on the sequenced,
    deterministic side of the line; stateless validation can sit in front, in parallel. Otherwise a
    failover replays the book but not the state that admitted the orders, and outcomes change.
 7. **Capacity is bought for messages that never trade.** With ~2% of messages trading, 98% of the
@@ -533,6 +566,8 @@ guarantees (shared hosts, variable network paths).
 - Market data via unicast to every subscriber.
 - Active-active matching of one symbol in two regions.
 - No kill switch, no price collars, no per-session throttles.
+- ClOrdID dedupe only in gateway memory (a gateway failover turns a resend into a second order);
+  no self-trade prevention.
 
 ## 14. Follow-up questions
 
@@ -566,7 +601,9 @@ guarantees (shared hosts, variable network paths).
 
    On reconnect, session sequence numbers tell both sides what was received and they replay gaps.
    If the member resends the order, its ClOrdID was already used today, so it is rejected as a
-   duplicate and the original's status is reported.
+   duplicate and the original's status is reported. This holds even if the gateway that received
+   the original died: the used-ClOrdID set lives in the partition's engine as sequenced,
+   snapshotted state, not in gateway memory.
 
    </details>
 5. A market sell order arrives when the bid side is thin. What happens?

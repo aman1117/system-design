@@ -28,7 +28,7 @@ MODULES = ["estimation", "networking", "api_design",
            "reliability", "observability", "security",
            "probabilistic", "search_geo", "blob_storage",
            "architecture", "principal"]
-SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "out", "node_modules"}
+SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "out", "node_modules", "mine"}
 PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|lorem ipsum)\b", re.IGNORECASE)
 LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 IMG_TAG = re.compile(r"<img[^>]+src=\"([^\"]+)\"")

@@ -6,13 +6,15 @@ row vs column scans, Bitcask merge thresholds, durability vs fsync policy, and t
 RUM trade-off across all engines. Deterministic; ~1 minute.
 
 Run:
-    python storage_engines/make_figures.py
+    python storage_engines/make_figures.py            all figures
+    python storage_engines/make_figures.py recovery   only fig_recovery (any fig_<name>)
 """
 from __future__ import annotations
 
 import math
 import os
 import random
+import sys
 import time
 
 import matplotlib
@@ -28,6 +30,7 @@ from compare import run_all  # noqa: E402
 from disk import SimDisk  # noqa: E402
 from log_kv import LogKV  # noqa: E402
 from lsm import LSMTree  # noqa: E402
+from aries import crash_test  # noqa: E402
 from storage_check import crash_trial  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -415,9 +418,78 @@ def _lost_since_ack(rng, seed, kw) -> int:
     return sum(1 for k, v in model.items() if db.get(k) != v)
 
 
+# ------------------------------------------------------------------ 9. ARIES recovery
+RECOVERY_VARIANTS = [
+    ("ARIES (all ingredients)", {}),
+    ("no undo (redo-only)", dict(undo=False)),
+    ("no redo (undo-only)", dict(redo=False)),
+    ("redo ignores pageLSN", dict(page_lsn_check=False)),
+    ("undo without CLRs", dict(clrs=False)),
+    ("no WAL rule", dict(wal_rule=False)),
+    ("redo from checkpoint", dict(redo_from="checkpoint")),
+]
+
+
+def fig_recovery():
+    trials = 200
+    names, rates = [], []
+    for name, kw in RECOVERY_VARIANTS:
+        wrong = sum(crash_test(s, **kw)["wrong"] > 0 for s in range(trials))
+        names.append(name)
+        rates.append(100.0 * wrong / trials)
+    rows = []
+    for p in (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1):
+        tot = {"analysis_span": 0, "redo_span": 0, "log_span": 0, "crashes": 0}
+        ckpts, max_log = 0, 0.0
+        for s in range(60):
+            o = crash_test(s, rounds=1, steps=1500, ckpt_p=p, recovery_crash_p=0.0,
+                           crash_within=10 ** 9)
+            for k in tot:
+                tot[k] += o[k]
+            ckpts += o["checkpoints"]
+            max_log += o["max_log"] / 60
+        written = tot["log_span"] / tot["crashes"]
+        interval = written / max(1.0, ckpts / 60)
+        rows.append((interval, tot["analysis_span"] / tot["crashes"],
+                     tot["redo_span"] / tot["crashes"], max_log, written))
+    fig, ax = plt.subplots(1, 2, figsize=(12.5, 4.8))
+    colors = ["#2ca02c"] + ["#d62728"] * (len(names) - 1)
+    y = np.arange(len(names))[::-1]
+    ax[0].barh(y, rates, color=colors)
+    for yi, r in zip(y, rates):
+        ax[0].text(r + 1, yi, f"{r:g}%", va="center")
+    ax[0].set_yticks(y)
+    ax[0].set_yticklabels(names)
+    ax[0].set_xlim(0, 110)
+    ax[0].set_xlabel(f"% of {trials} crash trials that end with a wrong database")
+    ax[0].set_title("Remove one ingredient: recovery breaks\n(3 power cuts per trial, recovery "
+                    "itself cut at random)")
+    rows.sort()
+    xs = [r[0] for r in rows]
+    ax[1].plot(xs, [r[1] for r in rows], "o-", label="records scanned by analysis")
+    ax[1].plot(xs, [r[2] for r in rows], "s--", label="records scanned by redo (from min recLSN; ~= analysis here)")
+    ax[1].plot(xs, [r[3] for r in rows], "^-", color="#7f7f7f",
+               label="durable log length, peak per run (truncated at checkpoints)")
+    ax[1].axhline(rows[-1][4], color="black", lw=0.8, ls=":",
+                  label=f"records written before the crash (~{rows[-1][4]:.0f})")
+    ax[1].set_xscale("log")
+    ax[1].set_xlabel("log records between fuzzy checkpoints (log scale)")
+    ax[1].set_ylabel("log records")
+    ax[1].set_title("Checkpoints bound recovery work and log size\n(1,500 actions, then a power cut)")
+    ax[1].legend(fontsize=8)
+    ax[1].grid(True, which="both", alpha=0.3)
+    save(fig, "recovery.png")
+    return {n: r for n, r in zip(names, rates)}, [tuple(round(v, 1) for v in r) for r in rows]
+
+
 def main() -> None:
     os.makedirs(IMG, exist_ok=True)
     t0 = time.time()
+    only = sys.argv[1:]
+    if only:
+        for name in only:
+            print(name, globals()["fig_" + name]())
+        return
     for name in os.listdir(IMG):
         if name.endswith(".png"):
             os.remove(os.path.join(IMG, name))
@@ -430,6 +502,7 @@ def main() -> None:
     print("RUM:", {k: {m: round(v, 2) for m, v in r.items()} for k, r in res.items()})
     print("bitcask merges at 50%, threshold -> (space amp, write amp):", fig_bitcask())
     print("durability (lost per crash, fsyncs per 1k writes):", fig_durability())
+    print("recovery (wrong % per variant; checkpoint interval rows):", fig_recovery())
     print(f"done in {time.time() - t0:.0f} s")
 
 

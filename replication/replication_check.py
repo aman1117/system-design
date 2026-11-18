@@ -18,12 +18,20 @@ FAIL the same tests, so the tests have teeth.
   6. leaderless: R + W > N sees the latest write; PBS model == cluster == closed form;
      siblings; sloppy quorum + hinted handoff; read repair; Merkle anti-entropy; availability
   7. last-writer-wins with skewed clocks loses writes (negative control); vector clocks don't
+  8. failure detection: phi == its integral definition and is calibrated (10^-phi mistakes) when
+     arrivals are normal; one phi threshold adapts per link where a fixed timeout tuned on a quiet
+     link floods false positives under GC pauses (negative control); SWIM's preference rules
+     are order-independent (last-arrival-wins is not); first detection ~ e/(e-1) periods;
+     round-robin bounds probe gaps by 2n - 1 (random does not); per-probe false-suspicion
+     probability == closed form; suspicion stops false removals (basic SWIM does not);
+     dissemination grows like ln n at a constant ~2 messages per member per period
 
 Run:
     python replication/replication_check.py
 """
 from __future__ import annotations
 
+import math
 import random
 import time
 
@@ -36,6 +44,10 @@ from leader_follower import (bootstrap_follower, consistent_prefix, failover, le
 from leaderless import (Cluster, cluster_consistency, context_of, pbs_consistency,
                         pbs_no_propagation_closed_form, strict_availability_closed_form,
                         write_availability)
+from membership import (ALIVE, BUSY, DEAD, QUIET, SUSPECT, FixedTimeout, PhiAccrual,
+                        detection_run, detector_run, false_positive_run, false_probe_formula,
+                        first_detection_formula, heartbeat_link, overrides,
+                        probe_gaps)
 from merkle import MerkleTree, diff, make_replicas
 
 RESULTS = []
@@ -534,6 +546,148 @@ def check_lww():
            "MV-register: ['x', 'y'] then ['z']; LWW keeps only 'x' and drops 'y'")
 
 
+# ---------------------------------------------------------------- 8. failure detection
+
+def _simpson_tail(x: float, mean: float, std: float, steps: int = 4000) -> float:
+    """P(X > x) for X ~ N(mean, std) by integrating the density numerically (brute force)."""
+    hi = mean + 40 * std
+    if x >= hi:
+        return 0.0
+    h = (hi - x) / steps
+    f = lambda u: math.exp(-0.5 * ((u - mean) / std) ** 2) / (std * math.sqrt(2 * math.pi))  # noqa: E731
+    total = f(x) + f(hi) + sum((4 if i % 2 else 2) * f(x + i * h) for i in range(1, steps))
+    return total * h / 3
+
+
+def check_failure_detection():
+    print("\n8. Failure detection: phi accrual and SWIM")
+    det = PhiAccrual(window=200)
+    rng = random.Random(5)
+    t = 0.0
+    for _ in range(300):
+        t += rng.gauss(1000.0, 40.0)
+        det.heartbeat(t)
+    mean, std = det.mean_std()
+    worst = 0.0
+    for dt in (900.0, 1000.0, 1080.0, 1150.0, 1200.0):
+        brute = -math.log10(_simpson_tail(dt, mean, std))
+        worst = max(worst, abs(det.phi(t + dt) - brute))
+    tmo = det.timeout(8.0)
+    report("phi == -log10 of the numerically integrated normal tail; timeout inverts it",
+           worst < 1e-6 and abs(det.phi(t + tmo) - 8.0) < 1e-6,
+           f"max |diff| {worst:.1e} over 5 points; phi(timeout(8)) = {det.phi(t + tmo):.6f}")
+
+    a = [0.0]
+    for _ in range(100000):
+        a.append(a[-1] + rng.gauss(1000.0, 50.0))
+    rows, ok = [], True
+    for th in (1, 2, 3):
+        r = detector_run(a, a, PhiAccrual(), float(th))
+        p = 10.0 ** -th
+        ok &= abs(r["fraction"] - p) <= 4 * math.sqrt(p / r["gaps"]) + 0.05 * p
+        rows.append(f"phi {th}: {r['fraction']:.4%} vs {p:.1%}")
+    report("normal arrivals: a phi threshold of k is wrong 10^-k of the time, as promised", ok,
+           ", ".join(rows) + f", {r['gaps']:,} gaps each")
+
+    quiet = heartbeat_link(30000, seed=7, **QUIET)
+    busy = heartbeat_link(30000, seed=7, **BUSY)
+    pq = detector_run(*quiet, PhiAccrual(), 8.0)
+    pb = detector_run(*busy, PhiAccrual(), 8.0)
+    fixed = detector_run(*busy, FixedTimeout(1100.0))
+    report("negative control: a fixed timeout tuned on a quiet link floods false positives "
+           "under GC pauses", fixed["per_hour"] > 10 * pb["per_hour"] and pq["mistakes"] == 0,
+           f"busy link, fixed 1,100 ms: {fixed['per_hour']:.0f} mistakes/h; phi 8 (same setting "
+           f"everywhere): quiet {pq['per_hour']:.0f}/h at {pq['detect_ms']:,.0f} ms, busy "
+           f"{pb['per_hour']:.1f}/h at {pb['detect_ms']:,.0f} ms")
+
+    share = 0.2
+    phi_detect = (1 - share) * pq["detect_ms"] + share * pb["detect_ms"]
+    phi_mist = share * pb["per_hour"]
+    for tmo in range(1100, 4001, 100):
+        fb = detector_run(*busy, FixedTimeout(float(tmo)))
+        if share * fb["per_hour"] <= phi_mist:
+            break
+    report("fleet of 80% quiet + 20% busy links: at equal mistakes phi detects crashes sooner",
+           phi_detect < tmo - 200,
+           f"<= {phi_mist:.1f} mistakes/h per link: phi 8 detects in {phi_detect:,.0f} ms on "
+           f"average, the best single fixed timeout needs {tmo:,} ms")
+    report("phi's normal model underestimates GC tails: busy-link mistakes >> 10^-8",
+           pb["fraction"] > 1e-4,
+           f"{pb['fraction']:.2%} of heartbeat gaps at phi 8; Akka-style margins exist for this")
+
+    rank = lambda u: (math.inf, 0) if u[0] == DEAD else (u[1], u[0] == SUSPECT)  # noqa: E731
+    ups = [(k, i) for k in (ALIVE, SUSPECT, DEAD) for i in range(4)]
+    same = all(overrides(x, y) == (rank(x) > rank(y)) for x in ups for y in ups
+               if y[0] != DEAD)
+    diverged_swim = diverged_lww = 0
+    for trial in range(300):
+        updates = [rng.choice(ups) for _ in range(rng.randint(2, 6))]
+        finals_swim, finals_lww = set(), set()
+        for _ in range(6):
+            rng.shuffle(updates)
+            state = (ALIVE, 0)
+            for u in updates:
+                if overrides(u, state):
+                    state = u
+            dead = lambda u: (DEAD, None) if u[0] == DEAD else u  # noqa: E731
+            finals_swim.add(dead(state))
+            finals_lww.add(dead(updates[-1]))
+        diverged_swim += len(finals_swim) > 1
+        diverged_lww += len(finals_lww) > 1
+    report("SWIM preference rules == a total order on (incarnation, Suspect > Alive), Confirm "
+           "on top; delivery order never matters", same and diverged_swim == 0,
+           f"all {len(ups) * 8} rule pairs match; {diverged_swim}/300 random update sets diverge "
+           f"over 6 delivery orders")
+    report("negative control: without incarnation rules (last arrival wins) members disagree",
+           diverged_lww > 200, f"{diverged_lww}/300 update sets end in different states")
+
+    n = 16
+    firsts = [detection_run(n, seed, stop="first")["first"] for seed in range(300)]
+    mean_first = sum(firsts) / len(firsts)
+    sd = math.sqrt(sum((x - mean_first) ** 2 for x in firsts) / len(firsts))
+    want = first_detection_formula(n)
+    report("first detection of a crash ~ 1 / (1 - (1 - 1/(n-1))^(n-1)) periods, any n",
+           abs(mean_first - want) < 4 * sd / math.sqrt(len(firsts)),
+           f"n = {n}: {mean_first:.2f} measured vs {want:.2f} (e/(e-1) = 1.58 as n grows), "
+           f"300 crashes")
+    rr, rnd = probe_gaps(32, 300, 1, True), probe_gaps(32, 300, 1, False)
+    report("round-robin probing: <= 2n - 1 periods between probes of a target; random has no "
+           "bound (negative control)", rr <= 2 * 31 - 1 < rnd,
+           f"32 members, n = 31 targets each: round-robin max gap {rr}, random max gap {rnd}")
+
+    fp = false_positive_run(32, seed=3, loss=0.1, k=3, periods=300)
+    want = false_probe_formula(0.1, 3)
+    tol = 4 * math.sqrt(want * (1 - want) / fp["probes"])
+    report("P(probe of a live member fails) == (1 - q^2)(1 - q^4)^k at 10% loss, k = 3",
+           abs(fp["fail_rate"] - want) <= tol,
+           f"{fp['failed']}/{fp['probes']:,} = {fp['fail_rate']:.2%} vs {want:.2%} (k = 1: "
+           f"{false_probe_formula(0.1, 1):.1%}, k = 0: {false_probe_formula(0.1, 0):.0%})")
+    basic = false_positive_run(32, seed=3, loss=0.1, k=3, periods=150, suspicion=False)
+    susp = false_positive_run(32, seed=3, loss=0.1, k=3, periods=150)
+    report("negative control: basic SWIM (no suspicion) removes live members under loss; "
+           "suspicion + incarnations removes none", basic["removed"] >= 5 and susp["removed"] == 0,
+           f"32 live members, 10% loss, 150 periods: basic leaves {basic['live']}, "
+           f"with suspicion {susp['live']}")
+
+    spread, removed_all = {}, True
+    for n in (16, 32, 64, 128):
+        runs = [detection_run(n, seed, stop="removed") for seed in range(6)]
+        removed_all &= all(r["removed"] is not None for r in runs)
+        spread[n] = sum(r["spread"] for r in runs) / len(runs)
+    steps = [spread[2 * n] - spread[n] for n in (16, 32, 64)]
+    report("infection-style dissemination: time to reach every member grows like ln n",
+           spread[128] < 2.5 * spread[16] and all(0.3 < d < 1.2 for d in steps)
+           and removed_all,
+           ", ".join(f"n={n}: {v:.2f}" for n, v in spread.items())
+           + " periods (ln n: 2.77 ... 4.85); every crash removed everywhere")
+    loads = {n: false_positive_run(n, seed=1, loss=0.0, periods=20)["msgs_per_member_period"]
+             for n in (16, 128)}
+    report("message load per member is constant (~2 per period), not n - 1 like all-to-all "
+           "heartbeats", all(abs(v - 2.0) < 0.05 for v in loads.values()),
+           f"n=16: {loads[16]:.2f}, n=128: {loads[128]:.2f} messages per member per period "
+           f"(all-to-all: 15 and 127)")
+
+
 def main():
     t0 = time.time()
     check_clocks()
@@ -543,6 +697,7 @@ def main():
     check_single_leader()
     check_leaderless()
     check_lww()
+    check_failure_detection()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Replication check", "PASSED" if ok else "FAILED")

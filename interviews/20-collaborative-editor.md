@@ -68,11 +68,12 @@ throttled to 5/s while moving, 0.5/s average; 5 B documents, 50 KB average snaps
 | Op batches/s | 2.08 M x 0.5/s; x 2 | **1.04 M avg, 2.08 M peak** |
 | Active documents | 2.08 M / 1.3; x 2 | **1.6 M avg, 3.2 M peak** |
 | Outbound frames/s | acks 1.04 M + broadcasts 1.04 M x 0.6 + presence 2.08 M x 0.5 x 0.6 = 1.04 + 0.62 + 0.62 M | **2.28 M avg, 4.56 M peak** |
-| Connection servers, by memory | 4.17 M / 734k connections per box (the [`networking`](../networking/) `ConnServerSpec`: 64 GB, half usable, 32 KB per connection, 70% target) | 6 boxes |
+| Connection servers, by memory | 4.17 M / 700k connections per box (the [`networking`](../networking/) `ConnServerSpec`: 64 GB, half usable, 32 KB per connection = 1.05 M by memory, capped by the 1 M file-descriptor limit, x 70% target) | 6 boxes |
 | Connection servers, by frames | 4.56 M / (200k frames/s x 0.7) | **33 boxes** + N+2 = 35: fan-out-bound |
 | Session server RAM | 3.2 M docs x ~100 KB (doc model + recent ops + presence) | 320 GB → 10 x 64 GB boxes at 50%; x 1.5 so losing one of 3 zones still fits, + 1 = **16 boxes** |
 | Session server CPU | 2.08 M ops/s x ~20 µs (transform + apply + encode; assumption) | ~42 cores busy |
 | Op log writes | 2.08 M x 150 B; daily: 1.04 M x 86,400 x 150 B | **312 MB/s peak; 13.5 TB/day** |
+| Op log nodes | 2.08 M appends/s x 3 replicas = 6.24 M replica appends/s / ~40k per node (16 vCPU, NVMe, leader + follower work; assumption to replace with a load test) | **~160 nodes** |
 | Snapshots | 5 B x 50 KB | **250 TB** |
 | Snapshot write rate | 1.04 M ops/s / one snapshot per ~500 ops (6.3) x 50 KB | ~2,080/s, **~104 MB/s** |
 
@@ -81,8 +82,9 @@ throttled to 5/s while moving, 0.5/s average; 5 B documents, 50 KB average snaps
    document and give each document **one ordering point**: no cross-document coordination exists.
 2. **The connection tier is fan-out-bound, not memory-bound** (33 vs 6 boxes), and a quarter of
    the frames are presence. Throttling cursors is a capacity decision.
-3. **The op log (13.5 TB/day) dominates storage growth**: the snapshot and history-compaction
-   policy is the main cost decision.
+3. **The op log dominates storage growth (13.5 TB/day) and the bill (2 M consensus appends/s,
+   ~160 nodes)**: the append path's batching and the history-retention policy are the main cost
+   decisions.
 4. **Latency is geography.** Typing needs no round trip (local echo); remote visibility is
    one hop to the doc's owner, one durable commit and one hop back: place the owner near the
    editors (the budget is in 6.2).
@@ -131,14 +133,14 @@ PUT /v1/docs/d_7Hq2/acl/u_42  {"role": "commenter"}   If-Match: "acl-v17"
 |---|---|---|---|
 | `docs` | `doc_id` | owner, title, `current_rev`, `snapshot_rev`, `snapshot_uri`, `home_region`, `owner_epoch` | Sharded relational: transactional metadata, small |
 | `acl` | `(doc_id, principal)` | role, version | Relational; plus `shared_with(principal, doc_id)` maintained async for "shared with me" |
-| `op_log` | partition `(doc_id, rev / 100,000)`, clustering `rev` | client, seq, user, ops bytes, server time | Wide-column (Bigtable/Cassandra/Spanner-like): ordered range reads per doc, conditional append |
-| `client_seq` | `(doc_id, client)` | last committed `seq` | Same row family as `op_log`, updated atomically with the append |
+| `op_log` | `(doc_id, rev)` | client, seq, user, ops bytes, server time | **Leader-based consensus log** (Spanner, CockroachDB, a TiKV-style multi-Raft KV): ordered range reads per doc, conditional append committed by one leader-to-majority round trip, leader placed in the doc's home region (section 6.2) |
+| `client_seq` | `(doc_id, client)` | last committed `seq` | Same key prefix as `op_log`, so the same range: updated in one single-range transaction with the append |
 | `snapshots` | `doc_id/rev` | serialized document | Object storage: 250 TB, cheap, immutable ([`blob_storage`](../blob_storage/)) |
 | `revisions` | `(doc_id, rev)` | authors, time range, label | Wide-column: the version-history UI lists these, not raw ops |
 | `comments` | `(doc_id, comment_id)` | thread, anchor (start/end positions + rev) | Relational or document store |
 
 ```text
-op_log row:  key = ("d_7Hq2", bucket 0, rev 1043)
+op_log row:  key = ("d_7Hq2", rev 1043)
              value = {client: "c_9f", seq: 17, user: "u_42", ts: 1763469128512,
                       ops: [retain 120, insert "hello" {bold}, retain 3310]}
 append rule: write rev N only if rev N does not exist AND owner_epoch matches  (compare-and-set)
@@ -153,9 +155,27 @@ append rule: write rev N only if rev N does not exist AND owner_epoch matches  (
 | Shared with me | `shared_with` by principal | per page load |
 | Search indexing | CDC over `op_log` → indexer | async |
 
-**Why not a relational op log?** 2 M appends/s of tiny rows with per-doc ordering is a wide-column
-workload: each doc is its own partition, appends are conditional single-row writes, and bucketing
-by `rev / 100,000` keeps a document with millions of revisions from becoming one giant partition.
+**Why a leader-based consensus log, and not Bigtable, Cassandra or one relational primary?** The
+requirements are 2 M conditional appends/s, per-doc order, RPO = 0 on a region loss, and a commit
+inside the ~45 ms p99 slot of the 300 ms budget (section 6.2). Bigtable's replication between
+clusters is asynchronous (Google documents it as eventually consistent), so a region loss loses the
+lag's worth of acked ops: RPO > 0. Cassandra's conditional write is a lightweight transaction:
+Paxos, about four round trips, and with replicas in three regions ~25 ms apart that is ~100 ms at
+p50 and ~180 ms at p99; the commit appears twice in the section 6.2 sum (its own row and inside the
+wait for the previous ack), which pushes the p99 sum to ~560 ms. A single relational primary
+cannot take 2 M writes/s. A range-partitioned consensus store commits in **one** round trip from
+the range's leader to the nearest majority, and lets you pin each range's leader to the region
+where the doc's owner runs (Spanner's leader region, CockroachDB lease preferences), so the owner →
+leader hop is in-region. Keys sort by `(doc_id, rev)`, so a doc's ops are contiguous and the store
+splits hot or large ranges by itself.
+
+**Sizing it.** 2.08 M appends/s x 3 replicas = 6.24 M replica appends/s; at an assumed ~40k per
+16-vCPU NVMe node (leader and follower work together) that is **~160 nodes** across the three
+regions of each geography. Losing a region removes a third of the replicas *and* a third of the
+work, so survivors keep the same per-node rate (moved leaders add some). Storage: the 30-day window
+of 6.3 (101 TB compressed) x 3 replicas = 303 TB, ~1.9 TB per node. Lever: owners batch the
+appends bound for one range into a single proposal every millisecond (group commit), which can cut
+the per-append cost several-fold; measure before you count on it.
 
 ## 5. High-level design
 
@@ -167,7 +187,7 @@ flowchart LR
     GW --> ROUTE["Session directory<br/>doc to owner, leases"]
     GW --> SESS["Document session servers<br/>one owner per doc,<br/>transform, order, presence"]
     ROUTE --> COORD["Coordination service<br/>Raft-based, leases"]
-    SESS --> LOG[("Op log<br/>wide-column, per-doc rows")]
+    SESS --> LOG[("Op log<br/>multi-Raft ranges,<br/>leaders near owners")]
     SESS --> SNAPW["Snapshot workers"]
     SNAPW --> SNAP[("Snapshot store<br/>object storage")]
     SESS --> META[("Docs and ACL DB")]
@@ -275,7 +295,8 @@ provides safety.
 
 **Durability before ack, and where the log's replicas live.** The owner acks (and broadcasts)
 only after the append is durable on a replicated log; acking from memory would lose acked ops on
-a crash. Where the quorum lives is the RPO decision. A 3-zone quorum in one region commits in
+a crash. Where the quorum lives is the RPO decision (the log is the leader-based consensus store of
+section 4, so a commit is one leader-to-majority round trip). A 3-zone quorum in one region commits in
 ~1.5 ms (the "3 zones, 1 region" row of [`consensus/quorum_latency.py`](../consensus/quorum_latency.py))
 but loses the replication lag's worth of acked ops if the region dies. A quorum over **3 regions
 in one geography** commits in ~25.5 ms ("3 US regions", leader in the middle) and survives a region
@@ -369,7 +390,7 @@ separate nodes with their own ops, which keeps transform functions per node type
 
 | Scale | What breaks | Fix |
 |---|---|---|
-| **10x editors** | Gateway fan-out (330 boxes), op log 135 TB/day | Coalesce ops and presence into fewer frames, permessage compression; shorten fine-grained history to 7–14 days |
+| **10x editors** | Gateway fan-out (330 boxes), op log 135 TB/day and ~1,600 consensus-log nodes | Coalesce ops and presence into fewer frames, permessage compression; group commit per log range; shorten fine-grained history to 7–14 days |
 | Viral doc (100k viewers) | One owner's broadcast | Viewer fan-out tree via gateways; viewers on a delayed, batched stream; editor cap per doc |
 | Huge documents (books, 10 MB) | Load time, transform cost | Split into sections with independent op sequences; lazy-load sections |
 | **Multi-region** | Cross-continent editors pay RTT | Owner and log leader live in the doc's **home geography** (log quorum over 3 regions there, 6.2); move ownership toward the active editors (handoff = lease transfer + epoch bump, and a log-leader move); a US–Europe editor pays ~75 ms RTT per op round trip, invisible thanks to local echo |
@@ -434,38 +455,44 @@ Approximate on-demand list prices; use for ratios.
 |---|---|---|
 | Connection gateways | 35 boxes per peak x 1.5 for regional spread = ~52 x ~\$1.50/h (64 GB) x 730 | ~\$57k |
 | Session servers | 16 x ~\$1.50/h x 730 | ~\$17.5k |
-| Op log (30 days fine-grained) | 101 TB x 3 replicas on SSD x ~\$0.10/GB | ~\$30k |
+| Op log (consensus store, 30 days fine-grained) | 160 nodes x ~\$1.50/h (16 vCPU, NVMe) x 730; holds 101 TB x 3 replicas = 303 TB on local NVMe | ~\$175k |
 | Snapshots | 250 TB x ~\$0.023/GB | ~\$5.8k |
 | Egress | 2.28 M frames/s x 150 B = 342 MB/s x 2,592,000 s = 886 TB x ~\$0.05/GB | ~\$44k |
 | Cross-region log replication | 13.5 TB/day x 2 remote replicas x 30 days = 810 TB x ~\$0.02/GB | ~\$16k |
 | Coordination, metadata DB, indexer | flat estimate | ~\$15k |
-| **Total** | | **~\$185k/month**, about \$0.0019 per daily editor per month |
+| **Total** | | **~\$330k/month**, about \$0.0033 per daily editor per month |
 
-Levers: presence throttling and coalescing (a quarter of frames, so a quarter of gateway and egress
-cost), WebSocket compression, shorter fine-grained history (30 → 14 days halves the op log bill),
-and snapshotting on session end so old ops can be archived.
+Levers: the op log is the top line and is sized by appends/s, not bytes, so owner-side group
+commit (one consensus proposal per range per millisecond) is the first lever, followed by presence
+throttling and coalescing (a quarter of frames, so a quarter of gateway and egress
+cost), WebSocket compression, shorter fine-grained history (30 → 14 days roughly halves the
+log's storage, though not its append-bound node count), and snapshotting on session end so old ops
+can be archived. Giving up RPO = 0 across regions would not remove the consensus store (per-doc
+CAS still needs it) but would let its quorum sit in one region and drop the \$16k replication line.
 
 ## 12. What great looks like: senior vs staff vs principal
 
 | Dimension | Senior | Staff | Principal |
 |---|---|---|---|
 | Scope / requirements | Real-time edits over WebSockets | Convergence, intention preservation, offline duration, history and permissions as explicit requirements | Ties the merge algorithm to the offline and topology requirements; states what convergence does not give (meaning) |
-| Data & storage | Save the document on every change | Op log + snapshots; revision numbers; idempotent resend | Snapshot interval derived ($N^\ast \approx 450$); history retention as the cost lever; restore as a forward op |
+| Data & storage | Save the document on every change | Op log + snapshots; revision numbers; idempotent resend | Op log on a leader-based consensus store with leaders co-located with owners (Bigtable is async across regions, LWT is 4 round trips); snapshot interval derived ($N^\ast \approx 450$); history retention; restore as a forward op |
 | Scaling | More WebSocket servers | Shard by doc; gateways vs owners; presence throttling | Fan-out-bound sizing; ownership placement per region; section-splitting for huge docs |
 | Failure handling | Reconnect | Leases for ownership; durable before ack | Fencing by conditional append (safety) vs leases (liveness); RPO = 0 across regions checked against the latency budget; divergence checksums |
-| Cost / operability | Server count | Monthly bill | Presence and egress as top lines; per-editor unit cost |
+| Cost / operability | Server count | Monthly bill | Op-log appends (sized per append, about half the bill), presence and egress as top lines; per-editor unit cost |
 | Evolution | Add features | OT now, CRDT later | Defines when to switch (local-first, P2P, days offline) and that the server stays either way |
 
 **Principal-only insights.**
 1. **One ordering point per document is the architecture**; OT vs CRDT is the merge function inside
-   it. Documents are independent, so the system shards perfectly and needs consensus only to assign
-   owners.
+   it. Documents are independent, so the system shards perfectly: consensus assigns owners and
+   replicates each document's log, but never coordinates across documents.
 2. **Safety comes from the conditional append, not the lease.** Leases expire on a paused process's
    schedule, not yours; the epoch-checked compare-and-set on `rev` is what makes two owners harmless.
 3. **Presence is the hidden cost.** It is lossy by nature; throttling it is a capacity and egress
    decision worth about a quarter of the connection tier.
-4. **History is the storage bill.** 13.5 TB/day of ops forces a retention policy; revisions per
-   editing session are what users actually browse.
+4. **The op log is the bill, and appends size it.** 2 M consensus appends/s needs ~160 nodes, about
+   half the monthly cost, so group commit per range is worth more than any storage trick; 13.5 TB/day
+   of ops still forces a retention policy, and revisions per editing session are what users
+   actually browse.
 5. **Convergence is not correctness.** Concurrent edits converge to a document nobody intended;
    suggestions, comments and visible cursors are the product's answer to semantic conflicts.
 6. **Local echo buys you synchronous geo-durability.** Because no typist waits for the commit, a
@@ -639,8 +666,10 @@ and snapshotting on session end so old ops can be archived.
    rewriting the same paragraph converge to text nobody intended (6.1: convergence, not meaning).
    The decision that flips is unrestricted character-level co-editing: agents take short section
    leases fenced by epochs (the paragraph-lock row of 6.1, made safe by 6.2's mechanism) or submit
-   edits as suggestions, and they subscribe only to their sections' ops. The op log fills a
-   100,000-rev bucket every 100 s and adds 86.4M ops/day per doc, so revision compaction matters
+   edits as suggestions, and they subscribe only to their sections' ops. The doc's op log grows by
+   86.4M ops/day; its keys are append-only, so every append lands on the doc's last range and
+   splitting does not spread the load, but 1,000 appends/s is well within one Raft leader, and
+   revision compaction matters
    more than log throughput ([`consensus`](../consensus/), [`networking`](../networking/)).
 
    </details>

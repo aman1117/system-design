@@ -219,8 +219,11 @@ def level_radar():
     ax.tick_params(axis="x", pad=16)
     for i, lvl in enumerate(mi.LEVELS):
         vals = mi.BARS[lvl] + mi.BARS[lvl][:1]
-        ax.plot(angles, vals, color=COLORS[i], lw=2, label=lvl)
+        ax.plot(angles, vals, color=COLORS[i], lw=2, label=f"{lvl} (minimum per signal)")
         ax.fill(angles, vals, color=COLORS[i], alpha=0.12)
+    ex = mi.bar_example("principal")
+    ax.plot(angles, ex + ex[:1], color=COLORS[2], lw=1.5, ls="--",
+            label="principal example: + any two more 4s")
     ax.set_xticks(angles[:-1])
     ax.set_xticklabels([s.replace(" / ", "/\n").replace(" & ", " &\n") for s in mi.SIGNALS],
                        fontsize=9)
@@ -228,7 +231,7 @@ def level_radar():
     ax.set_yticklabels(["1 rescue", "2 prompted", "3 solid", "4 reframes"], fontsize=7)
     ax.set_ylim(0, 4)
     ax.set_title("The bar per level on 7 signals (rubric in mock_interview.py)", pad=24)
-    ax.legend(loc="upper right", bbox_to_anchor=(1.32, 1.1), fontsize=9)
+    ax.legend(loc="upper right", bbox_to_anchor=(1.42, 1.12), fontsize=8)
     save(fig, "level_radar.png")
 
 

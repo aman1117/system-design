@@ -210,6 +210,14 @@ are four different guarantees:
 | **I**solation | concurrent transactions behave like *some* serial order (ideally) | locks, MVCC, SSI (sections 7–9) | the default: almost every database runs weaker |
 | **D**urability | committed data survives a crash | WAL fsync before the commit is acknowledged, group commit, replicas | surviving disk loss (needs replication) |
 
+**How A and D survive a crash.** The buffer pool may write pages holding uncommitted changes
+and does not write a transaction's pages at commit (STEAL/NO-FORCE), so after a crash the disk can
+hold changes that must be undone and lack changes that must be redone. ARIES-style recovery
+(analysis, redo from the oldest dirty page, undo with compensation log records) handles both;
+PostgreSQL skips undo because an aborted transaction's row versions are simply invisible, which is
+one reason it needs `VACUUM` (section 8). Both are built and crash-tested in
+[`../storage_engines/`](../storage_engines/) section 13.
+
 **C is the odd one out**: a property of your data that A, I and D make possible. "At least one
 doctor on call" or "no overlapping bookings" span rows, so they hold only if isolation stops
 concurrent transactions from jointly breaking them: the rest of this module is about I.
@@ -554,7 +562,10 @@ dozen, far below the thousands people configure.
    transactions inside the database, at the price of consensus latency per commit
    ([`../consensus/`](../consensus/)). Amazon Aurora keeps one writer but makes storage a
    replicated log service (six copies in three availability zones, 4-of-6 write and 3-of-6 read
-   quorums), so replicas and failover are cheap.
+   quorums), so replicas and failover are cheap. *HTAP* systems add a column copy fed from the same
+   log so analytics run on seconds-old data without an ETL pipeline (TiDB's TiFlash learner
+   replicas, in-memory column stores next to the rows): [`../storage_engines/`](../storage_engines/)
+   section 11.
 
 **Distributed transactions preview.** Two-phase commit: a coordinator asks every shard to
 *prepare* (persist and promise), then to commit. Atomic, but blocked if the coordinator dies
@@ -773,196 +784,284 @@ QPS, size and growth. 2PC across services as the default.
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. What does each letter of ACID guarantee, and why is "C" the odd one out?
+1. [Senior] What does each letter of ACID guarantee, and why is "C" the odd one out?
    <details><summary>Answer</summary>
 
    A: all writes of a transaction or none (undo + WAL). C: application invariants hold before and after; the engine only helps through constraints. I: concurrent transactions do not see each other's intermediate states, ideally equivalent to some serial order. D: committed data survives a crash (fsync the WAL before acknowledging). C is a property of your data that A, I and D make possible, not an engine guarantee; it is unrelated to the C of CAP.
 
+   **Follow-up:** Transfers commit on a primary that replicates asynchronously; which guarantee can still fail after the commit, and how? — Durability across failover: an acknowledged commit that had not reached the replica is lost if the primary dies and the replica is promoted. ACID's D is per node; synchronous or quorum replication extends it at the cost of a round trip per commit ([`../replication/`](../replication/)).
+
    </details>
 
-2. When do you choose a document, wide-column or relational database? One example each.
+2. [Senior] The database crashes in the middle of a transaction that has written 10,000 rows. What
+   happens on restart, and why is a commit only one log flush?
+   <details><summary>Answer</summary>
+
+   A commit appends a COMMIT record and flushes the WAL (shared by group commit); data pages are written later (NO-FORCE), and pages with uncommitted changes may already be on disk (STEAL). On restart, redo replays the log from the checkpoint so committed changes that never reached their pages come back; the interrupted transaction's changes are undone with logged compensation records (ARIES, InnoDB's undo logs) or, in PostgreSQL, simply stay invisible because the transaction never committed, until `VACUUM` removes them. [`../storage_engines/`](../storage_engines/) section 13 builds this and survives 1,500 random crashes.
+
+   **Follow-up:** Why not write the 10,000 rows' pages at commit and skip the log? — That is FORCE: one random write per page on the commit path instead of one sequential append, no atomicity if the crash lands halfway through the page writes (unless pages are shadowed), and the buffer pool would have to hold every page of a large transaction until commit.
+
+   </details>
+
+3. [Senior] When do you choose a document, wide-column or relational database? One example each.
    <details><summary>Answer</summary>
 
    Relational for multi-row transactions, joins, ad-hoc queries (payments, inventory). Document for whole-aggregate access with an evolving shape (catalog, profile). Wide-column for huge write rates with range scans inside a partition (messages per channel, readings per device), modelled backwards from each query. Default to relational unless you can name the query or scale it cannot serve.
 
+   **Follow-up:** Six months in, product wants 'all orders containing product X' from a DynamoDB table keyed by customer; options? — A global secondary index on product (eventually consistent, extra write cost, a hot partition for best-sellers), a second table fed from the change stream, or an export to analytics; or admit that a relational database would have served it with one index.
+
    </details>
 
-3. Estimate the page reads for a primary-key lookup in a 1-billion-row table.
+4. [Senior] Estimate the page reads for a primary-key lookup in a 1-billion-row table.
    <details><summary>Answer</summary>
 
    Fan-out 200–500 gives about 4 levels (`btree_height(10**9) == 4` at $F = 200$). The top two levels are cached, so 1–2 disk reads, plus one heap page if the index is not clustered or covering: well under a millisecond on SSD.
 
+   **Follow-up:** The index is on a random UUID and the table is 10× RAM; how many reads per lookup now? — The internal levels are still small enough to cache, but the leaves are not, so expect ~1 random leaf read plus the heap page: ~2 I/Os. Inserts suffer more: each lands on a random leaf that must be read and later written back.
+
    </details>
 
-4. With an index on `(a, b)`, which can seek: `a = 1`, `b = 2`, `a = 1 AND b > 5`, `a > 1 AND b = 2`?
+5. [Senior] With an index on `(a, b)`, which can seek: `a = 1`, `b = 2`, `a = 1 AND b > 5`, `a > 1
+   AND b = 2`?
    <details><summary>Answer</summary>
 
    `a = 1` yes; `b = 2` no (not a leftmost prefix); `a = 1 AND b > 5` yes, tightly; `a > 1 AND b = 2` seeks on `a > 1` only and filters `b` entry by entry. Equality columns first, then one range column: 4 entries examined vs 30,000 with the reversed index in section 2.
 
+   **Follow-up:** The query is `a IN (1, 2, 3) AND b > 5 ORDER BY b LIMIT 10`; does `(a, b)` still deliver rows in order? — It seeks three ranges, each sorted by `b`, but the combined output is not; the engine must merge or sort the three runs (a top-N sort is cheap when each run is short). If many rows qualify, an index leading on `b` that filters `a` may win; check the plan.
+
    </details>
 
-5. Why might the database ignore your index? Derive the crossover.
+6. [Staff] Why might the database ignore your index? Derive the crossover.
    <details><summary>Answer</summary>
 
    Each match of an uncorrelated index costs a random page (4), the scan costs 1 per page, so the index wins only while $4m < P$: 250 rows (0.25%) of a 1,000-page table; measured 49 vs formula 50 on 200 pages. Correlated columns and bitmap scans move the crossover up; stale statistics cause wrong choices (79× slower at 20% selectivity).
 
+   **Follow-up:** The planner picked a sequential scan for a 0.1% query and it is slow; what do you check? — Stale statistics (`ANALYZE`), the column's correlation, `random_page_cost` still at the spinning-disk default of 4 on SSDs, a generic plan for a prepared statement, or an index the predicate cannot use (a function, a cast, another collation).
+
    </details>
 
-6. What is a covering index, and what is the PostgreSQL caveat for index-only scans?
+7. [Senior] What is a covering index, and what is the PostgreSQL caveat for index-only scans?
    <details><summary>Answer</summary>
 
    An index holding every column the query needs (`INCLUDE`), so the heap is skipped: cost 12 vs 68 in `query_plan.py`. PostgreSQL keeps visibility in the heap, so index-only scans check the visibility map and still fetch pages not marked all-visible: they shine on well-vacuumed tables.
 
+   **Follow-up:** On a busy table, index-only scans still read the heap; why, and what do you change? — Frequent updates keep pages from being marked all-visible until vacuum runs, so the visibility check falls back to the heap. Vacuum that table more aggressively (per-table autovacuum settings) or accept the heap reads.
+
    </details>
 
-7. What does an index cost on the write path?
+8. [Senior] What does an index cost on the write path?
    <details><summary>Answer</summary>
 
    One more B-tree descent, dirty leaf (sometimes a split) and WAL record per insert or indexed-column update, replicated too: six secondary indexes ≈ 7 page modifications per insert. In PostgreSQL a non-HOT update adds entries to all indexes, and indexing a hot column can disable HOT.
 
+   **Follow-up:** Which index do you drop first on a write-heavy table, and how safely? — One never used (`idx_scan = 0` over a full business cycle), then duplicates covered by another index's prefix, then indexes on frequently updated columns that block HOT. Make it invisible first where supported (MySQL 8) or keep the DDL to recreate it ready.
+
    </details>
 
-8. Compare nested-loop, hash and sort-merge joins.
+9. [Senior] Compare nested-loop, hash and sort-merge joins.
    <details><summary>Answer</summary>
 
    Nested loop: $|L| \cdot |R|$ comparisons, no memory; with an index on the inner side it is the OLTP default ($|L| \cdot h$ pages). Hash: $|L| + |R|$ work, memory for the smaller side, equality only. Sort-merge: $O(n \log n)$, ideal when inputs arrive sorted and for range joins. At 10,000 × 10,000: $10^8$ vs 20,000 operations.
 
-   </details>
-
-9. Define dirty read, non-repeatable read, phantom, lost update, read skew and write skew.
-   <details><summary>Answer</summary>
-
-   Dirty read: reading uncommitted data that is later rolled back. Non-repeatable read: the same row read twice gives two values. Phantom: a predicate query returns new rows. Lost update: two read-modify-writes, one overwrites the other. Read skew: reading parts of the data before and after another transaction's commit (x + y = 110). Write skew: both read an overlapping set, write disjoint rows, the invariant breaks (0 doctors on call).
+   **Follow-up:** A hash join spills to disk and runs for minutes; options? — Give that query more memory (`work_mem`), shrink the build side (filter earlier, select fewer columns), fix the estimate that picked the wrong build side, or switch to an index nested loop if the outer side is small.
 
    </details>
 
-10. What does PostgreSQL's REPEATABLE READ give you, and how does MySQL's differ?
+10. [Senior] Define dirty read, non-repeatable read, phantom, lost update, read skew and write skew.
+    <details><summary>Answer</summary>
+
+    Dirty read: reading uncommitted data that is later rolled back. Non-repeatable read: the same row read twice gives two values. Phantom: a predicate query returns new rows. Lost update: two read-modify-writes, one overwrites the other. Read skew: reading parts of the data before and after another transaction's commit (x + y = 110). Write skew: both read an overlapping set, write disjoint rows, the invariant breaks (0 doctors on call).
+
+    **Follow-up:** Which of these can still happen under snapshot isolation? — Write skew (and the read-only anomaly). Dirty reads, non-repeatable reads, read phantoms and, with first-updater-wins, lost updates cannot.
+
+    </details>
+
+11. [Staff] What does PostgreSQL's REPEATABLE READ give you, and how does MySQL's differ?
     <details><summary>Answer</summary>
 
     PostgreSQL: snapshot isolation; one snapshot per transaction, no dirty/non-repeatable/phantom reads, and updating a row changed since the snapshot aborts (no lost updates); write skew is allowed. InnoDB: plain `SELECT`s read a snapshot, but `UPDATE`/`DELETE`/locking reads act on the latest row with next-key locks and no conflict check, so a read-then-write lost update succeeds silently and write skew is allowed.
 
+    **Follow-up:** You move an application from MySQL to PostgreSQL, both at REPEATABLE READ; what new failure must the code handle? — Serialization failures (SQLSTATE `40001`, 'could not serialize access due to concurrent update'), which InnoDB never raised for the same code. Every transaction needs a retry loop around an idempotent body.
+
     </details>
 
-11. Explain MVCC visibility and first-updater-wins.
+12. [Staff] Explain MVCC visibility and first-updater-wins.
     <details><summary>Answer</summary>
 
     Writes append versions stamped with creator and commit timestamp. A transaction with snapshot $s$ sees its own writes, else the newest version with `commit_ts <= s`. Readers never block. A writer takes a row lock and aborts if the row has a version committed after its snapshot (waiting first if the other writer is in flight). That prevents lost updates; reads are never checked, so write skew remains.
 
+    **Follow-up:** Where do the old versions live, and what does a long-running reader cost in PostgreSQL vs InnoDB? — PostgreSQL keeps them in the heap as dead tuples, so a long reader causes bloat until vacuum can clean; InnoDB keeps them in undo logs, so the history list grows, purge lags and reads of old versions walk longer undo chains.
+
     </details>
 
-12. Give the doctors-on-call write skew and three fixes.
+13. [Staff] Give the doctors-on-call write skew and three fixes.
     <details><summary>Answer</summary>
 
     Both on-call doctors check "2 on call" and remove themselves under SI: 0 on call. Fixes: `SELECT ... FOR UPDATE` both rows; SERIALIZABLE (SSI or 2PL) with retries; materialize the invariant in one row both must update (an `on_call_count` with `CHECK (count >= 1)`).
 
+    **Follow-up:** Which fix for an on-call API at 200 requests per second, and why? — Lock or update the group's row (or the materialized count) in the same transaction: deterministic, no retries, a microsecond lock. SERIALIZABLE also works but needs retry handling everywhere and adds false-positive aborts.
+
     </details>
 
-13. How does SSI detect anomalies, and why does it have false positives?
+14. [Staff] How does SSI detect anomalies, and why does it have false positives?
     <details><summary>Answer</summary>
 
     It records reads (SIREAD locks on rows and ranges) and adds an edge T1 → T2 when a concurrent T2 overwrites what T1 read. Every non-serializable SI history has a pivot with incoming and outgoing rw edges, so SSI aborts would-be pivots. The pattern is necessary but not sufficient: 31 of 250 random histories were aborted although SI's result was already serializable; coarse lock granularity adds more.
 
+    **Follow-up:** After a feature launch, serialization failures jump from 1% to 15%; what do you look at? — New long or range-reading transactions that create rw edges, SIREAD locks promoted from rows to pages or whole relations under memory pressure (`max_pred_locks_per_*`), and read-only reports not declared `READ ONLY DEFERRABLE`.
+
     </details>
 
-14. Why is strict 2PL serializable, and why does it deadlock?
+15. [Staff] Why is strict 2PL serializable, and why does it deadlock?
     <details><summary>Answer</summary>
 
     No lock is acquired after one is released, and all are released at commit, so conflicting operations are ordered by lock acquisition and the lock points give a serial order. Readers and writers wait for each other in both directions, so waits can cycle (two read-modify-writes deadlock on S→X upgrade); the engine finds the cycle in the wait-for graph and aborts a victim, or times out.
 
+    **Follow-up:** Why do 2PL engines still need lock timeouts when they detect deadlocks? — The detector sees only its own locks: waits that cycle through an application lock, another service or another database are invisible to it, and long waits behind a slow transaction are not deadlocks but still wreck latency. A timeout bounds both.
+
     </details>
 
-15. Optimistic vs pessimistic concurrency control: when each?
+16. [Staff] Optimistic vs pessimistic concurrency control: when each?
     <details><summary>Answer</summary>
 
     Pessimistic when conflicts are likely and retries expensive (losers wait); optimistic when conflicts are rare and reads dominate (no blocking, aborts grow with contention). At 20 hot rows: 2PL 700 commits/1k ticks with 40% of time blocked, SI ~1,050 with 21% aborts, RC + `FOR UPDATE` on the rows to be written 1,215 and correct.
 
+    **Follow-up:** 1% of rows take 90% of writes; what do you do? — Treat the hot rows differently: atomic single-statement updates, a queue or a per-row serializer for them, optimistic concurrency elsewhere; or remove the contention (split counters, batch increments).
+
     </details>
 
-16. Four ways to prevent a lost update on `balance`.
+17. [Senior] Four ways to prevent a lost update on `balance`.
     <details><summary>Answer</summary>
 
     An atomic `UPDATE ... SET balance = balance - 100 WHERE id = ? AND balance >= 100` with a row-count check; `SELECT ... FOR UPDATE`; a version column compare-and-set retried on 0 rows; PostgreSQL REPEATABLE READ/SERIALIZABLE with a retry loop. Back it with `CHECK (balance >= 0)`.
 
+    **Follow-up:** Which of the four still works after you shard the database? — The atomic conditional `UPDATE` and the version compare-and-set, because each touches one row on one shard. `FOR UPDATE` and SERIALIZABLE protect only rows inside one shard's transaction; across shards you need a saga or two-phase commit.
+
     </details>
 
-17. Why are database connections expensive, and how big should a pool be?
+18. [Staff] Why are database connections expensive, and how big should a pool be?
     <details><summary>Answer</summary>
 
     A PostgreSQL connection is a forked process with its own memory and per-connection bookkeeping. Busy connections = throughput × transaction time (2,000/s × 5 ms = 10); Erlang C adds headroom: 19 connections give P(wait) < 1%, so 5,000 app threads behind transaction-mode PgBouncer need ~19 server connections.
 
+    **Follow-up:** Traffic doubles; do you double the pool? — Not by default: busy connections = throughput × transaction time, and beyond the database's cores more connections add contention, not throughput. Recompute with Erlang C, and first look at shortening transactions.
+
     </details>
 
-18. Design seat reservation so a seat is never sold twice in a flash sale.
+19. [Staff] Design seat reservation so a seat is never sold twice in a flash sale.
     <details><summary>Answer</summary>
 
     One row per seat; reserve with `UPDATE seats SET status = 'held', order_id = ?, hold_expires_at = now() + interval '10 minutes' WHERE event_id = ? AND seat_id = ? AND status = 'available'`: 1 row = success, 0 = taken. No read-then-write, so READ COMMITTED suffices and the lock lives microseconds. Payment confirms; a sweeper frees expired holds; a waiting room absorbs the burst ([`../interviews/14-ticket-booking.md`](../interviews/14-ticket-booking.md)).
 
+    **Follow-up:** A hold expires while the payment confirmation is in flight and a sweeper runs; how does every step stay correct? — Every transition is a conditional `UPDATE` on the current state: confirm requires `status = 'held' AND order_id = ? AND hold_expires_at > now()`, the sweeper releases only expired holds, and a payment captured after losing the hold is refunded idempotently.
+
     </details>
 
-19. Design room booking with time ranges and no double booking.
+20. [Staff] Design room booking with time ranges and no double booking.
     <details><summary>Answer</summary>
 
     "Check overlaps, then insert" is write skew via phantom under RC and SI. Best: a PostgreSQL exclusion constraint `EXCLUDE USING gist (room_id WITH =, during WITH &&)`. Otherwise SERIALIZABLE with retries, or lock *and update* the room (or per-day inventory) row first: under PostgreSQL REPEATABLE READ merely locking it is not enough (section 5) ([`../interviews/26-hotel-reservation.md`](../interviews/26-hotel-reservation.md)).
 
+    **Follow-up:** Bookings move to a sharded database; how do you keep the exclusion constraint? — Shard by hotel so all of a room's bookings live on one shard and the constraint stays local; multi-hotel itineraries become sagas with compensation.
+
     </details>
 
-20. After adding an analytics job, disk usage grows and hot-table queries slow down. Why?
+21. [Staff] After adding an analytics job, disk usage grows and hot-table queries slow down. Why?
     <details><summary>Answer</summary>
 
     Its long transaction (or a replica with `hot_standby_feedback`) pins the vacuum horizon, so dead versions pile up: section 8 measured 13× more versions from one open snapshot. Move analytics to a replica without feedback or a warehouse, set `idle_in_transaction_session_timeout` and statement timeouts, alert on `age(backend_xmin)`.
 
+    **Follow-up:** You cannot move the job; how do you bound the damage? — Break it into short transactions, set statement and idle-in-transaction timeouts, run it on a replica without `hot_standby_feedback` (accepting cancelled queries), and alert on the age of the oldest snapshot.
+
     </details>
 
-21. Deadlocks started after a deploy. How do you find and fix them?
+22. [Staff] Deadlocks started after a deploy. How do you find and fix them?
     <details><summary>Answer</summary>
 
     Read the deadlock report (PostgreSQL logs both statements; InnoDB `SHOW ENGINE INNODB STATUS`). Usual causes: rows locked in different orders, a new read-then-update (upgrade), gap locks on inserts in MySQL. Fix with a consistent lock order, `FOR UPDATE` before modifying, smaller transactions, and a retry wrapper.
 
+    **Follow-up:** In MySQL the deadlocks involve only `INSERT`s; how is that possible? — Duplicate-key checks and gap or next-key locks: concurrent inserts of the same key take shared locks, then wait for each other's exclusive ones (the MySQL manual's three-session insert example). Use upserts, a consistent order, or READ COMMITTED to drop most gap locks.
+
     </details>
 
-22. Users sometimes do not see the comment they just posted; reads go to replicas. Fix it.
+23. [Staff] Users sometimes do not see the comment they just posted; reads go to replicas. Fix it.
     <details><summary>Answer</summary>
 
     Replication lag breaks read-your-writes. Read the user's recent data from the primary for a short window, or remember the commit LSN of their last write and read only from replicas that have replayed past it; monitor lag and fall back to the primary when it exceeds a bound ([`../replication/`](../replication/)).
 
+    **Follow-up:** Clients move between regions mid-session; does the LSN approach still work? — Yes if the token travels with the client (a cookie or header with the last commit position) and positions are comparable (one primary): any region's replica waits until it has replayed past it or the read goes to the primary.
+
     </details>
 
-23. Your PostgreSQL primary is at 70% CPU, growing 5% per month. What do you do, in order?
+24. [Principal] Your PostgreSQL primary is at 70% CPU, growing 5% per month. What do you do, in
+    order?
     <details><summary>Answer</summary>
 
     It hits 100% in $\ln(1/0.7)/\ln(1.05) \approx 7$ months. First `pg_stat_statements` top queries, indexes, N+1s, pooling (often 2× in weeks); then replicas and caches; one instance size up buys a doubling, ~14 months. Meanwhile start the long-lead work: vertical partitioning and a shard-aware data access layer; shard only if the trend outruns the biggest box.
 
+    **Follow-up:** The 7-month runway assumed steady growth; a launch next quarter may triple writes. What changes? — The runway becomes weeks: load-test at 3×, move the launch's tables to their own database (vertical split), put non-critical writes behind a queue, add feature flags that throttle the launch, and pull the shard-aware data layer forward.
+
     </details>
 
-24. (Principal) Payments ledger: PostgreSQL, DynamoDB, or Spanner/CockroachDB?
+25. [Principal] Payments ledger: PostgreSQL, DynamoDB, or Spanner/CockroachDB?
     <details><summary>Answer</summary>
 
     Start from invariants: atomic double-entry postings across accounts, no negative balances, idempotent and auditable movements: multi-row transactions with strong isolation. PostgreSQL (SERIALIZABLE or locked atomic statements, append-only postings, idempotency keys) serves most companies for years, sharded by account later. DynamoDB transactions are limited and make reconciliation queries painful. Spanner/CockroachDB when multi-region serializable writes are a day-one requirement and higher commit latency and cost are accepted ([`../interviews/17-payment-system.md`](../interviews/17-payment-system.md)).
 
+    **Follow-up:** Two years later you operate in the EU and the US with data-residency rules; what changes? — Partition the ledger by legal entity and region so each region's postings stay local; cross-region transfers become sagas through clearing accounts; or use a distributed SQL database with regional tables pinned by locality.
+
     </details>
 
-25. (Principal) A 300-engineer codebase at READ COMMITTED had two money-losing races this year. Plan?
+26. [Principal] A team proposes replacing PostgreSQL plus a nightly ETL with one HTAP database so
+    dashboards are real-time. How do you decide?
+    <details><summary>Answer</summary>
+
+    Ask what freshness is needed and for whom, the query shapes (fixed aggregates or ad-hoc scans), the number of sources, and the risk to the OLTP SLO. HTAP (TiDB with TiFlash learner replicas, in-memory column copies) gives consistent, seconds-fresh analytics on one system, but it means migrating the system of record and sharing its failure domain and vendor. Cheaper first steps keep PostgreSQL: CDC into a column store (seconds to minutes of lag) or a replica dedicated to reporting. Choose the smallest change that meets a written freshness SLO, and pilot it with shadow traffic ([`../storage_engines/`](../storage_engines/) section 11).
+
+    **Follow-up:** The CFO asks what 'real-time' is worth; how do you answer? — Price the decision latency: fraud losses or stock-outs per hour of delay, against the second copy, the migration's engineer-months and the risk. Usually only a few metrics need seconds; stream those and keep the rest batch.
+
+    </details>
+
+27. [Principal] A 300-engineer codebase at READ COMMITTED had two money-losing races this year.
+    Plan?
     <details><summary>Answer</summary>
 
     Now: inventory read-check-write paths on money and inventory, convert to atomic conditional statements or `FOR UPDATE`, add `CHECK`/`UNIQUE`/exclusion constraints. Next: a shared transaction helper that retries `40001`/`40P01` with backoff and requires idempotent bodies; move money paths to SERIALIZABLE and measure aborts. Make it stick: interleaving tests, a lint for SELECT-then-UPDATE without a lock, a design-review checklist item, a named owner, and a postmortem template that asks "which isolation level, which anomaly?".
+
+    **Follow-up:** Six months later the lint flags 400 SELECT-then-UPDATE paths; how do you prioritize? — By impact: money and inventory first, then by traffic; fix the top ones with atomic statements and interleaving tests, give the rest owners and a burn-down, and close low-risk ones with a written rationale instead of letting the warnings rot.
 
     </details>
 
 ## 17. Exercises
 
 1. **Break first-updater-wins.** In `mvcc.py`, `MVCCStore._lock_for_write`, delete the
-   `if tx.level in FIRST_UPDATER_WINS:` block and run `transactions_check.py`. Predict first. You
-   should see the SI column report 8 anomalies (even `UPDATE x = x + 1` loses updates), "SI keeps
-   every committed increment" fail (1,770 increments, final sum 1,178), "READ COMMITTED: more
-   anomalies than SNAPSHOT" fail (SI now breaks 166 of 250 histories), and, subtly, SSI still
-   catch the scripted lost update (rw edges) but allow 20 non-serializable random histories: blind
+   `if tx.level in FIRST_UPDATER_WINS:` block and run `transactions_check.py`. Predict first:
+   which columns and checks fail, and does SSI still catch everything?
+   <details><summary>Observed</summary>
+
+   The SI column reports 8 anomalies (even `UPDATE x = x + 1` loses updates), "SI keeps every
+   committed increment" fails (1,770 increments, final sum 1,178), "READ COMMITTED: more anomalies
+   than SNAPSHOT" fails (SI now breaks 166 of 250 histories), and, subtly, SSI still catches the
+   scripted lost update (rw edges) but allows 20 non-serializable random histories: blind
    write-write conflicts are not rw-antidependencies.
-2. **Break predicate tracking.** In `MVCCStore._note_write`, drop the `range_readers` union. The SSI
-   column lets the double booking through and 5 of 250 random histories (those with scans) become
-   non-serializable: the same bug as `TwoPLStore(range_locks=False)`.
+
+   </details>
+2. **Break predicate tracking.** In `MVCCStore._note_write`, drop the `range_readers` union.
+   Predict what the SSI column and the random histories do.
+   <details><summary>Observed</summary>
+
+   The SSI column lets the double booking through and 5 of 250 random histories (those with
+   scans) become non-serializable: the same bug as `TwoPLStore(range_locks=False)`.
+
+   </details>
 3. **Break victim selection.** In `scheduler.run`, `drain`, change `max(...)` to `min(...)` so the
-   oldest transaction in a cycle dies. Only "deadlock broken by aborting the youngest" fails:
-   correctness survives, fairness does not (long transactions can starve). Explain why.
+   oldest transaction in a cycle dies. Predict which checks fail, and explain why.
+   <details><summary>Observed</summary>
+
+   Only "deadlock broken by aborting the youngest" fails: correctness survives, fairness does not
+   (long transactions can starve).
+
+   </details>
 4. **Cahill's refinement.** Abort a pivot only if its T_out committed first. Goal: fewer than the
    31 false-positive histories with still 0 anomalies; add a check that prints both.
 5. **Optimistic concurrency control.** Add `OCCStore` (Kung & Robinson backward validation: buffer
@@ -986,10 +1085,23 @@ Answer each one out loud in under two minutes, then open the answer.
     [`../principal/`](../principal/)) for 50,000 tickets sold in 10 minutes to 2 million users:
     seat model, reservation statement, isolation level, hold expiry, waiting room, primary failure
     mid-sale. Quote numbers from sections 10–11.
+    Success criteria:
+    - peak reservation writes/s derived from the sale shape, within 2× of a defended estimate;
+    - the exact reservation statement and why it cannot oversell at the chosen isolation level;
+    - connection-pool size from Little's law / Erlang C (section 11), with the arithmetic;
+    - what happens to in-flight holds if the primary fails mid-sale (RPO, RTO, rollback plan);
+    - names the trade-off between hold length, abandonment and fairness.
 12. **Design: from one PostgreSQL to shards.** A 6 TB primary at 75% CPU for a B2B SaaS: write the
     18-month plan (measurements, scale-up, vertical split, shard key, logical vs physical shard
     counts, double-write migration with verification and rollback, cross-tenant features) and
     compare it with moving to distributed SQL.
+    Success criteria:
+    - a CPU runway in months from the growth rate, with the arithmetic;
+    - the shard key and the share of queries that stay single-shard;
+    - \$/month before and after for both options (sharded PostgreSQL vs distributed SQL);
+    - blast radius of one shard failing, and the rollback plan at every migration step;
+    - scores >= 3 on each signal of
+      [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
 ## 18. Resources
 
@@ -1006,6 +1118,9 @@ Answer each one out loud in under two minutes, then open the answer.
   Database System*, CACM; Kung & Robinson (1981), *On Optimistic Methods for Concurrency Control*,
   ACM TODS; Härder & Reuter (1983), *Principles of Transaction-Oriented Database Recovery*, ACM
   Computing Surveys.
+- Mohan, Haderle, Lindsay, Pirahesh & Schwarz (1992), *ARIES: A Transaction Recovery Method
+  Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging*, ACM TODS
+  (built in [`../storage_engines/`](../storage_engines/) section 13).
 - Selinger et al. (1979), *Access Path Selection in a Relational Database Management System*,
   SIGMOD 1979.
 - Gray & Reuter (1992), *Transaction Processing: Concepts and Techniques*; Kleppmann (2017),

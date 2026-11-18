@@ -4,7 +4,9 @@ reference, a closed-form formula or an invariant, over many seeded random trials
 also runs a deliberately broken variant (a negative control) to prove the test has teeth.
 
   1. pagination: keyset never duplicates or skips under concurrent inserts/deletes; offset does;
-     keyset without an id tiebreaker skips ties; page tokens reject tampering; cost model
+     keyset without an id tiebreaker skips ties; keyset over a MUTABLE sort key duplicates and
+     skips, unless edits only move rows past the cursor (the sync pattern: re-delivered, never
+     skipped); page tokens reject tampering; cost model
   2. idempotency keys: N concurrent duplicates -> exactly one side effect and identical
      responses (check-then-act store double-charges); 409 / 422 / TTL; lossy network retries
      match 1/(1-p) without keys and exactly 1 with keys; crash mid-request needs end-to-end keys
@@ -16,7 +18,8 @@ also runs a deliberately broken variant (a negative control) to prove the test h
      writer and new reader/old writer agree; unknown fields survive an old middleman;
      reusing a field number or a positional format corrupts data
   6. GraphQL: DataLoader result == naive result with a constant number of queries; the static
-     cost bound is never below the real node count; limits reject expensive queries
+     object bound is never below the real object count; GitHub's connection-only node count
+     reproduces GitHub's documented example; limits reject expensive queries
 
 Run:
     python api_design/api_check.py
@@ -72,6 +75,35 @@ def check_pagination():
            f"dup {tot['offset'][0]:,}, skip {tot['offset'][1]:,}")
     report("negative control: keyset without an id tiebreaker skips rows with equal sort keys",
            tot["notie"][1] > 0, f"skip {tot['notie'][1]:,} with no mutations at all")
+
+    moved = {"random": [0, 0], "head": [0, 0], "tail": [0, 0]}
+    for trial in range(30):
+        rng = random.Random(500 + trial)
+        n, limit = rng.randrange(200, 500), rng.randrange(5, 30)
+        for move_to in moved:
+            d, s, _ = pg.anomaly_rate("keyset", n, limit, 1, 1, seed=500 + trial, moves=2,
+                                      move_to=move_to)
+            moved[move_to][0] += d
+            moved[move_to][1] += s
+    report("negative control: keyset over a MUTABLE sort key (edits re-key rows) duplicates "
+           "and skips", moved["random"][0] > 0 and moved["random"][1] > 0 and
+           moved["head"][1] > 0,
+           f"30 traversals, 2 re-keyed rows per page: anywhere dup {moved['random'][0]:,} skip "
+           f"{moved['random'][1]:,}; to the top skip {moved['head'][1]:,}")
+    ok, dups, rows = True, 0, 0
+    for trial in range(30):
+        rng = random.Random(700 + trial)
+        t = pg.make_table(rng.randrange(200, 500), rng)
+        initial = t.ids()
+        mut = pg.Mutator(rng, 0, 1, moves=1, move_to="tail")
+        got = pg.traverse(t, "keyset", rng.randrange(10, 40), mut)
+        stable = [i for i in initial if i not in mut.deleted]
+        ok &= set(stable) <= set(got)
+        dups += len(got) - len(set(got))
+        rows += len(stable)
+    report("sync pattern (updated_at ascending, an edit moves the row to the end): no skips; "
+           "repeats are re-deliveries the client dedupes by id", ok and dups > 0,
+           f"30 traversals, {rows:,} stable rows all delivered, {dups:,} re-deliveries")
 
     ok = True
     for seed in range(20):
@@ -372,13 +404,21 @@ def check_graphql():
         posts = [p for u in users for p in u["posts"]]
         comments = [c for p in posts for c in p["comments"]]
         naive_formula &= a.queries == 1 + len(users) + len(posts) + len(comments)
-        bound_ok &= gql.count_nodes(ra) <= gql.max_nodes(q)
+        bound_ok &= gql.count_nodes(ra) <= gql.max_objects(q)
         trials += 1
     report("DataLoader result == naive result, always 4 queries (one per level)", ok,
            f"{trials} random queries")
     report("naive executor issues 1 + users + posts + comments queries (the N+1)",
            naive_formula)
-    report("static cost bound >= actual objects returned", bound_ok)
+    report("static object bound (max_objects) >= actual objects returned", bound_ok)
+    gh_simple = gql.max_nodes({"users": {"args": {"first": 50}, "fields": {
+        "posts": {"args": {"first": 10}, "fields": {"title": {}}}}}})
+    big = gql.page_query(100, 100, 100)
+    report("max_nodes counts connections only, as GitHub documents it",
+           gh_simple == 550 and gql.max_objects(big) == 2_010_100,
+           f"users(50){{posts(10)}} = {gh_simple} (GitHub's example: 50 + 50 x 10 = 550); "
+           f"users(100){{posts(100){{comments(100){{author}}}}}}: 1,010,100 connection nodes, "
+           f"{gql.max_objects(big):,} objects incl. authors")
     rej = 0
     for q in (gql.page_query(100, 100, 100), gql.page_query(101, 1, 1),
               {"users": {"args": {"first": 2}, "fields": {"posts": {"fields": {"title": {}}}}}}):

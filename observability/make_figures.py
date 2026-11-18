@@ -1,6 +1,6 @@
 """
 Draw every figure in observability/README.md from the module's own code (real simulation
-results, deterministic seeds). Writes observability/images/*.png in ~20 s.
+results, deterministic seeds). Writes observability/images/*.png in ~50 s.
 
 Run:
     python observability/make_figures.py
@@ -18,6 +18,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from gorilla import bits_per_point, realistic_series  # noqa: E402
+from experiments import (binomial_sampler, boundaries, crossing_probability,  # noqa: E402
+                         cuped_experiments, false_positive_rate, group_sequential_constant,
+                         peeking_simulation, variance_of)
 from metrics import cardinality_ladder  # noqa: E402
 from sketches import (DDSketch, FixedBucketHistogram, HDRHistogram,  # noqa: E402
                       average_of_quantiles, exact_quantile, exponential_bounds,
@@ -398,6 +401,110 @@ def fig_alert_strategies():
     save(fig, "alert_strategies.png")
 
 
+def fig_peeking():
+    looks = list(range(1, 21))
+    exact = [crossing_probability([1.959964] * k) for k in looks]
+    first = peeking_simulation(experiments=4000)
+    sim_k = [1, 2, 3, 5, 7, 10, 15, 20]
+    fig, (a, b) = plt.subplots(1, 2, figsize=(12.5, 4.8))
+    a.plot(looks, [e * 100 for e in exact], "-", color="tab:red",
+           label="peeking at |z| > 1.96: exact (grid recursion)")
+    a.plot(sim_k, [false_positive_rate(first, k) * 100 for k in sim_k], "o", color="tab:red",
+           mfc="none", label="peeking: 4,000 simulated A/A tests")
+    pocock = {k: group_sequential_constant("pocock", k) for k in (2, 5, 10)}
+    for k, c in pocock.items():
+        fp = false_positive_rate(peeking_simulation(looks=k, bounds=[c] * k, seed=1), k)
+        a.plot(k, fp * 100, "s", color="tab:green",
+               label="Pocock boundary (simulated)" if k == 2 else None)
+        a.annotate(f"c = {c:.3f}", (k, fp * 100), textcoords="offset points", xytext=(5, 6),
+                   fontsize=8, color="tab:green")
+    a.axhline(5, color="k", ls="--", lw=1, label="the 5% you think you have")
+    a.set_xlabel("number of looks (one z-test per day)")
+    a.set_ylabel("false positive rate (%), no real effect")
+    a.set_title("Peeking turns a 5% test into a 25% test")
+    a.set_xticks([1, 2, 5, 10, 15, 20])
+    a.set_ylim(0, 30)
+    a.legend(fontsize=8, loc="upper left")
+    a.grid(alpha=0.3)
+
+    rng = random.Random(11)
+    draw = binomial_sampler(1000, 0.05)
+    days = np.arange(1, 21)
+    shown = 0
+    for _ in range(60):
+        ct = cc = 0
+        path = []
+        for d in days:
+            ct += draw(rng)
+            cc += draw(rng)
+            n = d * 1000
+            p = (ct + cc) / (2 * n)
+            path.append((ct - cc) / n / math.sqrt(p * (1 - p) * 2 / n))
+        crossed = any(abs(z) > 1.959964 for z in path)
+        if crossed and abs(path[-1]) < 1.959964 and shown < 4:
+            b.plot(days, path, color="tab:red", lw=1.4)
+            shown += 1
+        else:
+            b.plot(days, path, color="tab:gray", lw=0.5, alpha=0.5)
+    c20 = group_sequential_constant("pocock", 20)
+    obf20 = boundaries("obrien-fleming", 20, group_sequential_constant("obrien-fleming", 20))
+    for sign in (1, -1):
+        b.axhline(sign * 1.959964, color="k", ls="--", lw=1,
+                  label="1.96 (fixed-horizon threshold)" if sign > 0 else None)
+        b.axhline(sign * c20, color="tab:green", lw=1.2,
+                  label=f"Pocock, 20 looks: {c20:.2f}" if sign > 0 else None)
+        b.plot(days, [sign * x for x in obf20], color="tab:blue", lw=1.2,
+               label="O'Brien-Fleming, 20 looks" if sign > 0 else None)
+    b.set_ylim(-5, 5)
+    b.set_xticks([1, 5, 10, 15, 20])
+    b.set_xlabel("day of the A/A test (1,000 users per arm per day)")
+    b.set_ylabel("z statistic (treatment - control)")
+    b.set_title("60 A/A tests: red ones were 'significant' on some day,\nyet end inside 1.96")
+    b.legend(fontsize=8, loc="lower right")
+    b.grid(alpha=0.3)
+    save(fig, "peeking.png")
+
+
+def fig_cuped():
+    rhos = [i / 10 for i in range(10)]
+    ratios = []
+    for rho in rhos:
+        runs = cuped_experiments(rho, seed=int(rho * 10))
+        ratios.append(variance_of([r["cuped"] for r in runs]) /
+                      variance_of([r["plain"] for r in runs]))
+    fig, (a, b) = plt.subplots(1, 2, figsize=(12.5, 4.8))
+    grid = np.linspace(0, 0.95, 100)
+    a.plot(grid, 1 - grid ** 2, "-", color="tab:blue", label="theory: 1 - rho^2")
+    a.plot(rhos, ratios, "o", color="tab:blue", mfc="none",
+           label="measured: 500 experiments x 100 users/arm each")
+    a.axhline(0.5, color="tab:gray", ls=":", lw=1)
+    a.annotate("Bing: ~50% (Deng et al. 2013)\n= half the users for the same power",
+               (0.71, 0.5), textcoords="offset points", xytext=(-150, -40), fontsize=8,
+               arrowprops=dict(arrowstyle="->", color="tab:gray"))
+    a.set_xlabel("correlation between pre-period X and in-experiment Y (rho)")
+    a.set_ylabel("variance of the effect estimate,\nCUPED / plain (= users needed)")
+    a.set_title("CUPED removes the part of Y that X already predicted")
+    a.legend(fontsize=8, loc="lower left")
+    a.grid(alpha=0.3)
+
+    plain = cuped_experiments(0.7, seed=7)
+    bad = cuped_experiments(0.7, post_treatment=True)
+    bins = np.linspace(-1.2, 1.6, 36)
+    b.hist([r["plain"] for r in plain], bins=bins, alpha=0.45, color="tab:gray",
+           label="plain difference in means")
+    b.hist([r["cuped"] for r in plain], bins=bins, alpha=0.6, color="tab:blue",
+           label="CUPED, pre-period covariate (rho 0.7)")
+    b.hist([r["cuped"] for r in bad], bins=bins, histtype="step", lw=1.8, color="tab:red",
+           label="CUPED on an IN-experiment covariate")
+    b.axvline(0.3, color="k", ls="--", lw=1, label="true effect 0.3")
+    b.set_xlabel("estimated treatment effect (500 experiments, 100 users/arm)")
+    b.set_ylabel("experiments")
+    b.set_title("Same truth: CUPED narrows the estimate;\na post-treatment covariate erases it")
+    b.legend(fontsize=8, loc="upper left")
+    b.grid(alpha=0.3)
+    save(fig, "cuped.png")
+
+
 def main():
     os.makedirs(IMG, exist_ok=True)
     fig_averaged_percentiles()
@@ -409,6 +516,8 @@ def main():
     fig_burn_rate_detection()
     fig_burn_rate_timeline()
     fig_alert_strategies()
+    fig_peeking()
+    fig_cuped()
 
 
 if __name__ == "__main__":

@@ -30,10 +30,11 @@ double-entry ledger and reconciliation as one system.
 | Are we a PSP or a platform calling PSPs? | This design is a Stripe-like platform: a merchant API in front of several downstream processors (PSPs/acquirers) it must reconcile against |
 | Pay-in only, or refunds, payouts, disputes? | Money leaving you needs holds, reserves and its own idempotency |
 | Cards only, or bank transfers? | Bank rails fail late (returns days later): states must allow late failure |
-| Separate authorize and capture? | Adds authorized-but-uncaptured state with expiry |
+| Separate authorize and capture? | Adds the authorized-but-uncaptured `requires_capture` state, which expires (~7 days for online cards) into `canceled` |
 | Multi-currency, data residency? | Per-currency accounts, FX journals; EU data in the EU |
 
-**Functional:** create/confirm/capture payments; full and partial refunds; every money movement in
+**Functional:** create/confirm/capture/cancel payments (automatic or manual capture); full and
+partial refunds; disputes (chargebacks) as a payment state with ledger journals; every money movement in
 an append-only **double-entry ledger**; signed webhooks to merchants and from PSPs; scheduled
 payouts to sellers; **reconciliation** against PSP settlement reports and bank statements.
 
@@ -108,9 +109,11 @@ Idempotency-Key: 6f1c2a9e-4b7d-4f61-9a55-0f3e2d1c8b7a
  "status": "requires_confirmation", "created": 1763469128}
 ```
 
-`POST /v1/payment_intents/{id}/confirm` returns `succeeded`, `requires_action` (3-D Secure),
+`POST /v1/payment_intents/{id}/confirm` returns `succeeded`, `requires_capture` (authorized, when
+`capture_method` is `"manual"`), `requires_action` (3-D Secure),
 **`processing` with 202 (outcome not yet known)**, or 402 with a decline code. Also
-`.../capture` (optional `amount_to_capture`), `POST /v1/refunds`, `GET /v1/payment_intents/{id}`
+`.../capture` (optional `amount_to_capture`; only from `requires_capture`), `.../cancel` (void an
+uncaptured authorization; 409 after capture, use a refund), `POST /v1/refunds`, `GET /v1/payment_intents/{id}`
 (primary or LSN token for read-your-writes) and `GET /v1/balance_transactions?limit=100&starting_after=...`
 (keyset cursor, [`api_design/pagination.py`](../api_design/pagination.py)).
 
@@ -119,7 +122,7 @@ Idempotency-Key: 6f1c2a9e-4b7d-4f61-9a55-0f3e2d1c8b7a
 ```protobuf
 message PostJournalRequest {
   string journal_id = 1;      // deterministic, e.g. "att_7:capture"; primary key in the ledger
-  string type = 2;            // capture | refund | fee | payout | reversal
+  string type = 2;            // capture | refund | fee | payout | dispute | dispute_reversal | reversal
   int64 effective_at_ms = 3;
   repeated Entry entries = 4; // must balance per currency
 }
@@ -158,7 +161,7 @@ CREATE TABLE payment_intents (
 CREATE TABLE payment_attempts (            -- one row per call to a PSP
   id text PRIMARY KEY,                     -- att_7: also the idempotency key sent to the PSP
   intent_id text NOT NULL, psp text NOT NULL, psp_reference text UNIQUE,
-  state text NOT NULL,                     -- pending | unknown | succeeded | failed
+  state text NOT NULL,                     -- pending | unknown | authorized | succeeded | failed | voided
   created_at timestamptz NOT NULL);
 CREATE TABLE idempotency_keys (
   merchant_id text, key text, fingerprint bytea NOT NULL, state text NOT NULL,
@@ -249,22 +252,49 @@ flowchart LR
   matches the ledger with settlement files and bank statements. **Payout saga** moves seller
   balances out after a reserve window.
 
-**Payment state machine** (transitions only move forward, so a late webhook cannot regress it):
+**Payment state machine.** Transitions follow only these edges, each a guarded `UPDATE ... WHERE
+status = :expected AND version = :v`, so a late or duplicate webhook that names a transition the
+current state does not have is dropped (and the status re-read from the PSP). The status values
+match the API: `requires_capture` is the authorized-but-uncaptured state of `capture_method:
+"manual"`, `canceled` is terminal, and the only edge back into `succeeded` is a dispute won.
 
 ```mermaid
 stateDiagram-v2
     [*] --> requires_confirmation
     requires_confirmation --> processing: confirm
+    requires_confirmation --> canceled: cancel
     processing --> requires_action: 3DS challenge
     requires_action --> processing: 3DS done
-    processing --> succeeded: captured
+    processing --> succeeded: authorized and captured
+    processing --> requires_capture: authorized, manual capture
     processing --> requires_payment_method: declined
     processing --> unknown_outcome: PSP timeout or 5xx
     unknown_outcome --> succeeded: status query or webhook
+    unknown_outcome --> requires_capture: query shows auth only
     unknown_outcome --> requires_payment_method: PSP confirms no charge
     requires_payment_method --> processing: new attempt, new PSP key
+    requires_payment_method --> canceled: cancel
+    requires_capture --> succeeded: capture, full or partial
+    requires_capture --> canceled: void, or authorization expired
     succeeded --> refunded: refunds reach captured amount
+    succeeded --> disputed: chargeback opened
+    disputed --> succeeded: dispute won
+    disputed --> dispute_lost: dispute lost
 ```
+
+- **`requires_capture`** holds the customer's funds without moving them (hotels, marketplaces that
+  ship later). `capture` may take less than the authorized amount (`amount_to_capture`); the
+  remainder is released. Authorizations expire: for online card payments typically after about 7
+  days (network- and transaction-type-dependent; shorter for some merchant-initiated and in-person
+  payments), so a scheduler warns the merchant before expiry and the PSP's expiry event moves the
+  intent to `canceled`.
+- **`canceled`** is reached by `POST .../cancel` before capture (for an authorization this is a
+  **void**: the hold is released, no money moved, no ledger journal) or by authorization expiry.
+  After capture there is no cancel, only refunds.
+- **`disputed`** is entered on the PSP's chargeback notification, which arrives days to months after
+  capture with the amount already debited plus a fee: the ledger posts a `dispute` journal at once
+  (section 14, follow-up 8). Winning posts a `dispute_reversal` journal and returns to `succeeded`;
+  losing is terminal. Partial refunds stay in `succeeded` (`amount_refunded` tracks them).
 
 **Critical path: confirm, the PSP times out, a webhook resolves it.**
 
@@ -475,6 +505,7 @@ regional DR failover reconciles the last seconds against PSPs before taking writ
 | Added latency p99 (PSP time excluded) | < 300 ms | 5-min p99 breach |
 | Authorization rate per PSP, brand, country | Within 2 points of 7-day baseline | Anomaly: a PSP silently declining is an outage that returns 200 |
 | `unknown` attempts older than 10 min | 0 | Any for 15 min |
+| `requires_capture` intents within 24 h of authorization expiry | Merchant-notified, 100% | Rising count: a merchant's capture job is broken and its revenue is about to be released by expiry |
 | Outbox age | < 5 s p99 | > 60 s |
 | Sum of all balances per currency | Exactly 0 | Page on any non-zero |
 | Clearing accounts past window | 0 unexplained | Aging > 3 days |
@@ -597,9 +628,12 @@ reserved database instances and archiving old partitions are the levers.
 8. How do chargebacks fit?
    <details><summary>Answer</summary>
 
-   A late external reversal: weeks later the PSP debits the amount plus a fee. Add a dispute state
-   and journals debiting seller payable (or a loss account if insufficient) and crediting PSP
-   clearing. Payout reserves exist to fund this; evidence submission is a deadline-driven workflow.
+   A late external reversal: days to months later the PSP debits the amount plus a fee. The intent
+   moves `succeeded → disputed` (section 5) and a `dispute` journal debits seller payable (or a loss
+   account if the balance is insufficient) and credits PSP clearing. Winning posts a
+   `dispute_reversal` journal and returns the intent to `succeeded`; losing is terminal
+   (`dispute_lost`). Payout reserves exist to fund this; evidence submission is a deadline-driven
+   workflow.
 
    </details>
 9. Multiple currencies?
@@ -671,7 +705,7 @@ reserved database instances and archiving old partitions are the levers.
    A bank debit is submitted in batch files, not as an RPC with a deadline, and fails late: ACH
    returns arrive mostly within two banking days but unauthorized consumer debits can be returned
    for 60 days, and SEPA payers can claim refunds for 8 weeks (13 months if unauthorized). The
-   decision that flips is that `succeeded` is final at capture: the state machine gains
+   decision that flips is that `succeeded` is final at capture (only a card dispute could reopen it): the state machine gains
    `pending_settlement` and a late `returned` transition, and the ledger credits sellers to a
    pending balance that becomes available only after a per-rail return window. Idempotency moves
    from a PSP key to the (file, trace number) of each entry, and a resubmitted file must not

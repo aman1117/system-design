@@ -26,15 +26,15 @@ rubric. No spreadsheet, no vendor calculator: you see every line.
 
 | File | What it teaches |
 |------|-----------------|
-| `mock_interview.py` | A timed mock: `PROBLEMS` (the 28 designs in `../interviews/` and their hard parts), `PHASES` (budgets, phrases, traps), `PROBES`, `FOLLOW_UPS` (100 in 10 themes), and the 7-signal rubric `level_from_scores()`. `--seed`, `--minutes 60`, `--problem 17`, `--grade`, `--followups`. |
+| `mock_interview.py` | A timed mock: `PROBLEMS` (the 36 designs in `../interviews/` and their hard parts), `PHASES` (budgets, phrases, traps), `PROBES`, `FOLLOW_UPS` (100 in 10 themes), the 7-signal rubric `level_from_scores()`, and `DEEP_DIVE` (the past-project round, section 14). `--seed`, `--minutes 60`, `--problem 17`, `--grade`, `--followups`, `--deep-dive`. |
 | `framework_visual.py` | Terminal walkthrough of the 45-minute framework on a news feed: clock, what you say and draw, the probe, the signal. |
-| `estimation_drill.py` | `make_problem()` (seeded problems in six product shapes), `solve()` (DAU → QPS → storage → egress → servers), `grade()` (2x / 10x tolerance), `newsfeed()`. `--quiz` grades you. |
+| `estimation_drill.py` | `make_problem()` (seeded problems in six product shapes), `solve()` (DAU → QPS → storage → egress → servers), `grade()` (2x / 10x tolerance), `newsfeed()` (the assumptions of `../interviews/05-news-feed.md`), `celebrity_threshold()`. `--quiz` grades you. |
 | `tradeoff_matrix.py` | `Decision`, `flip_interval()` (exact weight range where the winner survives), `brute_flip()`, `tornado()`, `win_probability()` (Monte Carlo). Example: a payments-ledger datastore. |
 | `cost_model.py` | TCO with approximate 2024 us-east-1 list prices: `tiered_cost()`, `compute_cost()` (on-demand vs commitments), `monthly_bill()` for three architectures, `commitment_breakeven()`, `build_vs_buy()`. |
 | `capacity.py` | `forecast()`, `fit_growth()` (least squares on log demand + 12 seasonal terms), `plan()` (headroom, N+spares, zone loss; which binds), `procurement()`, `overload_probability()`. |
-| `principal_check.py` | Every calculator vs a hand computation, brute force or simulation: 27 checks, two negative controls, ~2.5 s. |
+| `principal_check.py` | Every calculator vs a hand computation, brute force or simulation: 31 checks, four negative controls (flat-rate egress, a fleet sized on the average, a sign-flipped flip formula, independently drawn chat reads), ~2 s. |
 | `make_figures.py` → `images/` | Draws the 7 figures below from the code (~10 s). |
-| `templates/` | `design_doc.md` (RFC skeleton), `adr.md` (one decision, door type, revisit triggers), `design_review_checklist.md` (nine areas), `interview_scorecard.md` (7 signals with evidence, time check, red flags). |
+| `templates/` | `design_doc.md` (RFC skeleton), `adr.md` (one decision, door type, revisit triggers), `design_review_checklist.md` (nine areas), `interview_scorecard.md` (7 signals with level-4 anchors, evidence, time check, red flags), `project_deep_dive.md` (the past-project round: structure, probes, impact in numbers). |
 
 ### Suggested order
 
@@ -47,8 +47,10 @@ rubric. No spreadsheet, no vendor calculator: you see every line.
 4. Read section 8 (the worked interview) slowly, then section 9 (three levels of answer).
 5. Read sections 10–11 with `python principal/cost_model.py` and `python principal/capacity.py`
    open (< 1 s each).
-6. Run `python principal/principal_check.py`: every number in sections 4–11, checked (~2.5 s).
-7. Read sections 12–16 with the four files in `templates/` open next to them.
+6. Run `python principal/principal_check.py`: every number in sections 4–11, checked (~2 s).
+7. Read sections 12–16 with the five files in `templates/` open next to them; fill in
+   `templates/project_deep_dive.md` for one project and rehearse it with
+   `python principal/mock_interview.py --deep-dive` (45 min).
 8. Read sections 17–19, then do a real mock:
    `python principal/mock_interview.py` (45 min), fill in `templates/interview_scorecard.md`, and
    grade yourself with `--grade`.
@@ -82,14 +84,17 @@ across companies (the rubric in `mock_interview.py` is a synthesis, not any one 
 
 **What to look at:** the senior polygon (blue) needs a 3 on scope, depth and communication but
 only a 2 on ambiguity, trade-offs, drive and operability: a senior candidate may be steered.
-The staff bar (green) is a uniform 3: *nothing* needs rescue. The principal bar (red) is a 4 on
-everything except depth, where it stays at 3: principal candidates are not expected to know
-more facts than staff candidates; they are expected to **reframe** the problem (a 4 means
-"changed the framing", for example "the real constraint here is egress cost, not QPS").
-`level_from_scores()` grants a level when no signal is more than one point below its bar and
-the total meets the bar's total, so depth cannot be fully bought back with polish:
-`--grade 4,4,4,2,4,4,4` reads as staff. `principal_check.py` proves the mapping monotone over
-all $4^7 = 16{,}384$ score vectors.
+The staff bar (green) is a uniform 3: *nothing* needs rescue. The principal bar (red) adds two
+non-negotiable 4s, **scope and trade-offs**, and then *any two more* signals at 4 (the dashed
+line is one example: drive and operability); nothing may drop below 3. Principal candidates are
+not expected to know more facts than staff candidates, nor to reframe all seven signals in 45
+minutes; they are expected to **reframe** the problem where it matters (a 4 means "changed the
+framing", for example "the real constraint here is egress cost, not QPS"; the per-signal level-4
+anchors are in `templates/interview_scorecard.md`). For senior and staff, `level_from_scores()`
+grants a level when no signal is more than one point below its bar and the total meets the
+bar's total; principal has no slack, so depth cannot be bought back with polish:
+`--grade 4,4,4,2,4,4,4` reads as staff, while `--grade 4,3,4,3,4,3,4` reads as principal.
+`principal_check.py` proves the mapping monotone over all $4^7 = 16{,}384$ score vectors.
 
 The three sentences that summarize the levels:
 
@@ -129,7 +134,7 @@ Phrases that move the interview forward (say them; they are signals in themselve
 |---|---|---|
 | Clarify | "Let me pin down who uses this, the top three features, and the numbers that drive the design." | Announces structure; caps the questions at a handful. |
 | Clarify | "I'm putting ads and DMs out of scope so we can go deep on the feed. OK?" | Scope cut + check-in: shows judgement, invites correction. |
-| Estimate | "Peak reads are ~70k/s, writes ~3.5k/s, so it's read-heavy 20:1; that says precompute and cache." | Ends every number with a decision. |
+| Estimate | "Peak reads are ~174k/s, writes ~7k/s, so it's read-heavy 25:1; that says precompute and cache." | Ends every number with a decision. |
 | Transition | "The core flow works. The hard parts are A and B; I'd like to go deep on A first because it drives cost. Sound good?" | You choose the deep dive (drive) and justify it (judgement). |
 | Hint received | "Good point; that breaks my assumption about X. Let me adjust: ..." | Coachability is a signal; arguing with a hint is a red flag. |
 | Wrap-up | "If I had another week: the top risk is ..., the first alert I'd write is ..., at 10x the first thing to break is ..." | Operability, risk and evolution in one sentence. |
@@ -188,20 +193,28 @@ The chain, one multiplication per step (`estimation_drill.solve()`):
 \end{aligned}
 ```
 
-The news feed of section 8, as printed by `python principal/estimation_drill.py`:
+The news feed of section 8 (the same assumptions as
+[`../interviews/05-news-feed.md`](../interviews/05-news-feed.md)), as printed by
+`python principal/estimation_drill.py`:
 
 ```
-News feed numbers used in the worked interview (200M DAU):
-  posts 1,157/s avg, 3,472/s peak; feed loads 23,148/s avg, 69,444/s peak
-  fan-out on write 231,481 timeline inserts/s avg, 694,444/s peak
-  timeline cache 1,280 GB raw, ~2,560 GB with overhead; posts 110 TB/yr with 3 replicas
+News feed numbers used in the worked interview (same assumptions as interviews/05, 500M DAU):
+  posts 2,315/s avg, 6,944/s peak; feed loads 57,870/s avg, 173,611/s peak; read:write 25:1
+  fan-out on write 462,963 timeline inserts/s avg, 1,388,889/s peak
+  timeline cache 6,400 GB raw, 12,800 GB with 2 copies; posts 66 TB/yr with 3 replicas
+  celebrity threshold = share of peak fan-out capacity x time window:
+    freshness budget: 10% of the fleet for the 5 s SLO   ->   694,444 followers
+    isolation budget: 1% of the fleet for 1 s            ->    13,889 followers
+  one 100M-follower post pushed = 72 s of the whole fleet's peak budget
 ```
 
-Every line is a decision: read:write is 20:1 (precompute and cache reads); fan-out on write
-costs ~700k inserts/s at peak (affordable for an in-memory store, but a single 50M-follower
-account would cost 72 s of that whole budget, hence the celebrity special case); timelines
-are ~2.6 TB of RAM (dozens of cache nodes, not thousands); post bodies are ~110 TB/year
-(sharded storage, not one box).
+Every line is a decision: read:write is 25:1 (precompute and cache reads); fan-out on write
+costs ~1.4M inserts/s at peak (affordable for an in-memory store sharded over ~130 nodes, ~11k
+appends per node per second), but a single 100M-follower account would cost 72 s of that whole
+budget, hence the celebrity special case; timelines of 16-byte (post, author) entries are
+12.8 TB of RAM for two copies (~130 cache nodes, not thousands); post rows are ~66 TB/year
+(sharded storage, not one box). The two threshold lines are the same formula with two budgets,
+a 50x difference: section 8 shows how to choose.
 
 **Safe rounding:** $1 \text{ day} \approx 10^5$ s is 16% off and changes no decision; a
 million a day is ~12/s. **The grader** accepts 2x as "on target" and 10x as "right order of
@@ -210,16 +223,22 @@ changes the design. Latency numbers and queueing live in [`../estimation/`](../e
 A drill problem:
 
 ```
-  chat: 30,000,000 DAU, 42 writes and 30 reads per user per day, 200 B per write, 200 B per read, peak x2.5
-    writes       14,583/s   reads       10,417/s   read:write 0.71:1
-    peak         62,500/s   storage 275.9 TB/yr (x3 replicas)   egress 0.02 Gbit/s
-    cache (20% of a day's reads) 36 GB   servers at 60% 21
+  chat: 30,000,000 DAU, 42 messages sent per user per day, each read by 1.8 recipients/devices, 200 B per write, 200 B per read, peak x2.5
+    writes       14,583/s   reads       26,250/s   read:write 1.8:1
+    peak        102,083/s   storage 275.9 TB/yr (x3 replicas)   egress 0.04 Gbit/s
+    cache (20% of a day's reads) 91 GB   servers at 60% 35
 ```
 
-Chat is the rare *write-heavy* product (0.71:1), egress is negligible and storage (~276 TB a
-year with replication) is the line that grows: a different design from the feed, learned in four
-multiplications. **When not to estimate:** if the interviewer says "assume it fits", give one
-sentence of scale and move on.
+Chat's read:write ratio is small: a message is read only by its recipients (1.2–5 per message
+in the drill; 1.8:1 here), against 25:1 for a feed whose posts are read by ~200 followers over
+many loads. Reads and writes cannot be estimated independently: each
+read *is* a delivered write, so reads = writes × recipients. Sample them separately and you get
+nonsense such as a "write-heavy" 0.71:1 chat app (the check's negative control shows independent
+draws do that for most chat problems). So writes are the design driver: every message is a
+durable, ordered append, storage (~276 TB a year with replication) is the line that grows, and
+egress is negligible. A different design from the feed, learned in four multiplications.
+**When not to estimate:** if the interviewer says "assume it fits", give one sentence of scale
+and move on.
 
 ## 5. Deciding under uncertainty: doors, reversibility and the trade-off sentence
 
@@ -249,7 +268,7 @@ you can name), and **the cost of reversing grows with time** (a partition key is
 A is the benefit, B the price, C why this context accepts it, D an *observable* trigger:
 
 - "Fan-out on write gives us ~5 ms feed reads at the cost of ~200x write amplification; we accept
-  that because reads outnumber writes 20:1; we'd revisit if average follower count passed ~1,000
+  that because reads outnumber writes 25:1; we'd revisit if average follower count passed ~1,000
   or if most stored timelines were never read."
 - "A single Postgres primary gives us multi-row transactions and an engine the team knows, at
   the cost of a write ceiling around one big machine; we accept because we need ~2k writes/s and
@@ -331,10 +350,10 @@ weighting both double-counts). The total is never objective.
 ## 7. Depth on demand: choosing the deep dive
 
 **The problem.** If you deep-dive the load balancer, the interviewer will steer you to the hard
-part, and you lose the drive signal. Choose yourself: (1) **where the numbers are extreme** (700k
-inserts/s, a 50M-follower account, 6 PB/month of egress); (2) **where correctness can be lost**
+part, and you lose the drive signal. Choose yourself: (1) **where the numbers are extreme** (1.4M
+inserts/s, a 100M-follower account, 6 PB/month of egress); (2) **where correctness can be lost**
 ("never", "exactly", "at most" in the requirements); (3) **where the interviewer hinted**. A
-sample of `mock_interview.PROBLEMS` (all 28 are in the code, printed at the deep-dive phase):
+sample of `mock_interview.PROBLEMS` (all 36 are in the code, printed at the deep-dive phase):
 
 | Problem | Deep dives worth doing |
 |---|---|
@@ -354,7 +373,7 @@ sample of `mock_interview.PROBLEMS` (all 28 are in the code, printed at the deep
 |---|---|
 | 1 (names) | "Use a message queue and workers to fan out." |
 | 2 (mechanism) | "Partition the fan-out queue by author; workers insert `post_id` into each follower's bounded list; inserts are idempotent keyed by `(follower, post_id)`, so redelivery is harmless." |
-| 3 (numbers, failure, policy) | "~700k inserts/s at peak; lag is the SLI with a 5 s SLO; under backlog we fan out to recently active followers first and let inactive ones be rebuilt on read; accounts above ~10k followers skip fan-out and are merged at read time, which caps any single post at 10k inserts." |
+| 3 (numbers, failure, policy) | "~1.4M inserts/s at peak; lag is the SLI with a 5 s SLO; under backlog we fan out to recently active followers first and let inactive ones be rebuilt on read; accounts above ~700k followers skip fan-out and are merged at read time, which caps any single post at 10% of the fleet for 5 s." |
 
 Staff reaches level 3 on one topic; principal reaches it on two and connects them ("the same
 backlog policy protects us in the viral-event failure"). **When not to go deep:** when the
@@ -376,10 +395,10 @@ the ranking model out of scope, and treat media as a URL to object storage. OK?
 
 **[0:45] Interviewer:** Fine. Ranking is simple, recency plus a few signals.
 
-**[1:00] You:** Scale: I'll assume 200M daily active users, each loads the feed about 10 times a
-day and posts about every other day; average 200 followees, but a long tail with accounts
-followed by tens of millions. Latency: feed load p99 under 200 ms. Freshness: a post shows up
-in followers' feeds within about 5 seconds. Availability 99.9% for reads; I care more that the
+**[1:00] You:** Scale: I'll assume 500M daily active users, each loads the feed about 10 times a
+day and posts about 0.4 times a day; average 200 followees, but a long tail with accounts
+followed by tens of millions. Latency: feed load p99 under 300 ms. Freshness: a post shows up
+in followers' feeds within about 5 seconds. Availability 99.95% for reads; I care more that the
 feed loads than that it is perfectly fresh. A user must see their own post immediately.
 
 **[2:30] Interviewer:** Why does seeing your own post matter?
@@ -394,20 +413,19 @@ not there, post again: duplicates. So read-your-writes for the author, eventual 
 event (traffic spike on both paths), and the fan-out pipeline falling behind. I'll keep those
 three in mind.
 
-**[5:00] You (estimation):** Posts: 200M × 0.5 = 100M/day, ~1,157/s average, ~3.5k/s at a 3x
-peak. Feed loads: 200M × 10 = 2B/day, ~23k/s average, ~70k/s peak. So read:write is 20:1; that
-says precompute. Fan-out on write: 1,157 posts/s × 200 followers ≈ 231k timeline inserts/s
-average, ~700k/s peak. Timelines: 800 post IDs × 8 bytes × 200M users = 1.28 TB, call it 2.6
-TB in a cache with overhead: dozens of cache nodes. Post bodies at ~1 KB: 100 GB/day, ~110
+**[5:00] You (estimation):** Posts: 500M × 0.4 = 200M/day, ~2,300/s average, ~7k/s at a 3x
+peak. Feed loads: 500M × 10 = 5B/day, ~58k/s average, ~174k/s peak. So read:write is 25:1; that
+says precompute. Fan-out on write: 2,315 posts/s × 200 followers ≈ 463k timeline inserts/s
+average, ~1.4M/s peak. Timelines: 800 entries × 16 bytes (post ID and author ID) × 500M users =
+6.4 TB, 12.8 TB with two copies: ~130 cache nodes. Post rows at ~300 bytes: 60 GB/day, ~66
 TB/year with 3 replicas.
 
-**[8:30] Interviewer:** 700k writes a second sounds like a lot.
+**[8:30] Interviewer:** 1.4 million writes a second sounds like a lot.
 
 **[8:45] You:** For a disk-backed database it is; for an in-memory list store sharded over
-dozens of nodes it is roughly 10–20k small operations per node per second, which is
-comfortable. The real problem is not the average; it is one account with 50M followers: one
-post is 50M inserts, about 72 seconds of the *entire fleet's* peak fan-out budget. That is my
-first deep dive.
+~130 nodes it is roughly 11k small appends per node per second, which is comfortable. The real
+problem is not the average; it is one account with 100M followers: one post is 100M inserts,
+about 72 seconds of the *entire fleet's* peak fan-out budget. That is my first deep dive.
 
 *Signal: the estimate produced the deep dive. Nobody had to ask.*
 
@@ -415,7 +433,7 @@ first deep dive.
 
 ```
 POST /v1/posts        {text, media_ids[], idempotency_key}   -> {post_id, created_at}
-GET  /v1/feed?cursor=<opaque>&limit=50                        -> {posts[], next_cursor}
+GET  /v1/feed?cursor=<opaque>&limit=20                        -> {posts[], next_cursor}
 POST /v1/follows      {followee_id}                           -> 204
 ```
 
@@ -424,9 +442,10 @@ the idempotency key so a retried POST cannot create two posts.
 
 **[11:00] You (data):** `posts(post_id PK, author_id, created_at, body, media)`, with time-ordered
 IDs so that sorting by ID is sorting by time ([`../partitioning/`](../partitioning/), Snowflake
-IDs), sharded by `post_id`. `follows` stored twice: by follower (whom do I follow) and by
+IDs), sharded by `author_id` with the logical shard embedded in the ID, so a profile is one
+shard and a lookup by ID needs no directory. `follows` stored twice: by follower (whom do I follow) and by
 followee (who follows me, used by fan-out), each sharded by its first column. Timelines: a
-bounded list of ~800 post IDs per user in an in-memory store, sharded by user ID.
+bounded list of ~800 (post ID, author ID) entries per user in an in-memory store, sharded by user ID.
 
 **[13:30] Interviewer:** Why store follows twice?
 
@@ -441,7 +460,7 @@ flowchart LR
     C["Client"] --> GW["API gateway<br/>auth, rate limit"]
     GW --> PS["Post service"]
     GW --> FS["Feed service"]
-    PS --> PDB[("Posts DB<br/>sharded by post_id")]
+    PS --> PDB[("Posts DB<br/>sharded by author_id")]
     PS --> OB["Outbox / CDC"]
     OB --> Q["Fan-out queue<br/>partitioned by author"]
     Q --> FW["Fan-out workers"]
@@ -457,7 +476,7 @@ flowchart LR
 transaction; CDC publishes it to the fan-out queue (no dual-write race, see
 [`../messaging/`](../messaging/)). Workers page through the author's followers and push the
 post ID into each follower's timeline list, trimming to 800. Read: the feed service reads the
-user's ID list, merges in recent posts from any celebrities they follow, hydrates the top 50
+user's ID list, merges in recent posts from any celebrities they follow, hydrates the top 20
 from the post cache, applies the light ranking, returns a cursor.
 
 ```mermaid
@@ -483,9 +502,9 @@ sequenceDiagram
 backs up, feeds go stale (reads still work). Fan-out lag p99 is the SLI I'd alert on.
 
 **[25:00] You (deep dive 1, celebrities):** Options: (A) push for everyone, (B) pull for
-everyone (merge followees' recent posts at read time), (C) hybrid. A costs up to 50M inserts per
+everyone (merge followees' recent posts at read time), (C) hybrid. A costs up to 100M inserts per
 celebrity post and makes their followers' feeds lag behind everyone else's. B makes every read
-a 200-way scatter-gather at 70k reads/s, so 14M sub-reads/s and a p99 dominated by the slowest
+a 200-way scatter-gather at 174k reads/s, so ~35M sub-reads/s and a p99 dominated by the slowest
 shard. Hybrid: push for accounts under a threshold, pull for accounts above it. Hybrid gives us
 cheap reads for the 99%+ case at the cost of a merge step and two code paths; I accept that
 because the merge is over a handful of celebrity accounts per user; I'd revisit if the
@@ -493,13 +512,19 @@ threshold had to drop so low that most users follow many pull accounts.
 
 **[29:00] Interviewer:** How do you pick the threshold?
 
-**[29:10] You:** From the budget, not by taste. If one post may consume at most ~1% of a second
-of peak fan-out capacity, that is ~7k inserts, so a threshold on the order of 10k followers.
-Then I'd check the read side: how many pull accounts does a typical user follow? If it's under
-~10, the merge costs ~10 small cache reads, fine. Both numbers are measurable, so the threshold
-is a config value tuned from dashboards, a two-way door.
+**[29:10] You:** From a budget, not by taste. The threshold is the share of peak fan-out
+capacity one post may use, times the time it may use it for: $F = s \cdot C \cdot T$. The SLO
+that binds is freshness, 5 s, so if one post may use 10% of the ~1.4M inserts/s for 5 s, that is
+~700k followers: push below roughly 500k–1M, pull above, a few thousand pull accounts. A stricter
+isolation budget, 1% for 1 s, would give ~14k followers: fan-out never visibly competes, but
+orders of magnitude more accounts become pull and a typical user would merge many more of them per
+load. So I'd start from the freshness budget, then check the read side: how many pull accounts
+does a typical user follow? If it's around 20, the merge is ~20 in-process cache reads, fine.
+Both numbers are measurable, so the threshold is a config value tuned from dashboards, a
+two-way door.
 
-*Signal: a policy derived from a budget, and explicitly reversible.*
+*Signal: a policy derived from a budget, the budget chosen from the binding SLO, and explicitly
+reversible.*
 
 **[32:00] You (deep dive 2, hot reads):** A celebrity's post is a hot key on one cache shard.
 Replicate hot objects (a few-second in-process cache in the feed service, or N suffixed copies of
@@ -516,11 +541,12 @@ never depend on fan-out succeeding, so posting stays available.
 **[38:10] You:** Don't maintain their timelines at all. If, say, a third of registered users are
 inactive, skipping them cuts fan-out writes and cache memory proportionally; on their return we
 build the timeline by pulling once (~200 reads) and mark them active. That is probably the
-single largest cost lever in the design.
+single largest cost lever in what we've drawn (media delivery, which I put out of scope, would
+dwarf it: in the full design of `05-news-feed.md` the media CDN is ~60% of the bill).
 
 *Signal: cost raised unprompted, with the mechanism.*
 
-**[40:00] You (wrap-up):** SLOs: feed p99 < 200 ms at 99.9%; posts visible to followers within
+**[40:00] You (wrap-up):** SLOs: feed p99 < 300 ms at 99.95%; posts visible to followers within
 5 s for 99% of posts; alerts on burn rate of both (see [`../observability/`](../observability/)).
 Top risks: fan-out lag during viral events, and hot keys. Cost: the cache fleet and the workers
 dominate; the inactive-user policy is the main lever. At 10x I would split ranking into its own
@@ -643,8 +669,10 @@ failures; each padding term is a cost you should name. The sizing rule (`capacit
 \text{servers} = \left\lceil \frac{\text{peak}}{\text{per-server capacity} \times \text{target utilization}} \right\rceil + \text{spares}
 ```
 
-then rounded up to an even number per zone, with one more constraint if you promise to survive
-a zone loss: the remaining $z - 1$ zones must carry the peak at an *emergency* utilization
+then rounded up to an equal number of servers per zone (not necessarily an even number: month 6
+of `python principal/capacity.py` needs 61 per zone, 183 in total), with one more constraint if
+you promise to survive a zone loss: the remaining $z - 1$ zones must carry the peak at an
+*emergency* utilization
 (85% here). Per-server capacity is the throughput at the latency SLO's knee from a load test
 (not the throughput at 100% CPU; see the hockey stick in [`../estimation/`](../estimation/)).
 
@@ -755,6 +783,24 @@ alternatives → the trade-off sentence → outcome **in numbers** → what you'
 three: a design you led, a migration you sequenced, and a decision you reversed (and the trigger
 that made you). The last is the most convincing evidence of judgement.
 
+**The past-project deep dive round.** Many staff+ loops include a round where you bring the
+system ("walk me through the most complex system you designed"), and recruiters will usually
+confirm whether yours does (section 4 of [`../interviews/`](../interviews/README.md) lists the
+question to ask). It is graded on the same seven signals, but the evidence is your past, so the
+failure modes differ: "we" for every decision (the interviewer cannot tell what you did), no
+numbers before and after, a single option ever considered, and "nothing went wrong".
+`templates/project_deep_dive.md` is the structure: a one-sentence frame, context in numbers, the
+architecture with *your* boxes marked, the hard decision with rejected alternatives and who
+disagreed, execution and what broke, impact in numbers, reflection.
+`python principal/mock_interview.py --deep-dive` runs it against a 45-minute clock (3 + 5 + 8 +
+10 + 8 + 6 + 5 minutes) and draws one probe per phase ("Which part did you personally design?",
+"Who disagreed?", "How do you know it worked?"). **Quantifying impact** is where most answers are
+weak: give the baseline and the measurement window ("p99 900 → 250 ms over the following
+quarter"), attribute honestly when other changes shipped at the same time, convert to money or
+people-time where you can (\$/month, on-call pages/week, engineer-weeks saved), and say what you
+could not measure. Prepare two or three projects; the one you pick should be the one where you
+made the contested decision, not the most famous system you touched.
+
 ## 15. The 100 follow-up questions
 
 Interviewers draw from a surprisingly stable bank. `python principal/mock_interview.py
@@ -775,7 +821,7 @@ wrap-up. Two per theme, to calibrate:
 | Cost, org & evolution | Which lever cuts the bill most? What changes with a team of five? |
 
 Practise answering each in under 90 seconds with the trade-off sentence; the interview check
-(section 20) answers 25 of the hardest.
+(section 20) answers 26 of the hardest.
 
 ## 16. Red flags that sink candidates at staff+
 
@@ -946,23 +992,27 @@ Practise answering each in under 90 seconds with the trade-off sentence; the int
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. What do system-design interviews grade, if not the final architecture?
+1. [Senior] What do system-design interviews grade, if not the final architecture?
    <details><summary>Answer</summary>
 
    Evidence of how you reason as the technical lead: scope, ambiguity, trade-offs, depth,
    communication, driving the clock, operability and cost. A recited design gives no evidence;
    visible, quantified reasoning gives forty minutes of it.
 
+   **Follow-up:** The interviewer gives no feedback and seems bored at minute 20. What do you do? — Check in with a proposed default ("I'd like to go deep on the fan-out path because it drives cost; or is there a part you'd rather see?"). Silence is not a signal that you are wrong; it may be a test of drive, and an explicit choice with a reason is the evidence they need either way.
+
    </details>
-2. Give the 45-minute time budget and each phase's exit condition.
+2. [Senior] Give the 45-minute time budget and each phase's exit condition.
    <details><summary>Answer</summary>
 
    Clarify 5 (features, scale, NFRs agreed); estimate 4 (numbers made a decision); API and data
    6 (access patterns chose keys); high-level 10 (a write and a read walked end to end); deep
    dives 15 (2–3 hard parts, options, a choice); wrap-up 5 (failures, SLOs, cost, 10x).
 
+   **Follow-up:** The interviewer pulls you into a deep dive at minute 8, before any estimates. Do you follow? — Yes: follow the interviewer over the clock, but park the skipped phases in one sentence ("I'll assume ~170k reads/s; I'll come back to the API") and fold the missing numbers into the deep dive where they are needed, so the decisions still rest on them.
+
    </details>
-3. State the trade-off template and apply it to a cache in front of the database.
+3. [Senior] State the trade-off template and apply it to a cache in front of the database.
    <details><summary>Answer</summary>
 
    "X gives us A at the cost of B; we accept because C; we'd revisit if D." "A cache gives sub-
@@ -970,8 +1020,10 @@ Answer each one out loud in under two minutes, then open the answer.
    invalidation bug class; we accept because profiles tolerate 60 s of staleness; we'd revisit
    if the data became financial."
 
+   **Follow-up:** Your D clause says "if the data became financial". How would anyone notice that moment? — Make D observable: tie it to a schema or product change that must pass review (a new field tagged "monetary" or a new consumer with a consistency requirement) and record it in the ADR's "revisit when", so the trigger is checked by process, not memory.
+
    </details>
-4. Define one-way and two-way doors with two system-design examples each.
+4. [Senior] Define one-way and two-way doors with two system-design examples each.
    <details><summary>Answer</summary>
 
    One-way (slow down): shard key of a large table, public API/ID format, the consistency
@@ -979,180 +1031,264 @@ Answer each one out loud in under two minutes, then open the answer.
    feature. Many one-way doors can be made two-way for a price (abstraction, versioning, dual-
    write).
 
+   **Follow-up:** Name a decision that starts as a two-way door and becomes one-way over time. — An internal event schema: free to change with one consumer, a coordinated migration with twenty. The principal move is to notice the door closing (consumer count, data volume) and version or contract-test it before it shuts.
+
    </details>
-5. Estimate peak QPS and yearly storage for 200M DAU posting 0.5 times a day at 1 KB.
+5. [Senior] Estimate peak QPS and yearly storage for 200M DAU posting 0.5 times a day at 1 KB.
    <details><summary>Answer</summary>
 
    100M/day ÷ 86,400 ≈ 1,157/s, ×3 ≈ 3.5k/s peak. 100 GB/day × 365 ≈ 36.5 TB, ×3 replicas ≈ 110
    TB/year. Modest; the fan-out (×200 ≈ 700k inserts/s peak) is the hard part.
 
+   **Follow-up:** Followers are Zipf-distributed and big accounts post more. Is ×200 still right? — No: the average hides the head. If the top 1,000 accounts average 20M followers and post 5 times a day, they alone generate 10^11 inserts/day (~1.2M/s), more than the average-based figure, which is why you size fan-out for the head and pull the celebrities (`../interviews/05-news-feed.md` section 2).
+
    </details>
-6. Why is "1 day ≈ 10^5 s" fine, and which errors are not?
+6. [Senior] Why is "1 day ≈ 10^5 s" fine, and which errors are not?
    <details><summary>Answer</summary>
 
    It is 16% off and changes no decision. Not fine: 10x+ errors such as bits vs bytes (8x),
    forgetting replication and the peak factor together (9x), or not dividing by 86,400.
 
+   **Follow-up:** Several 16% roundings compound. When does that matter? — Five independent ~16% errors in the same direction compound to ~2x, still "on target"; it matters only at a decision boundary (a fleet that "just fits" one box or one primary). Then redo that one number exactly and say which way the error leans.
+
    </details>
-7. Size the fleet: 50k QPS peak, 1k QPS/server, 60% target, N+2, three zones surviving a zone at 85%.
+7. [Staff] Size the fleet: 50k QPS peak, 1k QPS/server, 60% target, N+2, three zones surviving a zone at 85%.
    <details><summary>Answer</summary>
 
    Headroom: ⌈50k/600⌉ + 2 = 86 → 29 per zone. Zone loss: ⌈50k/(2 × 850)⌉ = 30 per zone → 90
    servers; zone loss binds (56% normal, 83% after a zone loss). Two zones would need 118.
 
+   **Follow-up:** A zone loss coincides with a 2x retry storm. Does the fleet survive? — No: 100k QPS on 60 surviving servers is 167% of capacity. Static capacity cannot cover correlated failures; you need retry budgets and load shedding so offered load stays near 50k ([`../reliability/`](../reliability/)), which is cheaper than doubling the fleet.
+
    </details>
-8. Why does a fixed N+2 not scale to large fleets?
+8. [Staff] Why does a fixed N+2 not scale to large fleets?
    <details><summary>Answer</summary>
 
    P(more than 2 of n down) grows with n. At 1% down per server, 60 servers spend 2.2% of hours
    (~196 h/year) with 3+ down. Size spares as a percentage or by failure domain.
 
+   **Follow-up:** The binomial assumes independent failures. What breaks that, and what then? — Shared racks, power, a bad kernel rollout or a deploy take servers down together, so the tail is much fatter than binomial. Size spares by failure domain (a rack, a zone, a deploy wave) and cap how much a change can take out at once.
+
    </details>
-9. When does a 1- or 3-year commitment beat on-demand?
+9. [Senior] When does a 1- or 3-year commitment beat on-demand?
    <details><summary>Answer</summary>
 
    A commitment bills every hour, on-demand only used hours, so break-even utilization equals
    the discount factor: ~62% (1-year) and ~40% (3-year) with the illustrative factors in
    `cost_model.py`. Commit the certain baseline; keep peaks on-demand or spot.
 
+   **Follow-up:** Growth is uncertain: 4%/month ± 3%. How much do you commit? — Commit to the low end of the forecast's trough for the term (the capacity you would run even in the pessimistic case), and buy flexible commitments (instance-family or spend-based) so a migration does not strand them; the regret of under-committing is a few percent of the bill, of over-committing the whole unused reservation.
+
    </details>
-10. A photo app costs \$220k/month. Where is it, and what do you do?
+10. [Staff] A photo app costs \$220k/month. Where is it, and what do you do?
     <details><summary>Answer</summary>
 
     73% is CDN egress (6 PB/month), then CDN request fees; compute is ~3%. Levers: fewer bytes
     (−30% ≈ −\$40k), higher hit ratio, negotiated commits. Reserved instances save ~2%: the
     wrong lever.
 
+    **Follow-up:** Finance asks for −30% in a quarter without hurting quality. Sequence it. — Bytes first (AVIF/WebP at displayed sizes, ~30–50% on images, shippable behind a flag per client version), then a negotiated CDN commit on the now-smaller volume, then request fees (longer client cache lifetimes). Measure quality with a guardrail metric (decode errors, engagement) per step.
+
     </details>
-11. Why is cross-AZ transfer large for a replicated log, and how do you cut it?
+11. [Staff] Why is cross-AZ transfer large for a replicated log, and how do you cut it?
     <details><summary>Answer</summary>
 
     RF 3 over 3 zones: ~2/3 (producer→leader) + 2 (followers) + 2/3 per consumer group ≈ 4
     crossings with two groups; 200 MB/s → ~2 PB/month ≈ \$41k. Fix: same-zone fetching
     (KIP-392), zone-aware producers, compression.
 
+    **Follow-up:** Why not put all three replicas in one zone to save the \$41k? — Then a zone loss loses every copy at once, so `acks=all` no longer means durable; the cross-AZ replication bill is the price of surviving a zone. Cut the consumer share (same-zone fetch) and bytes (compression), not the replica placement.
+
     </details>
-12. Derive the flip point of a decision matrix for one weight.
+12. [Staff] Derive the flip point of a decision matrix for one weight.
     <details><summary>Answer</summary>
 
     gap(w) = [(A* − Aj) + w(s_k* − s_kj)]/(W + w); the denominator is positive, so the sign is
     linear in w with one root, w = (A* − Aj)/(s_kj − s_k*). Ledger: (72 − 55)/(5 − 2) = 5.67.
 
+    **Follow-up:** Two weights move together (scale and multi-region both rise with growth). What then? — The flip set becomes a line in weight space, not a point; scan the joint change (or compute the minimum-norm weight change that flips the winner, exercise 7) and report it as one belief: "Postgres wins unless growth makes scale and multi-region both matter much more than today", with the joint numbers.
+
     </details>
-13. What is a decision matrix for, and how is it misused?
+13. [Staff] What is a decision matrix for, and how is it misused?
     <details><summary>Answer</summary>
 
     For making disagreement precise: "X wins unless you weight Y above Z" is a testable belief.
     Misused when weights are tuned after scoring, constraints are treated as weights, correlated
     criteria double-count, or the total is called objective.
 
+    **Follow-up:** The team's favourite option loses the matrix. They change the weights. How do you stop that without overruling them? — Agree weights before scoring and write them down; when someone wants to change one afterwards, show the flip point and ask for the evidence that the weight really is above it. That turns a preference into a claim the group can check.
+
     </details>
-14. How do you choose the celebrity threshold in a news feed?
+14. [Staff] How do you choose the celebrity threshold in a news feed?
     <details><summary>Answer</summary>
 
-    From a budget: if one post may use ~1% of a second of peak fan-out (~700k/s), that is ~7k
-    inserts, so ~10k followers. Check reads: users follow few such accounts, so the merge is
-    cheap. It is a tunable config: a two-way door.
+    From a budget: $F = s \cdot C \cdot T$, the share of peak fan-out capacity one post may use
+    times how long. With the freshness SLO binding (5 s) and 10% of ~1.4M inserts/s, $F \approx$
+    700k followers; a stricter 1%-for-1-s isolation budget gives ~14k. The threshold is linear in
+    the budget, so pick the budget from the SLO that binds, then check reads: users follow ~20
+    pull accounts, so the merge is cheap. It is a tunable config: a two-way door.
+
+    **Follow-up:** During the World Cup final, 300 pull-mode accounts post in the same minute. What breaks? — Not fan-out (pull costs one append each) but the read side: each `recent:{author}` list becomes a hot key at ~174k reads/s. An in-process L1 with a ~1 s TTL turns that into ~one fetch per feed server per second per key; lower the push threshold temporarily only if fan-out has headroom.
 
     </details>
-15. The interviewer says "it's up to you". What now?
+15. [Senior] The interviewer says "it's up to you". What now?
     <details><summary>Answer</summary>
 
     Assume, state the consequence, offer to revisit: "I'll assume a 5 s eventual bound, which
     allows async fan-out; if you need strict ordering I'd change X." Never stall or hand the
     choice back.
 
+    **Follow-up:** Your assumption later turns out to be the opposite of what they wanted. Recover. — Say which decisions depended on it and change exactly those ("strict ordering moves fan-out onto a per-user sequence; the rest stands"). Recovering visibly and precisely is itself the ambiguity signal.
+
     </details>
-16. How do you pick the deep dive?
+16. [Senior] How do you pick the deep dive?
     <details><summary>Answer</summary>
 
     Where the numbers are extreme, where correctness can be lost ("never double-charge"), or
     where the interviewer hinted; announce it with the reason. Never the easy components.
 
+    **Follow-up:** You have time for one deep dive and two candidates: the 100M-follower fan-out and payment-grade idempotency of posting. Which? — The one that the requirements make costly to get wrong; for a feed, fan-out (it drives cost, freshness and the design's shape), and say in one sentence how idempotency is handled (client key, dedupe table) so it is not left as a gap.
+
     </details>
-17. Staff vs principal answer to "make it highly available"?
+17. [Principal] Staff vs principal answer to "make it highly available"?
     <details><summary>Answer</summary>
 
     Staff: nines → downtime, dependency composition, timeouts, shedding, zone loss. Principal:
     which users need which availability (degrade browse, protect checkout), and outages mostly
     come from changes, so cells, staged deploys and fast rollback first.
 
+    **Follow-up:** The business insists on 99.99% for everything. How do you respond? — Price it: show what the extra nine costs per path (a second region, cells, on-call) against the revenue at risk per minute of each path, and propose 99.99% for checkout and login and 99.9% with graceful degradation elsewhere; let the business choose with the numbers.
+
     </details>
-18. What goes in a design doc, and which sections matter most?
+18. [Senior] What goes in a design doc, and which sections matter most?
     <details><summary>Answer</summary>
 
     Context in numbers, goals and non-goals, requirements, estimates, design, alternatives,
     cross-cutting concerns, rollout/rollback, risks, ownership. Non-goals (prevent scope fights)
     and alternatives (answer the obvious objection) matter most.
 
+    **Follow-up:** Your doc gets 80 comments in two days. How do you converge? — Triage into must-fix (correctness, safety), decisions (each with an owner and a deadline) and preferences (acknowledge, do not act); hold one meeting on the top disagreement only, and record the outcome as an ADR so it is not re-litigated.
+
     </details>
-19. Design doc vs RFC vs ADR?
+19. [Senior] Design doc vs RFC vs ADR?
     <details><summary>Answer</summary>
 
     A design doc explores a design for review before building; an RFC is a design doc with an
     organization-wide comment process; an ADR records one decision, context and consequences on
     a page and is superseded, never edited.
 
+    **Follow-up:** Why must an ADR be superseded rather than edited? — Because its value is the record of *why* the decision was right given what was known then; editing erases the context that a future reader needs to judge whether the trigger to revisit has fired.
+
     </details>
-20. What goes into a build-vs-buy TCO?
+20. [Principal] What goes into a build-vs-buy TCO?
     <details><summary>Answer</summary>
 
     Build cost; run cost in people (on-call, upgrades, security: usually dominant); infra;
     opportunity cost; vendor risk and exit cost; differentiation. The `cost_model.py` example
     breaks even only at month 49, if 1.5 FTE suffices.
 
+    **Follow-up:** The vendor raises prices 40% in year 2. Was "buy" wrong? — Not necessarily: re-run the break-even with the new price and the exit cost. If the component is not differentiating, the right move is often to negotiate with a credible exit plan (an abstraction layer, a data export) rather than to build; the time to have priced that was the original ADR's "revisit when".
+
     </details>
-21. What is a pre-mortem, and what does it feed?
+21. [Staff] What is a pre-mortem, and what does it feed?
     <details><summary>Answer</summary>
 
     "A year from now this failed; why?" Each answer becomes a risk-register row (likelihood,
     impact, mitigation, owner, trigger) reviewed monthly. It surfaces risks people won't raise
     in an optimistic meeting.
 
+    **Follow-up:** The register has 40 rows and nobody reads it. Fix it. — Rank by likelihood × impact, keep the top five in the monthly review with owners and dated triggers, and close or accept the rest explicitly; a risk without an owner and a trigger is a worry, not a managed risk.
+
     </details>
-22. What does the S3 2017 outage teach about operational tools?
+22. [Staff] What does the S3 2017 outage teach about operational tools?
     <details><summary>Answer</summary>
 
     A mistyped capacity-removal command removed far more servers than intended, and subsystems
     needed restarts not exercised in years. Fixes: rate-limited removal, a minimum-capacity
     floor, cells to bound recovery time.
 
+    **Follow-up:** How do you find the next tool like that in your own system before it bites? — Inventory every operation that removes capacity or deletes data, and require for each a floor, a rate limit, a dry run and a two-person rule for large blast radius; then test the restart paths of each subsystem on a schedule, because recovery that has not been exercised is a guess.
+
     </details>
-23. How does Conway's law show up in a design interview?
+23. [Principal] How does Conway's law show up in a design interview?
     <details><summary>Answer</summary>
 
     When you split services, say who owns each and who is on call; a service owned by three
     teams accumulates conflicting assumptions. Shaping teams to the target architecture (inverse
     Conway) is a staff+ point.
 
+    **Follow-up:** The ideal service boundary cuts across two existing teams that will not reorganise. What do you design? — A boundary that matches the teams today with an explicit contract between them (an API or event schema with versioning and a shared SLO), and the target boundary written down as a migration step tied to a trigger, so the architecture does not silently encode a reorg nobody agreed to.
+
     </details>
-24. The database hits its ceiling in 18 months. Plan it as a principal.
+24. [Principal] The database hits its ceiling in 18 months. Plan it as a principal.
     <details><summary>Answer</summary>
 
     Date the ceiling with a forecast; buy time with cheap fixes (indexes, queries, replicas,
     cache); start the long pole (shard-aware application code) now; logical sharding behind a
     flag; physical move last; ADR with triggers; a migration risk register.
 
+    **Follow-up:** Leadership asks why not just buy a distributed SQL database instead. Answer. — It moves the work rather than removing it: queries, transactions and schemas still need to become partition-aware to perform, plus a migration of the data and a new operational skill set. Compare both plans on time to safety margin, people, cost and reversibility; pick the one whose risky step is smallest and latest.
+
     </details>
-25. "What would you do with a team of five instead of fifty?"
+25. [Principal] "What would you do with a team of five instead of fifty?"
     <details><summary>Answer</summary>
 
     Fewer moving parts: a modular monolith on managed services, one database plus replicas, buy
     queues and search, one region with good backups. Keep the one-way doors (data model, IDs,
     API contracts) right and module boundaries clean so splitting later is a two-way door.
 
+    **Follow-up:** Two years later the team is fifty and deploys block each other. What do you split first? — The module with the most deploy contention and the cleanest data boundary (measured, not guessed: deploy queue time and change coupling), behind its existing module interface; split one, run it for a quarter, then decide on the next.
+
+    </details>
+26. [Staff] In a past-project deep dive, how do you quantify impact when several changes shipped at once?
+    <details><summary>Answer</summary>
+
+    Give the baseline, the after value and the window; attribute what you can (a flag-gated
+    rollout or a canary gives a clean A/B; otherwise compare cohorts or time windows) and say
+    plainly what share belongs to other changes. Convert to money or people-time where possible
+    (\$/month, pages/week), and state what you could not measure.
+
+    **Follow-up:** The interviewer says "so your project did not really matter?" — Separate effect from attribution: show the evidence that isolates your change (the canary delta, the per-cohort numbers), and then the outcome no metric captures but someone can verify (an incident class that stopped, a migration that became possible), without inflating either.
+
     </details>
 
 ## 21. Exercises
 
 1. **Break the tiers.** In `cost_model.tiered_cost`, replace `min(remaining, size)` with `size`
-   (charge every tier in full). Predict which checks in `principal_check.py` section 1 fail
-   (the brute-force and clamp comparisons) and by how much at 5 TB.
-2. **Drop the spares.** In `capacity.plan`, delete `+ spares` from `normal`. Which check fails,
+   (charge every tier in full). Predict which checks in `principal_check.py` section 1 fail and
+   what the bill for 5 TB becomes; explain why the hand-computed 1 PB check is blind to it.
+   <details><summary>Observed</summary>
+
+   Two checks fail: "tiered egress == GB-by-GB brute force" (max difference \$5,820) and "tiered
+   cost == clamp formulation" (max difference ~\$99,900). At 5 TB the broken function charges the
+   whole first 10 TB tier, \$900 instead of \$450. The 1 PB case still passes because 1 PB fills
+   every bounded tier completely, where `size` and `min(remaining, size)` agree: test cases at
+   tier edges hide this bug; volumes inside a tier expose it.
+
+   </details>
+2. **Drop the spares.** In `capacity.plan`, delete `+ spares` from `normal`. Which checks fail,
    and in what fraction of the 2,000 random cases? Why does the zone-loss case sometimes still
    pass?
-3. **Flip the sign.** In `tradeoff_matrix.flip_interval`, swap the branches `slope < 0` and
-   `slope > 0`. Watch the flip-point check fail; explain why the tornado check also fails.
+   <details><summary>Observed</summary>
+
+   Two checks fail: "plan() == smallest fleet by brute force" with 756 of 2,000 cases (38%)
+   mismatched, and the average-vs-peak negative control, whose peak-sized fleet (now 27 servers)
+   is overloaded 5 of 24 hours. The other 62% still pass because whenever zone loss binds
+   (`k_zone > k_headroom`), the spares never reached the answer anyway: the zone-loss term
+   already buys more than N+2.
+
+   </details>
+3. **Flip the sign.** In `tradeoff_matrix.flip_interval`, swap the conditions `slope < 0` and
+   `slope > 0`. Predict which checks fail and why the tornado check fails too.
+   <details><summary>Observed</summary>
+
+   "Closed-form flip points == brute-force weight scan" fails with 224 mismatches in 241
+   criteria (the ledger's scale-weight flip becomes `inf` instead of 5.667), and "tornado margins
+   agree with flip intervals" fails: the tornado bars are computed by re-scoring, independently of
+   `flip_interval`, so once the interval is wrong the two disagree about whether a ±50% swing
+   flips the winner. The broken function even reports intervals with `hi < lo`.
+
+   </details>
 4. **Spot instances.** Add a `spot` commitment to `cost_model.py` with a discount and an
    interruption rate that forces recomputation of lost work. Derive the break-even interruption
    rate and add a check that a simulation matches the formula.
@@ -1172,10 +1308,31 @@ Answer each one out loud in under two minutes, then open the answer.
 10. **Design: an ADR.** Your team must choose self-hosted Kafka vs a managed service. Use
     `cost_model.build_vs_buy` and `tradeoff_matrix.py`, and fill in a copy of `templates/adr.md`
     with the flip point and the "revisit when" triggers.
+    Success criteria:
+    - the monthly \$ of both options is shown with its arithmetic (brokers, storage, cross-AZ,
+      people at `ENGINEER_YEAR`), within 2x of a recomputation by a peer;
+    - the decision matrix names at least one flip point as a sentence ("managed wins unless ...");
+    - the door type is stated and justified, with the exit cost of the losing option in \$ or weeks;
+    - "revisit when" lists two or more observable triggers (a throughput, a price, a team change);
+    - a rollback plan exists if the chosen option fails in the first quarter.
 11. **Design: a full mock.** Run `python principal/mock_interview.py --minutes 60`, design the
     problem on paper, fill in `templates/interview_scorecard.md`, then turn it into a one-page
     design doc with `templates/design_doc.md` and review it with
     `templates/design_review_checklist.md`.
+    Success criteria:
+    - no phase overran by more than 3 minutes (the scorecard's time table);
+    - estimates are within 2x of the reference doc's section 2, and each one drove a decision;
+    - the doc states the dominant monthly \$ line with its arithmetic and its lever;
+    - the failure table gives the blast radius of the worst failure and a rollback for the rollout;
+    - the scorecard scores at least 3 on every signal, with timestamped evidence.
+12. **Design: your own deep dive.** Fill in `templates/project_deep_dive.md` for a project you led
+    and run `python principal/mock_interview.py --deep-dive` with a peer playing the interviewer.
+    Success criteria:
+    - every phase finished within its budget (45 minutes in total);
+    - at least two rejected alternatives with numbers, and who disagreed and how it was resolved;
+    - impact stated as baseline → after, with the window and an attribution caveat;
+    - one specific production failure with detection, impact and the fix;
+    - the peer could say, without asking, which decisions were yours.
 
 ## 22. Resources
 

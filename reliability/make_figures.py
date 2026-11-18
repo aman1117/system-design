@@ -10,6 +10,7 @@ Draws every figure in reliability/README.md from the module's own simulations.
   circuit_breaker.png       a 30-s outage with and without a breaker
   retry_amplification.png   success vs load of k attempts; amplification through a call stack
   hedged_requests.png       tail latency vs hedge delay and the extra load it costs
+  graceful_shutdown.png     failed requests per rolling deploy by shutdown policy; preStop sweep
 
 Uses matplotlib + numpy (the only file in this folder that does). ~30 s.
 
@@ -29,6 +30,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
+from draining import pre_stop_sweep, table  # noqa: E402
 from metastable import MITIGATIONS, goodput_curve, simulate  # noqa: E402
 from rate_limiters import accuracy_table, simulate_distributed  # noqa: E402
 from resilience import (BACKOFFS, percentile, retry_math, simulate_breaker,  # noqa: E402
@@ -131,14 +133,15 @@ def fig_limiters():
     names = [r["limiter"] for r in rows]
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.5), gridspec_kw={"width_ratios": [3, 2]})
     x = np.arange(len(rows))
-    for i, trace in enumerate(["boundary attack", "bursty", "poisson 2x"]):
-        axes[0].bar(x + (i - 1) * 0.27, [r[trace] for r in rows], 0.27, label=trace)
+    for i, trace in enumerate(["boundary attack", "ramp attack", "bursty", "poisson 2x"]):
+        axes[0].bar(x + (i - 1.5) * 0.2, [r[trace] for r in rows], 0.2, label=trace)
     axes[0].axhline(1, color="k", ls=":", lw=1)
     axes[0].set_xticks(x)
     axes[0].set_xticklabels(names, rotation=20, fontsize=8)
     axes[0].set_ylabel("max admitted in any 1-s window / limit")
+    axes[0].set_ylim(0, 2.4)
     axes[0].set_title("Same headline policy (100 req/s), different promises")
-    axes[0].legend(fontsize=8)
+    axes[0].legend(fontsize=8, ncol=4, loc="upper center")
     axes[1].bar(x, [r["false allow %"] for r in rows], 0.6, label="allowed, exact log would deny",
                 color="#d62728")
     axes[1].bar(x, [r["false deny %"] for r in rows], 0.6,
@@ -315,11 +318,46 @@ def fig_hedging():
     save(fig, "hedged_requests.png")
 
 
+def fig_draining():
+    rows = table()
+    names = [r[0] for r in rows]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.6), gridspec_kw={"width_ratios": [3, 2]})
+    x = np.arange(len(rows))
+    axes[0].bar(x, [r[1] for r in rows], 0.6, color="#d62728",
+                label="refused: routed to an instance that stopped accepting")
+    axes[0].bar(x, [r[2] for r in rows], 0.6, bottom=[r[1] for r in rows], color="#ff7f0e",
+                label="killed in flight: process exited first")
+    for xi, r in zip(x, rows):
+        axes[0].text(xi, r[1] + r[2] + 5, f"{r[1] + r[2]:.0f}", ha="center", fontsize=9)
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels([n.replace(", ", ",\n").replace(" + ", " +\n") for n in names],
+                            fontsize=8)
+    axes[0].set_ylabel("failed requests per rolling deploy")
+    axes[0].set_title("Replacing 4 instances at 200 req/s; the LB learns 1-3 s late")
+    axes[0].legend(fontsize=8, loc="upper right")
+    pre = [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0]
+    for prop, color in (((0.5, 1.0), "#2ca02c"), ((1.0, 3.0), "#1f77b4")):
+        vals = pre_stop_sweep(pre, prop)
+        axes[1].plot(pre, vals, "o-", color=color,
+                     label=f"LB propagation {prop[0]:g}-{prop[1]:g} s")
+        axes[1].axvline(prop[1], color=color, ls=":", lw=1)
+        print(f"    preStop sweep {prop}: "
+              + ", ".join(f"{p}:{v:.1f}" for p, v in zip(pre, vals)))
+    axes[1].set_xlabel("preStop delay: keep serving after termination starts (s)")
+    axes[1].set_ylabel("failed requests per rolling deploy")
+    axes[1].set_title("Lame duck: wait out the propagation delay")
+    axes[1].legend(fontsize=9)
+    axes[1].grid(alpha=0.3)
+    for r in rows:
+        print(f"    {r[0]}: refused {r[1]:.1f}, killed {r[2]:.1f} of {r[3]:.0f}")
+    save(fig, "graceful_shutdown.png")
+
+
 def main():
     t0 = time.time()
     os.makedirs(IMAGES, exist_ok=True)
     for f in (fig_retry_jitter, fig_goodput, fig_metastable, fig_limiters, fig_distributed,
-              fig_shuffle, fig_breaker, fig_amplification, fig_hedging):
+              fig_shuffle, fig_breaker, fig_amplification, fig_hedging, fig_draining):
         f()
     print(f"done in {time.time() - t0:.0f} s")
 

@@ -16,6 +16,12 @@ negative control that shows the test has teeth.
      a run without crashes (exactly-once); no barrier alignment and a non-transactional sink
      FAIL
   5. Backpressure: a bounded buffer never overflows and loses no throughput
+  6. Lakehouse table (lakehouse.py): concurrent writers on a put-if-absent log never lose a
+     commit; conflicting updates/overwrites are rejected and re-executed; the result equals a
+     serial replay (Serializable: log order; WriteSerializable: blind appends may move later);
+     time travel, checkpoints and mid-run snapshot reads match the reference; vacuum, compaction,
+     idempotent streaming writes, data skipping and Z-order; skipping conflict checks and a
+     last-writer-wins "latest" pointer FAIL
 
 Run:
     python stream_processing/streaming_check.py
@@ -28,6 +34,9 @@ import time
 from collections import Counter, defaultdict
 
 from checkpoint import exactly_once, make_log, run_job as run_pipeline
+from lakehouse import (FileNotFound, log_order, optimize, pointer_race, replay_ops,
+                       run_concurrent, scan, skipping_table, small_files, stream_sink,
+                       table_rows, vacuum, write_layout, write_serializable_order)
 from mapreduce import (Job, broadcast_join, inverted_index, make_corpus, make_join_tables,
                        nested_loop_join, reduce_side_join, run_job, salted_join,
                        salted_join_input, simulate_makespan, tag_join_input, wc_map, wc_reduce,
@@ -252,6 +261,130 @@ def check_backpressure():
            f"peak log lag {max(capped['lag']):,}; processed {capped['processed']:,} both ways")
 
 
+def check_lakehouse():
+    print("\n6. Lakehouse table: transaction log, optimistic concurrency, snapshots")
+    ok, rebases = True, 0
+    for seed in range(8):
+        res = run_concurrent(n_writers=8, ops_per_writer=5, seed=seed, mix={"append": 1.0})
+        versions = [h["version"] for h in res.table.history()]
+        ok &= table_rows(res.table) == replay_ops(list(res.ops.values()))
+        ok &= versions == list(range(41)) and res.stats["committed"] == 40
+        ok &= res.stats["re-executions"] == 0
+        rebases += res.stats["log write attempts"] - res.stats["committed"]
+    report("8 concurrent blind appenders: no commit lost, versions 0..40 contiguous", ok,
+           f"8 runs x 40 appends; {rebases} lost put-if-absent races, each rebased without "
+           f"rewriting data")
+
+    ok_final, ok_tt, ok_ckpt, ok_reads, n_ver, n_reads, stats = True, True, True, True, 0, 0, Counter()
+    for seed in range(10):
+        res = run_concurrent(seed=seed, isolation="serializable", n_readers=2)
+        stats.update(res.stats)
+        hist = res.table.history()
+        prefix = lambda v: [res.ops[h["opId"]] for h in hist[:v + 1] if h.get("opId")]
+        ok_final &= table_rows(res.table) == replay_ops(log_order(res))
+        ids = [h["opId"] for h in hist if h.get("opId")]
+        ok_final &= len(ids) == len(set(ids))
+        for v in range(len(hist)):
+            rows = table_rows(res.table, v)
+            ok_tt &= rows == replay_ops(prefix(v))
+            ok_ckpt &= rows == table_rows(res.table, v, use_checkpoints=False)
+            n_ver += 1
+        for v, rows in res.reads:
+            ok_reads &= rows == replay_ops(prefix(v))
+            n_reads += 1
+    conflicts = {k: v for k, v in stats.items() if k.startswith("Concurrent")}
+    report("Serializable: append/update/overwrite/compact == serial replay in log order",
+           ok_final and conflicts, f"10 runs, {stats['committed']} commits; conflicts rejected "
+           f"and re-executed: " + ", ".join(f"{k} {v}" for k, v in sorted(conflicts.items())))
+    report("time travel: every version == serial replay of its log prefix", ok_tt,
+           f"{n_ver} versions")
+    report("checkpoint every 10 commits + log tail == full log replay", ok_ckpt,
+           f"{n_ver} versions reconstructed both ways")
+    report("snapshot reads stay consistent while writers commit and compact", ok_reads,
+           f"{n_reads} readers reading file by file mid-run saw exactly their version")
+
+    ok, moved, differ = True, 0, 0
+    for seed in range(10):
+        res = run_concurrent(seed=seed, isolation="write_serializable")
+        order, m = write_serializable_order(res)
+        ok &= table_rows(res.table) == replay_ops(order)
+        moved += m
+        differ += table_rows(res.table) != replay_ops(log_order(res))
+    report("WriteSerializable: == serial replay with unseen blind appends moved later",
+           ok and moved > 0, f"{moved} appends serialized after a writer that committed later; "
+           f"{differ}/10 final tables differ from log-order replay")
+
+    bad, dups = 0, 0
+    for seed in range(10):
+        res = run_concurrent(seed=seed, isolation="serializable", check_conflicts=False)
+        rows = table_rows(res.table)
+        dups += sum(c - 1 for c in Counter(r[1] for r in rows).values() if c > 1)
+        bad += rows != replay_ops(log_order(res))
+    report("negative control: rebasing without conflict checks corrupts the table", bad > 0,
+           f"{bad}/10 runs wrong, {dups} duplicated rows (lost updates and overwrites)")
+
+    cas = [pointer_race(cas=True, seed=s) for s in range(5)]
+    lww = [pointer_race(cas=False, seed=s) for s in range(5)]
+    report("Iceberg-style pointer with compare-and-swap keeps every append",
+           all(g == w for g, w, _ in cas), f"{sum(g for g, _, _ in cas)}/"
+           f"{sum(w for _, w, _ in cas)} appends, {sum(r for _, _, r in cas)} CAS retries")
+    report("negative control: last-writer-wins PUT of the 'latest' pointer loses commits",
+           sum(g for g, _, _ in lww) < sum(w for _, w, _ in lww),
+           f"{sum(g for g, _, _ in lww)}/{sum(w for _, w, _ in lww)} appends survive")
+
+    got, want = stream_sink(use_txn=True)
+    dup, _ = stream_sink(use_txn=False)
+    report("idempotent streaming sink: replayed epochs commit once (txn appId/version)",
+           got == want and dup > want, f"{got}/{want} rows with txn ids; {dup - want} "
+           f"duplicate rows without")
+
+    res = run_concurrent(seed=2, isolation="serializable")
+    t, latest = res.table, res.table.latest_version()
+    before = [table_rows(t, v) for v in range(latest + 1)]
+    deleted = vacuum(t, retain_versions=5)
+    kept_ok = all(table_rows(t, v) == before[v] for v in range(latest - 5, latest + 1))
+    broken = 0
+    for v in range(latest - 5):
+        try:
+            table_rows(t, v)
+        except FileNotFound:
+            broken += 1
+    report("vacuum: retained versions intact; older time travel fails loudly", kept_ok and
+           broken > 0, f"{deleted} unreferenced files deleted; versions {latest - 5}-{latest} "
+           f"readable, {broken} older versions raise FileNotFound")
+
+    small = small_files()[-1][1]
+    compacted = small_files(compact_every=10)[-1][1]
+    ok = True
+    for seed in range(3):
+        res = run_concurrent(seed=seed, mix={"append": 1.0})
+        rows = table_rows(res.table)
+        for day in ("d0", "d1"):
+            optimize(res.table, day, target_rows=50)
+        ok &= table_rows(res.table) == rows
+    report("compaction (OPTIMIZE) keeps the rows, shrinks the files a scan opens", ok and
+           compacted < small, f"60 streaming commits x 8 files: {small} files -> {compacted} "
+           f"with OPTIMIZE every 10 commits")
+
+    rng = random.Random(5)
+    rows = [("d0", i, rng.randrange(1024), rng.randrange(1024), 0) for i in range(5000)]
+    ok = True
+    for layout in ("random", "x", "zorder"):
+        table = write_layout(rows, layout, rows_per_file=100)
+        for _ in range(20):
+            col, lo = rng.choice(("x", "y")), rng.randrange(1000)
+            ok &= scan(table, col, lo, lo + 24)[0] == scan(table, col, lo, lo + 24, False)[0]
+    share = skipping_table()
+    report("data skipping with min/max stats never changes a query's result", ok,
+           "60 range queries over 3 layouts == full scan")
+    report("Z-order: both columns skip files; a linear sort helps only its own column",
+           share["zorder"]["y"] < share["x"]["y"] and share["x"]["x"] < share["zorder"]["x"]
+           < share["random"]["x"], f"files read for x / y predicates: random "
+           f"{share['random']['x']:.0%} / {share['random']['y']:.0%}, sort by x "
+           f"{share['x']['x']:.0%} / {share['x']['y']:.0%}, Z-order "
+           f"{share['zorder']['x']:.0%} / {share['zorder']['y']:.0%}")
+
+
 def main():
     t0 = time.time()
     check_mapreduce()
@@ -259,6 +392,7 @@ def main():
     check_joins()
     check_checkpoints()
     check_backpressure()
+    check_lakehouse()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Stream processing check", "PASSED" if ok else "FAILED")

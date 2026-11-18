@@ -129,8 +129,12 @@ egress. Media thumbnails: 20 posts × 20% × 200 KB = 0.8 MB per load; 57.9 k ×
 = **~370 Gb/s** average, served by a CDN.
 
 **Machines:** feed service at ~2 k loads/s per box at 60% target utilization:
-174 k / (2 k × 0.6) = 145 boxes, plus N+2 per zone across 3 zones ≈ 150. Fan-out workers at
-~50 k pipelined inserts/s each: 1.39 M / (50 k × 0.6) ≈ 47 workers.
+174 k / (2 k × 0.6) = 145 boxes at peak. To survive losing one of 3 zones at that utilization
+the fleet needs $z/(z-1) = 1.5$ times that, plus N+2 per zone:
+145 × 1.5 + 3 × 2 ≈ **224 boxes** (the cheat-sheet formula in [`README.md`](README.md) section
+5.1). Fan-out workers at ~50 k pipelined inserts/s each: 1.39 M / (50 k × 0.6) ≈ 47 workers, with
+no zone-loss factor on purpose: a lost zone shows up as Kafka lag (freshness) for the minutes the
+autoscaler needs, not as errors, so the async tier buys its headroom on demand.
 
 **So what.** (1) Reads dominate 25:1, so precompute: the read path must be a few cache
 lookups. (2) Push costs ~200 inserts per post on average but 10^8 for one celebrity post, so the
@@ -392,19 +396,28 @@ celebrities, because operations are not equal:
   1.39 M inserts/s, one post occupies the whole fleet for 72 s and delays everyone else's posts.
 - A celebrity's pull reads all hit **one key**, `recent:{author}`. One hot key is the easiest
   thing in caching to serve: an in-process L1 with a 1 s TTL turns 174 k reads/s into
-  ~150 fetches/s (one per feed server per second), as measured by `hot_keys.py` (a 100-key L1
+  ~220 fetches/s (one per feed server per second), as measured by `hot_keys.py` (a 100-key L1
   absorbed 44% of all reads and flattened shard load from 3.03x to 1.25x the mean).
 
-**Pick the threshold from the freshness SLO.** Let a single post use at most 10% of fan-out
-capacity (140 k inserts/s) and finish within the 5 s freshness target:
+**Pick the threshold from a budget, and the budget from the SLO that binds.** The threshold is
+the share $s$ of peak fan-out capacity $C$ that one post may use, times the window $T$ it may use
+it for: $F_{\max} = s \cdot C \cdot T$, linear in the budget you choose. Here the binding SLO is
+freshness, so let a single post use at most 10% of fan-out capacity (140 k inserts/s) and finish
+within the 5 s freshness target:
 
 ```math
-F_{\max} = 140\text{k/s} \times 5\ \text{s} = 700\text{k followers}
+F_{\max} = 0.1 \times 1.39\text{M/s} \times 5\ \text{s} \approx 700\text{k followers}
 ```
 
 So: **push below ~500 k–1 M followers, pull above**, with a few thousand pull-mode accounts. The
 read side pays ~20 extra L1 lookups per load (the typical user follows a handful to a few dozen
-of them). Two refinements:
+of them). A stricter **isolation** budget, "one post may never take more than 1% of the fleet
+for 1 s", gives $0.01 \times 1.39\text{M} \times 1 \approx 14\text{k}$ followers: 50x lower,
+so far more accounts become pull and every load merges many more `recent:` lists. Use it only
+if fan-out capacity, not freshness, is what binds (for example during a world event, when the
+threshold can be lowered temporarily). The worked interview in
+[`../principal/`](../principal/README.md) section 8 uses these same assumptions and derives the
+threshold the same way (`estimation_drill.celebrity_threshold` prints both budgets). Two refinements:
 
 - **Skip inactive followers.** Push only to followers active in the last 30 days (a bit per
   follower in the chunk). If 40% of edges are dormant, 463 k/s becomes 278 k/s; a dormant
@@ -574,7 +587,7 @@ freshness SLOs ([`observability/slo.py`](../observability/slo.py)), not on CPU.
 ## 11. Cost
 
 Approximate list-price assumptions, labelled: cache RAM all-in **\$10 per GB-month** (the
-[`caching`](../caching/) cost model); a general compute box **\$500/month**; SSD block storage
+[`caching`](../caching/) cost model); a 16-vCPU general compute box **\$500/month** (this doc's own assumption: about four of the [cheat sheet's](README.md) ~\$140 4-vCPU VMs, less a modest commitment discount); SSD block storage
 **\$0.10 per GB-month**; CDN egress at very high volume **~\$0.01 per GB** (negotiated; list
 prices are several times higher).
 
@@ -582,14 +595,14 @@ prices are several times higher).
 |---|---|---|
 | Timeline cache (packed, 2 copies) | 12,800 GB × \$10 | 128,000 |
 | Post/user hydration cache incl. hot-key copies | ~1,000 GB × \$10 | 10,000 |
-| Feed service | 150 boxes × \$500 | 75,000 |
+| Feed service (zone-loss sized, section 2) | 224 boxes × \$500 | 112,000 |
 | Ranker (CPU/GPU inference) | ~300 boxes × \$1,000 (assumed) | 300,000 |
 | Fan-out workers + Kafka | 50 × \$500 + ~10 brokers × \$1,000 | 35,000 |
 | Posts DB (first year, 66 TB growing) | avg ~33 TB × 1,000 × \$0.10 + 192 DB hosts × \$800 | ~157,000 |
 | API egress | 28 Gb/s peak, ~9.3 Gb/s avg = 1.16 GB/s × 2.59 M s = 3.0 PB × \$0.01/GB | 30,000 |
 | **Media CDN** | 46 GB/s × 2.59 M s ≈ 119 PB × \$0.01/GB | **~1,190,000** |
 
-**Reading the table.** Media delivery is ~60% of the bill; ranking is the second lever; the
+**Reading the table.** The total is ~\$2.0 M/month; media delivery is ~60% of it; ranking is the second lever; the
 timeline cache is small *only because* it stores packed ids: as sorted sets it would be
 \$640 k. Levers in order: (1) image format and size (AVIF/WebP at the displayed resolution cuts
 bytes 30–50%, see [`27-instagram.md`](27-instagram.md)); (2) ranker cost per load (cache
@@ -620,7 +633,7 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
    visibility changes take effect instantly and in one audited place; filtering only at
    fan-out leaks content for days. It costs one extra check per post, which is cheap insurance.
 4. **The expensive part is not the feed.** At these assumptions media egress is ~\$1.2 M of a
-   ~\$1.9 M monthly bill and ranking is next; optimizing the timeline cache further is
+   ~\$2.0 M monthly bill and ranking is next; optimizing the timeline cache further is
    bikeshedding. A principal spends design time where the money and the user-visible latency are.
 5. **Ranking changes the contract.** Moving from chronological to ranked turns pagination into
    session state, introduces a model in the critical path that needs a deadline and a fallback,
@@ -735,7 +748,7 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
     Push: 100 M appends; at 1.39 M inserts/s that is 72 s of the entire fan-out fleet, plus
     100 M × 16 B = 1.6 GB of timeline RAM per copy. Pull: one append to `recent:{author}`;
     then each of the followers' feed loads does one extra lookup, almost all served from a
-    1-second L1 on each of ~150 feed servers, so the cache sees ~150 fetches/s for that key.
+    1-second L1 on each of ~224 feed servers, so the cache sees ~220 fetches/s for that key.
     The pull model converts 10^8 scattered writes into one hot read that caching handles.
 
     </details>
@@ -767,7 +780,7 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
    $F_{\max} = 140\text{k/s} \times 1\ \text{s} = 140\text{k}$ followers instead of 700k, many more
    accounts become pull-mode, and each feed load merges more `recent:{author}` lists. The pull
    side's own staleness now counts: a 1 s L1 TTL alone spends the whole budget, so drop it to ~200
-   ms (still only ~750 fetches/s per hot key from 150 feed servers) or push invalidations to it.
+   ms (still only ~1,100 fetches/s per hot key from 224 feed servers) or push invalidations to it.
    Polling every 60 s for the "new posts" pill no longer fits; clients get a hint over a persistent
    connection, the gateway tier of [`06-chat-system.md`](06-chat-system.md)
    ([`networking`](../networking/) section 14). The fan-out path (CDC relay, Kafka, workers) gets an

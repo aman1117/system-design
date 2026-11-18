@@ -17,12 +17,18 @@ and each section has a negative control (a deliberately broken variant that must
   5. Composition: call-tree availability closed form == brute force over all states;
      fan-out tail 1 - (1 - p)^k == simulation
   6. Multi-region: failover loss == rate x lag; LWW conflicts == 2 lam^2 d
+  7. Feature flags: bucketing passes a chi-square test; staged rollout is monotone;
+     per-flag salts make cohorts independent; targeting precedence and the kill switch;
+     validation; last-known-good survives a bad push and an outage; poll delay == P/2.
+     Negative controls: a weak hash, re-rolling per stage, no salt, a naive client
 
 Run:
     python architecture/architecture_check.py
 """
 from __future__ import annotations
 
+import json
+import math
 import random
 import time
 
@@ -31,6 +37,10 @@ from cells import (GLOBAL, WAVES, CellRouter, blast_for, brute_force_overlap, ex
 from event_sourcing import (BalanceProjection, ConcurrencyError, Event, EventStore, KeyVault,
                             OwnerDirectory, Repository, concurrent_withdrawals, execute,
                             measured_replay_cost, random_workload, replay_cost)
+from feature_flags import (MAX_FLAGS, Flag, FlagClient, NaiveClient, Rule, bucket,
+                           bucket_counts, chi2_critical, chi_square, cohort_overlap, evaluate,
+                           propagation_delays, removed_between_stages, rollout_cohorts,
+                           run_fleet, sum_of_chars_bucket, unsalted_bucket, validate)
 from migration import Config, run_cdc, run_naive
 from regions import failover_loss, lww_expected, lww_sim
 from saga import (CrashInjector, InventoryService, check_invariants, make_world, run_one,
@@ -314,6 +324,106 @@ def check_regions():
            worst < 0.05, f"pairs measured/formula {', '.join(details)}; max error {worst:.1%}")
 
 
+def check_flags():
+    print("\n7. Feature flags and dynamic config (feature_flags.py)")
+    crit = chi2_critical(99)
+    good = chi_square(bucket_counts(bucket, 100_000))
+    report("bucketing is uniform: chi-square over 100 bins below the p = 0.001 critical value",
+           good < crit, f"100,000 users: chi-square {good:.1f} vs {crit:.1f} (df 99)")
+    bad = chi_square(bucket_counts(sum_of_chars_bucket, 100_000))
+    report("negative control: a sum-of-characters hash fails the same chi-square test",
+           bad > crit, f"chi-square {bad:,.0f}")
+
+    stages, n = [1, 5, 20, 50, 100], 20_000
+    fixed = rollout_cohorts(stages, n, reroll=False)
+    sizes_ok = all(abs(len(c) - p / 100 * n) <= 4 * math.sqrt(n * p / 100 * (1 - p / 100)) + 1
+                   for c, p in zip(fixed, stages))
+    removed = removed_between_stages(fixed)
+    report("staged rollout is monotone: raising the percentage never removes a user",
+           sum(removed) == 0 and sizes_ok and all(a <= b for a, b in zip(fixed, fixed[1:])),
+           "1/5/20/50/100%: cohorts " + "/".join(f"{len(c):,}" for c in fixed)
+           + f" of {n:,}, removed {removed}")
+    rerolled = removed_between_stages(rollout_cohorts(stages, n, reroll=True))
+    report("negative control: re-hashing at each stage removes users who had the feature",
+           sum(rerolled) > 0, f"removed at each raise {rerolled}")
+
+    n = 50_000
+    cond, phi = cohort_overlap(0.10, 0.10, n, bucket)
+    se = math.sqrt(0.1 * 0.9 / (0.1 * n))
+    report("per-flag salts: two 10% flags are independent, P(B|A) = 10%, phi ~ 0",
+           abs(cond - 0.10) < 4 * se and abs(phi) < 4 / math.sqrt(n),
+           f"P(B|A) {cond:.2%}, phi {phi:+.4f}, {n:,} users")
+    cond_u, phi_u = cohort_overlap(0.10, 0.20, n, unsalted_bucket)
+    report("negative control: without a salt every user in A is also in B",
+           cond_u == 1.0 and phi_u > 0.5, f"A 10%, B 20%: P(B|A) {cond_u:.0%}, phi {phi_u:.3f}")
+
+    rng = random.Random(3)
+    rules = [Rule("user_id", "in", ("u1", "u2", "u3"), False),
+             Rule("employee", "in", (True,), True),
+             Rule("country", "in", ("NZ",), True)]
+    flag = Flag("checkout", "nc-7f3a", 20, rules)
+    plain = Flag("checkout", "nc-7f3a", 20)
+    full = Flag("checkout", "nc-7f3a", 100, rules)
+    killed = Flag("checkout", "nc-7f3a", 100, rules, killed=True)
+    ok, matched, others = True, 0, 0
+    for _ in range(20_000):
+        ctx = {"user_id": f"u{rng.randrange(5_000)}", "employee": rng.random() < 0.05,
+               "country": rng.choice(["NZ", "US", "DE", "IN"])}
+        on = evaluate(flag, ctx)[0]
+        if ctx["user_id"] in ("u1", "u2", "u3"):
+            ok &= not on and not evaluate(full, ctx)[0]
+        elif ctx["employee"] or ctx["country"] == "NZ":
+            ok &= on
+            matched += 1
+        else:
+            ok &= on == evaluate(plain, ctx)[0]
+            others += 1
+        ok &= not evaluate(killed, ctx)[0]
+    report("targeting: deny list beats 100%, allow rules beat 0%, others keep their rollout "
+           "bucket, kill switch beats everything", ok,
+           f"20,000 contexts: {matched:,} matched a rule, {others:,} identical to a rule-less "
+           f"flag")
+
+    base = {"version": 9, "flags": {"a": {"salt": "s-a", "percent": 20},
+                                    "b": {"salt": "s-b", "percent": 0, "killed": True}}}
+    broken = []
+    for mutate in (lambda f: f["a"].update(percent=250), lambda f: f["a"].update(percent=None),
+                   lambda f: f["a"].pop("salt"), lambda f: f["b"].update(salt="s-a"),
+                   lambda f: f["a"].update(rules=[{"attribute": "x", "op": "regex",
+                                                   "values": ["."], "serve": True}]),
+                   lambda f: f.update({f"f{i}": {"salt": f"s{i}", "percent": 1}
+                                       for i in range(MAX_FLAGS)})):
+        p = json.loads(json.dumps(base))
+        mutate(p["flags"])
+        broken.append(p)
+    rejected = sum(1 for p in broken + ["{truncated", None] if validate(p))
+    report("validation: every malformed payload is rejected, the good one accepted",
+           rejected == len(broken) + 2 and not validate(base),
+           f"{rejected}/{len(broken) + 2} rejected: percent 250, percent null, no salt, reused "
+           f"salt, unknown operator, {MAX_FLAGS + 2} flags, non-JSON, null")
+
+    lkg, naive = run_fleet(FlagClient), run_fleet(NaiveClient)
+    report("last-known-good: through a bad push and a restart during an outage, 0 errors and "
+           "only valid configs served", lkg["errors"] == 0 and lkg["invalid"] == 0
+           and lkg["defaults"] == 0 and lkg["rejected"] > 0 and lkg["kill_latency"] <= 1,
+           f"{lkg['requests']:,} requests, {lkg['rejected']} bad polls rejected, booted from "
+           f"disk at minute 80, kill switch everywhere in {lkg['kill_latency']:.0f} min")
+    report("negative control: a client without validation and LKG fails and reverts",
+           naive["errors"] > 0 and naive["defaults"] > 0,
+           f"{naive['errors']:,} errors during the bad push, {naive['defaults']:,} requests "
+           f"on compiled-in defaults after the restart")
+
+    p, n = 30.0, 10_000
+    poll = propagation_delays(n, "poll", p, 2)
+    expected = p / 2 + 0.05 * math.exp(0.5 ** 2 / 2)
+    mean = sum(poll) / n
+    backstop = propagation_delays(n, "push+poll", p, 2)
+    report("poll propagation: mean delay == P/2 + fetch, and push + poll is bounded by P",
+           abs(mean - expected) < 4 * p / math.sqrt(12 * n) and max(backstop) < p + 1,
+           f"P = 30 s: mean {mean:.2f} s vs {expected:.2f} s; push+poll max {max(backstop):.1f}"
+           f" s, push alone max {max(propagation_delays(n, 'push', p, 2)):.1f} s")
+
+
 def main():
     t0 = time.time()
     check_event_sourcing()
@@ -322,6 +432,7 @@ def main():
     check_cells()
     check_composition()
     check_regions()
+    check_flags()
     ok = all(RESULTS)
     print(f"\n{len(RESULTS)} checks in {time.time() - t0:.1f} s")
     print("Architecture check", "PASSED" if ok else "FAILED")

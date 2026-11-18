@@ -5,7 +5,8 @@ brute-force answer, a closed-form formula or a hard guarantee, over seeded rando
   1. hashing: determinism, uniformity (chi-square); identity hashing fails (negative control)
   2. Bloom: no false negatives; measured FPR ~ (1 - e^(-kn/m))^k; union == filter of the
      union; fill-ratio count estimate; one hash for all k positions inflates FPR (negative
-     control); counting Bloom deletes; scalable Bloom stays under its FPR bound
+     control); counting Bloom deletes; scalable Bloom's expected-FPR bound <= target and
+     its measured FPR within sampling noise of the bound
   3. cuckoo: load factor > 90% with 4-slot buckets; no false negatives; FPR <= 2b/2^f;
      deletes; deleting a never-inserted key CAN cause a false negative (documented hazard)
   4. Count-Min: never underestimates; error <= eps N with frequency >= 1 - delta; conservative
@@ -124,11 +125,14 @@ def check_bloom():
     for i in range(5_000):
         sbf.add(i)
     fn = sum(not sbf.might_contain(i) for i in range(5_000))
-    got = measure_fpr(sbf, 20_000)
+    n_queries = 20_000
+    got, bound = measure_fpr(sbf, n_queries), sbf.fpr_bound()
+    slack = 4 * math.sqrt(bound / n_queries)
     report("scalable Bloom: grows to 40x its first capacity, no false negatives, "
-           "FPR within 25% of p0/(1-r)",
-           fn == 0 and got <= sbf.fpr_bound() * 1.25,
-           f"{len(sbf.filters)} filters, FPR {got:.3%}, bound {sbf.fpr_bound():.3%}")
+           "expected-FPR bound <= target, measured <= bound + 4 sqrt(bound/queries)",
+           fn == 0 and bound <= 0.01 and got <= bound + slack,
+           f"{len(sbf.filters)} filters, FPR {got:.3%} vs bound {bound:.3%} + {slack:.3%}"
+           + (": above the expected-FPR bound, within noise" if got > bound else ""))
 
 
 def check_cuckoo():

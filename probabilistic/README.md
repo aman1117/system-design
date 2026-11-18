@@ -291,17 +291,30 @@ leaves no false negatives among the survivors.
 **Scalable Bloom filter: unknown n.** If you can't predict $n$, chain filters (Almeida,
 Baquero, Preguiça, Hutchison 2007): when the current filter reaches its capacity, add a new
 one with twice the capacity and a tighter FPR $p_i = p_0 r^i$. A query checks every filter,
-so the total FPR is at most
+so the chain's **expected** FPR is at most
 
 ```math
-\sum_{i \ge 0} p_0 r^i = \frac{p_0}{1 - r}
+1 - \prod_i (1 - p_i) \;\le\; \sum_{i \ge 0} p_0 r^i = \frac{p_0}{1 - r}
 ```
 
-With $r = 1/2$ and $p_0 = p/2$, the chain never exceeds the target $p$, and the number of
-filters grows only logarithmically. Measured: starting at capacity 1,000 with $p = 1\%$,
-50,000 adds produce 6 filters, 130.2 KiB, an FPR bound of 0.984% and a measured FPR of 0.973%.
-The cost: a query probes up to $\log_2(n/n_0)$ filters, and the memory is larger than one
-right-sized filter because the later filters use more bits per item.
+With $r = 1/2$ and $p_0 = p/2$, the *expected* FPR never exceeds the target $p$, and the number
+of filters grows only logarithmically. Two details make that bound honest. First, the
+textbook sizing assumes the real-valued $k^* = (m/n)\ln 2$; rounding it (6.64 → 7) puts each
+sub-filter slightly above its target, so `parameters_meeting` grows $m$ until
+`expected_fpr(capacity, m, k)` with the *integer* $k$ is at most $p_i$, and `fpr_bound`
+combines those at-capacity values as $1 - \prod_i(1 - p_i)$. Second, it bounds an
+expectation, not a measurement: one set of hashes can fill a small sub-filter more than
+average, and a finite query set adds sampling
+noise of about $\sqrt{p/q}$ for $q$ queries (the classic formula itself slightly
+*underestimates* the FPR of small filters; Bose et al. 2008). Measured by
+`python probabilistic/bloom.py`: starting at capacity 1,000 with $p = 1\%$, 50,000 adds produce
+6 filters ($k = 8 \dots 13$), 130.4 KiB, an expected-FPR bound of 0.978% and a measured FPR
+of 0.950% over 30,000 queries. The check (capacity 125, 5,000 adds) measures **1.085%**
+against the same 0.978% bound: its 1,380-bit first filter happened to fill to an implied
+0.63% instead of 0.50%. So the check asserts measured ≤ bound + $4\sqrt{\text{bound}/q}$
+(1.258% here), not measured ≤ bound. The cost: a query probes up to $\log_2(n/n_0)$ filters,
+and the memory is larger than one right-sized filter because the later filters use more
+bits per item.
 
 Other variants worth naming: *blocked* Bloom (all k bits in one cache line: one cache miss,
 slightly higher FPR), *partitioned* Bloom (k sub-arrays, one hash each), and *stable* Bloom
@@ -993,185 +1006,314 @@ real-time dashboard."
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. Why can't a Bloom filter have false negatives, and why can it have false positives?
+1. [Senior] Why can't a Bloom filter have false negatives, and why can it have false positives?
    <details><summary>Answer</summary>
 
    Adding an item sets its k bits and bits are never cleared, so an added item always finds
    its bits set. A never-added item can find all k bits set by *other* items, with
    probability $(1 - e^{-kn/m})^k$.
 
+   **Follow-up:** A replica of the filter lags the inserts by a few seconds; does "no false
+   negatives" survive? — Only for items the replica has seen. A key inserted after its snapshot
+   gets a definite "no", a false negative against the real set. Either OR the new bits into
+   every replica before the write counts as visible, or tag the filter with the last sequence
+   number it covers and bypass it for reads that must see newer writes.
+
    </details>
-2. Size a Bloom filter for 1 billion items at 1% FPR.
+2. [Senior] Size a Bloom filter for 1 billion items at 1% FPR.
    <details><summary>Answer</summary>
 
    $m/n = -\ln 0.01 / (\ln 2)^2 = 9.59$ bits per item: 1.12 GiB, $k = 9.59 \ln 2 \approx 7$.
    At 0.1%: 14.4 bits, 1.67 GiB, $k = 10$.
 
+   **Follow-up:** The forecast is uncertain by 3x: what if 3 billion items arrive? — With
+   $k = 7$ and 9.59 bits per *planned* item, $(1 - e^{-7 \cdot 3/9.59})^7 \approx 44\%$: the
+   filter is useless, silently. Size for the top of the forecast (3.4 GiB), or use
+   time-partitioned or scalable filters (section 4), and alert when the fill ratio passes 50%.
+
    </details>
-3. Derive the optimal number of hash functions.
+3. [Senior] Derive the optimal number of hash functions.
    <details><summary>Answer</summary>
 
    Minimise $\exp(k \ln(1 - e^{-kn/m}))$ over $k$: the optimum has $e^{-kn/m} = 1/2$ (half the
    bits set), so $k = (m/n)\ln 2$ and $p = 2^{-k} = 0.6185^{m/n}$. Measured at 10 bits per item:
    ~0.85% for k = 6–8, 9.65% for k = 1.
 
+   **Follow-up:** $k^* = 6.64$ must be an integer; what does rounding cost? — Little for one
+   filter: at 9.59 bits per item, $k = 7$ gives 1.004% and $k = 6$ 1.014% instead of 1.000% (the
+   optimum is flat). It matters when FPRs are summed as a budget, as in a scalable filter: size
+   each sub-filter from the FPR of the integer $k$ (`parameters_meeting`).
+
    </details>
-4. How do you get k hash functions cheaply, and when is that trick wrong?
+4. [Staff] How do you get k hash functions cheaply, and when is that trick wrong?
    <details><summary>Answer</summary>
 
    Kirsch–Mitzenmacher: $g_i = h_1 + i h_2 \bmod m$ from one 128-bit hash, no asymptotic FPR loss
    for Bloom. Wrong for Count-Min rows: items colliding on $(h_1, h_2) \bmod w$ collide in every
    row (max error 4,434 vs 420 in `cms.py`). $h_2$ must be independent of $h_1$ too.
 
+   **Follow-up:** Attackers choose the keys (URLs, user names). What breaks? — With a public,
+   unkeyed hash they can precompute keys whose $(h_1, h_2) \bmod m$ hit chosen bits: they fill
+   the filter or force false positives on targeted keys. Use a keyed hash (SipHash, keyed
+   blake2b) with a secret seed; rotating the seed means rebuilding the filter from the source of
+   truth.
+
    </details>
-5. Your Bloom filter's FPR is 10× the design value. What do you check?
+5. [Staff] Your Bloom filter's FPR is 10× the design value. What do you check?
    <details><summary>Answer</summary>
 
    The fill ratio / estimated count (overfilled: a 1% filter at 2n is ~16%); whether the k
    positions are really distinct (a loop bug turns k = 7 into k = 1: 9.65% vs 0.88%); hash
    uniformity on real keys; a seed or hash mismatch between writer and reader.
 
+   **Follow-up:** The fill ratio is a healthy 50% but the FPR is still 10x; now what? — The bits
+   are fine on average, so suspect the measurement or the readers: a reader using a different
+   $k$, seed or hash version than the writer; a "ground truth" of absent keys that is stale
+   (they were really inserted); or structured keys colliding under a weak hash. Re-measure on a
+   fresh held-out set of known-absent keys and compare reader and writer parameters byte for
+   byte.
+
    </details>
-6. How do you delete from a Bloom filter?
+6. [Senior] How do you delete from a Bloom filter?
    <details><summary>Answer</summary>
 
    Not from a plain one. Use a counting Bloom filter (4× memory; deleting a never-added item
    corrupts it), a cuckoo or quotient filter, or rebuild from the source of truth.
 
+   **Follow-up:** 10^9 items, 0.1% FPR, with deletes: counting Bloom or cuckoo, and how much
+   memory? — Counting Bloom: 4 x 14.4 = 57.6 bits per item, 6.7 GiB. Cuckoo with 4-slot buckets:
+   about 13.6 bits, 1.6 GiB, two cache lines per lookup. Cuckoo wins, but plan the headroom:
+   inserts start failing near 95% load and it cannot grow in place.
+
    </details>
-7. Explain partial-key cuckoo hashing and why the cuckoo filter needs it.
+7. [Senior] Explain partial-key cuckoo hashing and why the cuckoo filter needs it.
    <details><summary>Answer</summary>
 
    Only fingerprints are stored, so an evicted fingerprint's other bucket must be computable
    without the key: $i_2 = i_1 \oplus h(\text{fp})$ is symmetric. With 4-slot buckets the table
    reaches ~95% load (measured 96.2%) and a lookup reads two buckets.
 
+   **Follow-up:** In production, inserts start failing at 95% load. What do you do? — You cannot
+   rehash in place: only fingerprints are stored, not keys. Either chain a second filter (query
+   both; their FPRs add), rebuild from the source of truth into a 2x table, or provision for
+   $n / 0.9$ up front. Reject the insert loudly after the single victim slot is used; dropping a
+   fingerprint silently would create a false negative.
+
    </details>
-8. When is a cuckoo filter smaller than a Bloom filter?
+8. [Staff] When is a cuckoo filter smaller than a Bloom filter?
    <details><summary>Answer</summary>
 
    Bloom: $1.44\log_2(1/p)$ bits. Cuckoo: about $(\log_2(1/p) + 3)/0.955$. They cross near
    $p \approx 0.3\%$: cuckoo wins below (13.6 vs 14.4 bits at 0.1%), Bloom above (4.8 vs 7.3 at 10%).
 
+   **Follow-up:** The set is static: a 10^7-URL blocklist shipped to every client at 0.1%. — Use
+   an XOR or binary fuse filter: about $1.13 \log_2(1000) = 11.3$ bits per item, 14 MB, vs 18 MB
+   for Bloom and ~17 MB for cuckoo, and three memory reads per query. It cannot take inserts, so
+   ship a new filter per release plus a small Bloom delta for urgent additions.
+
    </details>
-9. State the Count-Min guarantee and derive w and d.
+9. [Senior] State the Count-Min guarantee and derive w and d.
    <details><summary>Answer</summary>
 
    $f \le \hat f \le f + \varepsilon N$ w.p. $1 - \delta$. A row's expected collision mass is $\le N/w$;
    Markov gives $P(\text{error} > eN/w) \le 1/e$; with $w = e/\varepsilon$, all $d$ independent rows
    exceed $\varepsilon N$ with probability $\le e^{-d}$, so $d = \ln(1/\delta)$.
 
+   **Follow-up:** Traffic doubles every month but the sketch size is fixed; what happens to the
+   guarantee? — $\varepsilon N$ is absolute, so the error per item doubles with $N$ while light
+   items' counts do not. Bound $N$ per sketch with time windows (a ring of per-minute sketches)
+   or grow $w$ with the forecast; relative accuracy on the heavy items, which is what Count-Min
+   is for, holds.
+
    </details>
-10. Why the minimum over rows, and what is conservative update?
+10. [Staff] Why the minimum over rows, and what is conservative update?
     <details><summary>Answer</summary>
 
     Every row overestimates, so the least-polluted row is closest. Conservative update raises
     counters only to $\min + c$: never an underestimate, never worse, here 1.7–2.3× lower error,
     but not exactly mergeable by addition.
 
+    **Follow-up:** Why can't two conservative-update sketches be merged by adding them? — The
+    sum still never underestimates (every one of $x$'s counters is at least its true count in
+    each part), but it is not the CU sketch of the combined stream and loses CU's extra
+    accuracy: its error is up to the sum of both parts' errors. Keep plain CMS on the merge path
+    and use CU only where the sketch is never merged.
+
     </details>
-11. Count-Min vs Count sketch?
+11. [Staff] Count-Min vs Count sketch?
     <details><summary>Answer</summary>
 
     CMS: one-sided, error $\varepsilon \lVert f \rVert_1$, mergeable by sum. Count sketch: random signs,
     median, unbiased, error $\propto \lVert f \rVert_2$ (much smaller on skewed data). At $w = 272$:
     mean error 154 vs 37, but max error 565 vs 896.
 
+    **Follow-up:** The Count sketch returned -12 for an item; is it broken? — No: it is
+    unbiased, so its error is two-sided and light items can go negative. Clamp at 0 for display
+    (which adds a small upward bias), and never use it where an underestimate is unsafe, such as
+    rate limiting or quota enforcement: use Count-Min there.
+
     </details>
-12. Find every item that appears in more than 1% of a stream, in one pass.
+12. [Senior] Find every item that appears in more than 1% of a stream, in one pass.
     <details><summary>Answer</summary>
 
     Misra-Gries with 99 counters or Space-Saving with 100: every item above $N/k$ is in the
     summary, counts within $N/k$. False positives are possible, so recount candidates
     exactly if needed.
 
+    **Follow-up:** Now "in the last 5 minutes, sliding by minute, across 20 servers". — Each
+    server keeps one Misra-Gries summary per minute; a query merges the 5 x 20 = 100 summaries
+    (add counters, subtract the $k$-th largest, keep the positive ones). The bound stays $N/k$
+    for the window's total $N$, and expiring a minute is dropping its summaries.
+
     </details>
-13. Why is Space-Saving's error at most N/k?
+13. [Staff] Why is Space-Saving's error at most N/k?
     <details><summary>Answer</summary>
 
     Its $k$ counters always sum to $N$, so the minimum is at most $N/k$, and an item's
     overestimate is at most the minimum it inherited when it replaced another item.
 
+    **Follow-up:** Does the bound survive merging Space-Saving summaries from 50 servers? — Not
+    with "add the counts and keep the top $k$": items evicted on some servers lose mass that is
+    not accounted for. Agarwal et al. (2012) show Space-Saving and Misra-Gries are isomorphic
+    (subtract the minimum count), so convert to MG form and use the MG merge, which keeps the
+    error within $N/k$ of the combined stream.
+
     </details>
-14. Top 100 trending hashtags per minute across 50 ingest servers?
+14. [Principal] Top 100 trending hashtags per minute across 50 ingest servers?
     <details><summary>Answer</summary>
 
     Per server and minute, Space-Saving (or CMS + heap) with a few thousand counters; merge
     centrally; define "trending" as growth against a baseline window, not raw volume;
     recount the final candidates exactly if the numbers are shown to users.
 
+    **Follow-up:** One celebrity hashtag carries 40% of all events and is routed to one ingest
+    server. — The sketch is fine; the routing is wrong. Sketches merge, so shard ingest by event
+    (round robin), pre-aggregate locally, and merge per minute; never shard by hashtag.
+    Normalize "trending" by the baseline so the celebrity tag does not hold the list forever,
+    and cap any single tag's share of the list if product agrees.
+
     </details>
-15. Explain HyperLogLog in one minute.
+15. [Senior] Explain HyperLogLog in one minute.
     <details><summary>Answer</summary>
 
     Hash each item; $p$ bits choose one of $m = 2^p$ registers, which keeps the max position of
     the first 1-bit in the rest. Value $r$ suggests ~$2^r$ items in that substream; the estimate
     is $\alpha_m m^2 / \sum 2^{-M_j}$ (harmonic mean), error $1.04/\sqrt{m}$; duplicates change nothing.
 
+    **Follow-up:** Why must the hash be 64-bit at 10^9 items? — With 32 bits, $10^9$ items map
+    to only about $0.89 \times 10^9$ distinct hash values (birthday collisions), an 11%
+    undercount no estimator can fix, and $\rho$ saturates at $32 - p$. HLL++ moved to a 64-bit
+    hash for exactly this reason (case study 13.4).
+
     </details>
-16. Why a harmonic mean in HLL?
+16. [Senior] Why a harmonic mean in HLL?
     <details><summary>Answer</summary>
 
     Register values have a heavy upper tail: one register of 20 adds $2^{20}$ to an arithmetic
     mean, $2^{-20}$ to the harmonic sum. Measured relative std: 106.4% vs 3.5% ($m = 1{,}024$).
 
+    **Follow-up:** Why not the median, or drop the largest registers? — Both tame the tail too.
+    LogLog's geometric mean gives $1.30/\sqrt{m}$; SuperLogLog (also Durand & Flajolet 2003)
+    drops the largest 30% of registers for about $1.05/\sqrt{m}$; the harmonic mean gets
+    $1.04/\sqrt{m}$ with a closed-form analysis and no tuning knob.
+
     </details>
-17. How much memory for 1% error in HLL? For 0.1%?
+17. [Senior] How much memory for 1% error in HLL? For 0.1%?
     <details><summary>Answer</summary>
 
     $1.04/\sqrt{m} \le 0.01$ needs $m \ge 10{,}816$: $p = 14$, 12 KiB (0.81%). 0.1% needs
     $m \ge 1.08 \times 10^6$: $p = 21$, about 1.5 MiB. Error halves per 4× memory.
 
+    **Follow-up:** You need 1% error per page for 10^8 pages; how much memory? — Dense:
+    $10^8 \times 12$ KiB = 1.1 TiB. But most pages have few visitors: sparse encoding costs a
+    few bytes per non-zero register, and exact sets are cheaper below ~1,000 members, so a
+    tiered layout (exact, then sparse, then dense) costs a small fraction of that; measure the
+    per-key cardinality distribution before sizing.
+
     </details>
-18. What goes wrong with HLL at small cardinalities and how is it fixed?
+18. [Staff] What goes wrong with HLL at small cardinalities and how is it fixed?
     <details><summary>Answer</summary>
 
     Most registers are 0 and the raw estimate is far too high (+118,124% at n = 10). Linear
     counting fixes small n; the classic switch at 2.5m leaves a bias bump (+1.77% at 2.6m);
     HLL++ uses bias tables; Ertl's estimator needs neither (−0.16% there).
 
+    **Follow-up:** After a library upgrade the daily-uniques graph steps up 2% overnight. Why? —
+    The estimator, hash or seed changed (for example classic to Ertl, or a new hash that makes
+    old and new registers incomparable). Sketch parameters and estimator are part of the data
+    schema: version them, recompute history from stored registers with the new estimator if only
+    the estimator changed, and dual-write through a full window if the hash changed.
+
     </details>
-19. Daily unique users from per-minute HLLs? Monthly per country?
+19. [Staff] Daily unique users from per-minute HLLs? Monthly per country?
     <details><summary>Answer</summary>
 
     Register-wise max of the 1,440 minute sketches is exactly the day's sketch; keep
     (country, day) sketches and merge 30 for the month. Counts can't do this: uniques
     are not additive.
 
+    **Follow-up:** Now "unique users in the last 7 days, sliding, updated every minute". — Max
+    is not invertible, so you cannot subtract the expired minute. Keep a hierarchy: 6 day
+    sketches + 23 hour sketches + up to 59 minute sketches at the edges, about 90 merges per
+    query instead of 10,080; or a sliding HLL that stores timestamps per register value
+    (Chabchoub & Hébrail 2010).
+
     </details>
-20. Users who visited both page A and page B, from HLLs: reliable?
+20. [Staff] Users who visited both page A and page B, from HLLs: reliable?
     <details><summary>Answer</summary>
 
     $|A| + |B| - |A \cup B|$ inherits absolute errors of ~0.81% of the big sets, so small
     overlaps get huge relative errors (−2.4% measured for a 20% overlap, far worse for 1%).
     Use MinHash or theta sketches for intersections.
 
+    **Follow-up:** Product insists on 10% relative error for a 1% overlap. How big a theta
+    sketch? — A KMV/theta sketch estimates the overlap as $\hat J \cdot |A \cup B|$ with
+    relative error about $1/\sqrt{J k}$; $J = 0.01$ and 10% need
+    $k \approx 1/(0.01 \times 0.01) = 10^4$ hashes, ~80 KB per set. Say so, and ask whether a 1%
+    overlap really needs 10%.
+
     </details>
-21. Prove that reservoir sampling is uniform.
+21. [Senior] Prove that reservoir sampling is uniform.
     <details><summary>Answer</summary>
 
     Induction: if each of $i$ items is kept w.p. $k/i$, item $i+1$ enters w.p. $k/(i+1)$ and
     evicts a given item w.p. $\frac{k}{i+1}\cdot\frac{1}{k}$, so a kept item survives w.p. $\frac{i}{i+1}$ and is
     kept w.p. $\frac{k}{i}\cdot\frac{i}{i+1} = \frac{k}{i+1}$.
 
+    **Follow-up:** The stream is sharded over 100 machines with very different volumes. — Give
+    every item a uniform random key and keep the $k$ largest keys per shard (A-Res with
+    $w = 1$); the $k$ largest keys of the union of the 100 shard samples are an exactly uniform
+    sample of the whole stream. Picking $k$ at random from equal-sized shard reservoirs
+    over-represents the small shards.
+
     </details>
-22. Why does MinHash estimate Jaccard, and how accurately?
+22. [Senior] Why does MinHash estimate Jaccard, and how accurately?
     <details><summary>Answer</summary>
 
     The minimum of $A \cup B$ under a random hash is equally likely to be any element; the
     minima agree exactly when it lies in $A \cap B$: probability $J$. With $k$ hashes the
     standard error is $\sqrt{J(1-J)/k}$: ±0.044 at $J = 0.5$, $k = 128$.
 
+    **Follow-up:** Does it work for 10-word documents (tweets)? — Badly with 4-word shingles: a
+    10-word text has 7 shingles, and one changed middle word removes 4 of them, so a
+    near-duplicate has $J = 3/11 = 0.27$. Use character shingles or shorter windows, or
+    embeddings for short text; the estimate's variance is also large with so few shingles.
+
     </details>
-23. LSH parameters to find pairs with Jaccard ≥ 0.8 from 100 MinHashes?
+23. [Staff] LSH parameters to find pairs with Jaccard ≥ 0.8 from 100 MinHashes?
     <details><summary>Answer</summary>
 
     Put the threshold $(1/b)^{1/r}$ below 0.8: $b = 10, r = 10$ (threshold 0.79) catches a
     0.8-pair only w.p. 0.68; $b = 20, r = 5$ (threshold 0.55) catches it w.p. ≈ 1.00 at the cost
     of more candidates, which an exact check filters.
 
+    **Follow-up:** Recall must be >= 99% at J = 0.8 and candidates <= 5% at J = 0.5, with 200
+    hashes. — Not feasible with banding alone: $b = 25, r = 8$ (200 hashes) gives 99.0% at 0.8
+    but 9.3% at 0.5; meeting both needs $b = 41, r = 10$ (410 hashes: 99.05% and 3.9%). Either
+    buy more hashes or accept more candidates and filter them with the exact Jaccard.
+
     </details>
-24. Dedupe for a crawler fetching 1 billion URLs a day; what changes at 10×?
+24. [Principal] Dedupe for a crawler fetching 1 billion URLs a day; what changes at 10×?
     <details><summary>Answer</summary>
 
     Normalized URLs into a Bloom filter partitioned by URL hash across frontier servers
@@ -1179,13 +1321,25 @@ Answer each one out loud in under two minutes, then open the answer.
     Hamming ≤ 3 for near-duplicate content. At 10×: more shards, time-partitioned or
     scalable filters, and the exact URL store stays the source of truth.
 
+    **Follow-up:** A false positive skips a URL forever. How much of the web do you miss, and
+    how do you bound it? — 1% of genuinely new URLs, permanently, and biased toward nothing in
+    particular. Rebuild time-partitioned filters with a new seed each cycle so a skipped URL is
+    retested (two cycles in a row: 0.01%), and let high-value URLs (sitemaps, high-PageRank
+    hosts) bypass the filter and check the exact store.
+
     </details>
-25. Product wants real-time unique-user counts; finance wants to bill advertisers on them.
+25. [Principal] Product wants real-time unique-user counts; finance wants to bill advertisers on them.
     <details><summary>Answer</summary>
 
     Two paths: real-time HLLs (per-minute, merged, ±0.81%) for dashboards, and an exact batch
     distinct count over the deduplicated event log for billing, reconciled daily. Money
     needs exactness and auditability, and a sketch can't be audited or have a user deleted.
+
+    **Follow-up:** Finance sees the dashboard and the invoice differ by 0.9%. Your answer and
+    process? — Expected: the HLL's standard error is 0.81%, ±1.6% at 95%. Label the dashboard
+    "estimated ±1.6%", reconcile daily against the exact batch count, and alert when the gap
+    exceeds 3 sigma (~2.4%), because then it is a pipeline bug (dropped or double-counted
+    events), not sketch error.
 
     </details>
 
@@ -1215,8 +1369,27 @@ Answer each one out loud in under two minutes, then open the answer.
 10. **Design:** write a one-page design doc (use the templates in [`../principal/`](../principal/))
     for "unique viewers per video per day for 10^9 videos", with sketch choice, memory, merge
     path, accuracy SLO and the exact fallback.
+    Success criteria:
+    - Memory arithmetic shown both ways (dense HLL for all 10^9 videos is ~11 TiB/day) and a
+      tiered layout (exact set → sparse → dense) sized from a stated per-video view
+      distribution, within 2x of your own arithmetic.
+    - An accuracy SLO with numbers (e.g. "within 2% at p99 for videos with ≥ 1,000 views") and
+      how you verify it (exact batch counts on a sampled set of videos).
+    - The merge path is idempotent (register-wise max) and late events are handled.
+    - Storage cost in \$/month with the arithmetic (TiB × days retained × \$/GB-month).
+    - Names the trade-off you accept (no per-user deletion from an HLL) and the exact fallback
+      for anything billed.
 11. **Design:** for [`../interviews/18-ad-click-aggregator.md`](../interviews/18-ad-click-aggregator.md),
     specify where each sketch lives, how rollups stay idempotent and how billing reconciles.
+    Success criteria:
+    - Every sketch is placed (ingest, rollup, serving) with its parameters ($p$, $w \times d$,
+      $k$) and memory per key and window.
+    - Rollups are keyed by (shard, window) and overwrite; the doc says why sums (Count-Min) need
+      this and maxes (HLL) do not.
+    - Billing comes from the exact pipeline, with a daily reconciliation threshold derived from
+      the sketch's standard error (e.g. alert beyond 3σ).
+    - A hash/seed/parameter migration plan (dual-write through one full window) and its rollback.
+    - Scores ≥ 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 
 ## 18. Resources
 
@@ -1227,6 +1400,8 @@ Answer each one out loud in under two minutes, then open the answer.
   ESA 2006.
 - Almeida, Baquero, Preguiça, Hutchison, "Scalable Bloom Filters", Information Processing
   Letters, 2007.
+- Bose et al., "On the false-positive rate of Bloom filters", Information Processing Letters,
+  2008 (the classic formula is a lower bound for $k \ge 2$).
 - Fan, Andersen, Kaminsky, Mitzenmacher, "Cuckoo Filter: Practically Better Than Bloom",
   CoNEXT 2014.
 - Graf & Lemire, "Xor Filters: Faster and Smaller Than Bloom and Cuckoo Filters", ACM JEA

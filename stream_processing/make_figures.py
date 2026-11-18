@@ -5,7 +5,8 @@ Every number in every figure is computed here by the module's own code:
   - stream.py: out-of-order streams, the WindowOperator (watermark trade-off, lateness sweep),
     window assigners, the backpressure simulation;
   - mapreduce.py: the straggler / backup-task cluster model and the skewed join;
-  - checkpoint.py: crash-and-recover runs (replay vs checkpoint interval, exactly-once matrix).
+  - checkpoint.py: crash-and-recover runs (replay vs checkpoint interval, exactly-once matrix);
+  - lakehouse.py: optimistic concurrency under contention, data skipping, small files.
 
 Run (~40 s):
     python stream_processing/make_figures.py
@@ -23,6 +24,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from checkpoint import exactly_once, make_log, run_job as run_pipeline  # noqa: E402
+from lakehouse import contention, skipping_table, small_files  # noqa: E402
 from mapreduce import (make_join_tables, reduce_side_join, run_job, salted_join,  # noqa: E402
                        salted_join_input, simulate_makespan, tag_join_input)
 from stream import (SessionWindows, SlidingWindows, TumblingWindows, batch_windows,  # noqa: E402
@@ -289,6 +291,56 @@ def fig_backpressure():
     save(fig, "backpressure.png")
 
 
+def fig_lakehouse():
+    writers = [1, 2, 4, 8, 16]
+    app = contention(writers, "append")
+    upd = contention(writers, "update")
+    share = skipping_table()
+    never = small_files()
+    comp = small_files(compact_every=10)
+    print("    appends (writers, log writes/commit): "
+          + " ".join(f"{n}:{a:.2f}" for n, a, _ in app))
+    print("    updates (writers, log writes/commit, re-executions/commit): "
+          + " ".join(f"{n}:{a:.2f}/{r:.2f}" for n, a, r in upd))
+    print("    skipping share x/y: " + "; ".join(f"{k} {v['x']:.3f}/{v['y']:.3f}"
+                                                 for k, v in share.items()))
+    print(f"    small files after 60 commits: {never[-1][1]} vs {comp[-1][1]}")
+    fig, (a, b, c) = plt.subplots(1, 3, figsize=(13, 4.4))
+    a.plot(writers, [x[1] for x in app], "o-", color=C1,
+           label="blind appends: log writes per commit\n(lost races rebase, data reused)")
+    a.plot(writers, [x[2] for x in upd], "s-", color=C2,
+           label="same-partition updates: re-executions\nper commit (re-read, rewrite data)")
+    a.plot(writers, [x[1] for x in upd], "s--", color=C2, alpha=0.5,
+           label="updates: log writes per commit")
+    a.set(xscale="log", xlabel="concurrent writers on one table", ylabel="per committed operation",
+          title="Optimistic concurrency under contention")
+    a.set_xticks(writers)
+    a.set_xticklabels([str(w) for w in writers])
+    a.legend(fontsize=8)
+    layouts = ["random", "x", "zorder"]
+    names = ["no clustering", "sorted by x", "Z-order (x, y)"]
+    xs = np.arange(len(layouts))
+    for off, col, colr in ((-0.2, "x", C1), (0.2, "y", C4)):
+        vals = [100 * share[l][col] for l in layouts]
+        b.bar(xs + off, vals, 0.4, color=colr, label=f"predicate on {col}")
+        for xi, v in zip(xs + off, vals):
+            b.text(xi, v + 1.5, f"{v:.0f}%", ha="center", fontsize=9)
+    b.set_xticks(xs)
+    b.set_xticklabels(names)
+    b.set(ylabel="files read (%) of 200", ylim=(0, 132),
+          title="Data skipping with min/max stats\n(range covering 3% of a column)")
+    b.legend(loc="upper center", ncol=2, fontsize=9)
+    c.plot([p[0] for p in never], [p[1] for p in never], color=C2, label="never compacted")
+    c.plot([p[0] for p in comp], [p[1] for p in comp], color=C3,
+           label="OPTIMIZE every 10 commits")
+    c.set(xlabel="streaming commits (8 tiny files each)", ylabel="files a full scan opens",
+          title="The small-file problem")
+    c.legend(fontsize=9)
+    for x in (a, c):
+        x.grid(alpha=0.3)
+    save(fig, "lakehouse.png")
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     fig_event_vs_processing()
@@ -300,6 +352,7 @@ def main():
     fig_checkpoint_interval()
     fig_exactly_once()
     fig_backpressure()
+    fig_lakehouse()
 
 
 if __name__ == "__main__":

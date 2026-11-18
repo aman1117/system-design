@@ -5,7 +5,9 @@ The key idea: `LIMIT 20 OFFSET 40` names a page by its POSITION ("rows 41-60"), 
 shift whenever a row is inserted or deleted before them, so the next page repeats or skips rows.
 It is also slow: the database walks and discards all 40 rows first, so page k costs O(k * limit).
 Keyset pagination names a page by the last KEY you saw ("rows after (ts=..., id=...)"), which is
-an index seek: O(log n + limit) at any depth, and stable under concurrent inserts and deletes.
+an index seek: O(log n + limit) at any depth, and stable under concurrent inserts and deletes
+AS LONG AS A ROW'S SORT KEY NEVER CHANGES: order by `updated_at` or a score and every edit moves a
+row past the cursor (a skip) or back in front of it (a duplicate), exactly like offsets do.
 The key must be unique (sort column + id tiebreaker) or rows sharing a value at a page boundary
 are skipped. The cursor handed to clients is opaque and signed so they can't forge or parse it.
 
@@ -166,14 +168,21 @@ def make_table(n: int, rng: random.Random, key_range: int = 0) -> Table:
 
 
 class Mutator:
-    """Between two page fetches: `inserts` new rows and `deletes` random existing rows.
-    head_fraction of the inserts go before every existing row (new posts at the top of a feed)."""
+    """Between two page fetches: `inserts` new rows, `deletes` random existing rows, and `moves`
+    random existing rows whose SORT KEY changes (an edit to `updated_at`, a score, a priority).
+    head_fraction of the inserts go before every existing row (new posts at the top of a feed).
+    A moved row keeps its id and gets a new key: at the head ("head", e.g. most-recently-edited
+    first), at the tail ("tail", e.g. a sync API ordered by updated_at ascending) or anywhere
+    ("random"). Keyset pagination is only stable if the sort key never changes: moves break it."""
 
-    def __init__(self, rng: random.Random, inserts: int, deletes: int, head_fraction: float = 0.5):
+    def __init__(self, rng: random.Random, inserts: int, deletes: int, head_fraction: float = 0.5,
+                 moves: int = 0, move_to: str = "random"):
         self.rng, self.inserts, self.deletes, self.head = rng, inserts, deletes, head_fraction
+        self.moves, self.move_to = moves, move_to
         self.next_id = 10 ** 9
         self.inserted: set = set()
         self.deleted: set = set()
+        self.moved: set = set()
 
     def __call__(self, table: Table) -> None:
         for _ in range(self.inserts):
@@ -188,6 +197,19 @@ class Mutator:
             victim = table.entries[self.rng.randrange(len(table))][1]
             table.delete(victim)
             self.deleted.add(victim)
+        for _ in range(min(self.moves, len(table))):
+            row = table.entries[self.rng.randrange(len(table))][1]
+            table.delete(row)
+            if not len(table):
+                key = 0
+            elif self.move_to == "head":
+                key = table.entries[0][0] - 1 - self.rng.randrange(3)
+            elif self.move_to == "tail":
+                key = table.entries[-1][0] + 1 + self.rng.randrange(3)
+            else:  # a new key at a uniformly random position among the current rows
+                key = table.entries[self.rng.randrange(len(table))][0]
+            table.insert(key, row)
+            self.moved.add(row)
 
 
 def traverse(table: Table, method: str, limit: int, mutate=None,
@@ -225,14 +247,16 @@ def audit(initial_ids: Sequence[int], returned: Sequence[int], deleted: set) -> 
 
 
 def anomaly_rate(method: str, n: int, limit: int, inserts: int, deletes: int, seed: int,
-                 key_range: int = 0, tiebreak: bool = True) -> Tuple[int, int, int]:
+                 key_range: int = 0, tiebreak: bool = True, moves: int = 0,
+                 move_to: str = "random") -> Tuple[int, int, int]:
     """One full traversal with mutations: (duplicates, skips, stable rows). Pages are capped at
     3x what the table needs: with offsets, if more rows are inserted ahead of the reader per
-    page than the page holds, the reader never reaches the end."""
+    page than the page holds, the reader never reaches the end. A moved row (new sort key, same
+    id) still counts as stable: it existed before and after, so it must appear exactly once."""
     rng = random.Random(seed)
     table = make_table(n, rng, key_range)
     initial = table.ids()
-    mut = Mutator(rng, inserts, deletes)
+    mut = Mutator(rng, inserts, deletes, moves=moves, move_to=move_to)
     returned = traverse(table, method, limit, mut, tiebreak, max_pages=3 * (n // limit + 1) + 10)
     d, s = audit(initial, returned, mut.deleted)
     return d, s, len([i for i in initial if i not in mut.deleted])
@@ -268,6 +292,13 @@ def main() -> None:
                            ("keyset", True, 400)):
         d, s, stable = anomaly_rate(method, 2_000, 20, 2, 2, seed=1, key_range=kr, tiebreak=tb)
         label = f"{method}{'' if tb else ' (no id tiebreak)'}{', ties' if kr else ''}"
+        print(f"  {label:<34} duplicates {d:>4}   skipped stable rows {s:>4} / {stable}")
+
+    print("\nKeyset over a MUTABLE sort key: same traversal, plus 2 rows re-keyed between pages")
+    for move_to, label in (("random", "keyset, edits move rows anywhere"),
+                           ("head", "keyset, edited rows go to the top"),
+                           ("tail", "keyset, edited rows go to the end")):
+        d, s, stable = anomaly_rate("keyset", 2_000, 20, 2, 2, seed=1, moves=2, move_to=move_to)
         print(f"  {label:<34} duplicates {d:>4}   skipped stable rows {s:>4} / {stable}")
 
     print("\nRunaway offsets: 200 rows, page 5, 6 new posts at the top between fetches")

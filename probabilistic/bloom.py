@@ -168,27 +168,44 @@ class CountingBloomFilter:
         return (self.m + 1) // 2  # what 4-bit packing would take
 
 
+def parameters_meeting(n: int, fpr: float):
+    """(m, k) whose at-capacity expected FPR, after rounding k to an integer, is <= fpr.
+
+    optimal_parameters assumes the real-valued k* = (m/n) ln 2; rounding k (6.64 -> 7) moves
+    the filter off the optimum and its FPR slightly above the target. Grow m until the
+    formula, evaluated with the integer k, meets the target."""
+    m, k = optimal_parameters(n, fpr)
+    while expected_fpr(n, m, k) > fpr:
+        m += max(1, m // 1000)
+    return m, k
+
+
 class ScalableBloomFilter:
     """A chain of Bloom filters: filter i has capacity c * growth^i and FPR p0 * r^i.
 
-    The total FPR is at most sum_i p0 r^i = p0 / (1 - r): with r = 1/2 the chain never
-    exceeds twice the first filter's FPR no matter how many items arrive."""
+    Each sub-filter is sized so that its expected FPR when full (with the integer k it really
+    uses) is at most p0 r^i. A query checks every filter, so the chain's EXPECTED FPR is at
+    most 1 - prod(1 - p_i) <= sum_i p0 r^i = p0 / (1 - r) = the target. It is a bound on the
+    expectation, not on every measurement: a finite set of queries (or one unlucky set of
+    hashes) can measure above it by sampling noise, about sqrt(bound / n_queries)."""
 
     def __init__(self, initial_capacity: int = 1000, fpr: float = 0.01, growth: int = 2,
                  tightening: float = 0.5, seed: int = 0):
         self.initial_capacity, self.growth, self.tightening = initial_capacity, growth, tightening
-        self.p0 = fpr * (1 - tightening)  # so that the whole chain stays below `fpr`
+        self.p0 = fpr * (1 - tightening)  # so that the whole chain's expected FPR stays <= fpr
         self.seed = seed
         self.filters = []
         self.capacities = []
+        self.full_fprs = []  # expected FPR of each sub-filter at capacity, from its real (m, k)
         self._grow()
 
     def _grow(self) -> None:
         i = len(self.filters)
         cap = self.initial_capacity * self.growth ** i
-        self.filters.append(BloomFilter.for_capacity(cap, self.p0 * self.tightening ** i,
-                                                     seed=self.seed + i))
+        m, k = parameters_meeting(cap, self.p0 * self.tightening ** i)
+        self.filters.append(BloomFilter(m, k, seed=self.seed + i))
         self.capacities.append(cap)
+        self.full_fprs.append(expected_fpr(cap, m, k))
 
     def add(self, item) -> None:
         if item in self:
@@ -203,7 +220,11 @@ class ScalableBloomFilter:
     __contains__ = might_contain
 
     def fpr_bound(self) -> float:
-        return sum(self.p0 * self.tightening ** i for i in range(len(self.filters)))
+        """Upper bound on the EXPECTED FPR: every sub-filter treated as full."""
+        miss = 1.0
+        for p in self.full_fprs:
+            miss *= 1.0 - p
+        return 1.0 - miss
 
     def size_bytes(self) -> int:
         return sum(f.size_bytes() for f in self.filters)

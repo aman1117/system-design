@@ -20,7 +20,7 @@ mechanism, and that figure. Skip the rest until you need it.
 
 | File | What it is |
 |------|------------|
-| `README.md` | This page: 85 papers and RFCs mapped to the code that implements them, books, further reading, and the implementation log. |
+| `README.md` | This page: 93 papers and RFCs mapped to the code that implements them, books, further reading, and the implementation log. |
 
 ---
 
@@ -60,6 +60,7 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Chang et al. (2006), *Bigtable: A Distributed Storage System for Structured Data*, OSDI | The implementation section: a tablet is a row range that splits as it grows; a tablet server is a commit log + memtable + immutable SSTables with bloom filters + compactions. | ✅ `partitioning/rebalance.py` (`RangePartitioner`), `storage_engines/lsm.py` |
 | [ ] | Pillai et al. (2014), *All File Systems Are Not Created Equal: On the Complexity of Crafting Crash-Consistent Applications*, OSDI | Crash bugs come from missing `fsync`s and from the order of file and directory operations. Verify with a simulated disk that loses unsynced bytes and directory entries, and recovery checked after every crash point. | ✅ `storage_engines/disk.py` (`SimDisk`), `storage_engines/storage_check.py` |
 | [ ] | Athanassoulis et al. (2016), *Designing Access Methods: The RUM Conjecture*, EDBT | You can optimize two of read, update and memory overhead, not all three. Measure all three for a log, an LSM-tree and a B+tree on one workload. | ✅ `storage_engines/compare.py` |
+| [ ] | Mohan, Haderle, Lindsay, Pirahesh & Schwarz (1992), *ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging*, ACM TODS | Steal/no-force with a WAL of before/after images; analysis, redo from the smallest recLSN (made idempotent by the pageLSN test), undo of losers with compensation log records; crashes during recovery. | ✅ `storage_engines/aries.py` (`ARIES.recover`, `ARIES._undo`), checked by `recovery_check.py` |
 
 ### Databases and transactions
 
@@ -95,9 +96,11 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Eisenbud et al. (2016), *Maglev: A Fast and Reliable Software Network Load Balancer*, NSDI | Lookup-table population from per-backend permutations (prime table size): near-perfect balance, small disruption when a backend leaves. | ✅ `partitioning/hashing.py` (`Maglev`), `networking/lb.py` (`maglev_table`) |
 | [ ] | Mirrokni, Thorup & Zadimoghaddam (2018), *Consistent Hashing with Bounded Loads*, SODA | Cap every node at $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$ and let keys walk on; verify max/mean $\le 1+\varepsilon$ and measure the extra movement. | ✅ `networking/lb.py` (`BoundedLoadHash`); 🛠 `partitioning/` exercise 4 (on the ring) |
 | [ ] | DeCandia et al. (2007), *Dynamo: Amazon's Highly Available Key-value Store*, SOSP | The system-architecture section: preference lists on a ring, N/R/W, vector-clock siblings, sloppy quorum + hinted handoff, read repair, Merkle-tree anti-entropy. Then the same-coordinator lost update and its fix. | ✅ `replication/leaderless.py` (`Cluster`), `replication/merkle.py`; 🛠 `replication/` exercise 4 |
-| [ ] | Lakshman & Malik (2010), *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS Operating Systems Review | Failure detection: the $\Phi$ accrual detector Cassandra adopted (introduced by Hayashibara et al., SRDS 2004) outputs a suspicion level from heartbeat inter-arrival times instead of a boolean; measure detection time vs false suspicions as the threshold moves. | 🛠 your addition to `replication/` (next to `leaderless.py`) |
+| [ ] | Lakshman & Malik (2010), *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS Operating Systems Review | Failure detection: the $\Phi$ accrual detector Cassandra adopted (introduced by Hayashibara et al., SRDS 2004) outputs a suspicion level from heartbeat inter-arrival times instead of a boolean; measure detection time vs false suspicions as the threshold moves. | ✅ `replication/membership.py` (`PhiAccrual`); 🛠 wire it into `leaderless.py` |
 | [ ] | Bailis, Venkataraman, Franklin, Hellerstein & Stoica (2012), *Probabilistically Bounded Staleness for Practical Partial Quorums*, VLDB | The WARS model: the probability that a read $t$ ms after a commit sees it, for each N, R, W; simulation vs closed form. | ✅ `replication/leaderless.py` (`pbs_consistency`, `pbs_no_propagation_closed_form`) |
 | [ ] | Shapiro, Preguiça, Baquero & Zawirski (2011), *Conflict-free Replicated Data Types*, SSS | State-based CRDTs: merge is commutative, associative and idempotent. G-Counter, PN-Counter, LWW and MV registers, OR-Set; convergence under random gossip; a non-idempotent merge as the negative control. | ✅ `replication/crdt.py` |
+| [ ] | Das, Gupta & Motivala (2002), *SWIM: Scalable Weakly-consistent Infection-style Process Group Membership Protocol*, IEEE DSN | Ping, ping-req through k members, suspicion with incarnation numbers, piggybacked infection-style dissemination: constant load per member and detection time independent of group size. | ✅ `replication/membership.py` (`Swim`) |
+| [ ] | Hayashibara, Défago, Yared & Katayama (2004), *The φ Accrual Failure Detector*, IEEE SRDS | φ = −log₁₀ P(a heartbeat this late) from the inter-arrival distribution; one threshold trades detection time against false suspicions. | ✅ `replication/membership.py` (`PhiAccrual`) |
 
 ### Consensus and coordination
 
@@ -119,6 +122,7 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Akidau et al. (2013), *MillWheel: Fault-Tolerant Stream Processing at Internet Scale*, VLDB | Low watermarks (a bound on the event times still to come) and exactly-once processing by deduplicating records with unique IDs. | ✅ `stream_processing/stream.py` (`WindowOperator` watermark), `stream_processing/checkpoint.py` (idempotent sink) |
 | [ ] | Akidau et al. (2015), *The Dataflow Model*, VLDB | What / where / when / how: event-time windows (fixed, sliding, sessions), triggers (early, on-time, late), allowed lateness, accumulation modes. Then retracting mode. | ✅ `stream_processing/stream.py` (`WindowOperator`, `SessionWindows`); 🛠 `stream_processing/` exercise 6 |
 | [ ] | Carbone et al. (2015), *Lightweight Asynchronous Snapshots for Distributed Dataflows*, arXiv | Asynchronous barrier snapshotting: barriers aligned at each operator, state snapshot, replay from source offsets; exactly-once under a crash at any step. Then unaligned checkpoints. | ✅ `stream_processing/checkpoint.py` (`Job`, `exactly_once`); 🛠 `stream_processing/` exercise 5 |
+| [ ] | Armbrust et al. (2020), *Delta Lake: High-Performance ACID Table Storage over Cloud Object Stores*, PVLDB | A log of add/remove actions committed with put-if-absent; optimistic concurrency with conflict checks; checkpoints, time travel, compaction and min/max data skipping. | ✅ `stream_processing/lakehouse.py` (`DeltaTable`, `Transaction.commit`, `run_concurrent`) |
 
 ### Reliability and operations
 
@@ -138,6 +142,8 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Pelkonen et al. (2015), *Gorilla: A Fast, Scalable, In-Memory Time Series Database*, VLDB | Delta-of-delta timestamps and XOR-encoded floats; compare bytes per point with the paper's average of 1.37 and decode bit-exactly. | ✅ `observability/gorilla.py` (`encode`, `decode`, `bits_per_point`) |
 | [ ] | Masson, Rim & Lee (2019), *DDSketch: A Fast and Fully-Mergeable Quantile Sketch with Relative-Error Guarantees*, VLDB | Log-spaced buckets with relative error $\le \alpha$, exact merges, bucket collapsing; compare with fixed-bucket histograms and the average-of-percentiles mistake. | ✅ `observability/sketches.py` (`DDSketch`, `average_of_quantiles`) |
 | [ ] | Zhang, Ramanathan, Raj, Parwal, Sherwood & Chabbi (2022), *CRISP: Critical Path Analysis of Large-Scale Microservice Architectures*, USENIX ATC | Critical path of one trace: walk back from the root's end, follow the child that finished last, then the latest child that ended before it started; segment lengths sum to the root's duration and match a brute-force longest path. Then CRISP's real contribution: aggregate critical-path time per operation over many traces and rank what to optimize. | ✅ `observability/tracing.py` (`critical_path`, `longest_path_bruteforce`); 🛠 your addition to `observability/` (aggregate critical-path share per service over `simulate_traces`, compared with ranking by mean span duration) |
+| [ ] | Deng, Xu, Kohavi & Walker (2013), *Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data*, WSDM | CUPED: subtract θ·(pre-period covariate − its mean); variance falls by 1 − ρ² and the estimate stays unbiased. | ✅ `observability/experiments.py` (`cuped_estimate`, `cuped_experiments`) |
+| [ ] | Fabijan et al. (2019), *Diagnosing Sample Ratio Mismatch in Online Controlled Experiments: A Taxonomy and Rules of Thumb for Practitioners*, KDD | The SRM chi-square test, and why a mismatch invalidates the result instead of adjusting it. | ✅ `observability/experiments.py` (`srm_test`, `srm_scenario`) |
 
 ### Security
 
@@ -169,6 +175,8 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Robertson & Zaragoza (2009), *The Probabilistic Relevance Framework: BM25 and Beyond*, Foundations and Trends in Information Retrieval | BM25 term saturation ($k_1$) and length normalization ($b$); local vs global IDF across shards. | ✅ `search_geo/inverted_index.py` (`bm25_term`), `search_geo/distributed_search.py` (`global_stats`) |
 | [ ] | Broder, Carmel, Herscovici, Soffer & Zien (2003), *Efficient Query Evaluation using a Two-Level Retrieval Process*, CIKM | WAND: per-term score upper bounds let you skip documents that cannot enter the top k; verify identical results to exhaustive scoring. Then block-max WAND. | ✅ `search_geo/inverted_index.py` (`InvertedIndex.top_k_wand`); 🛠 `search_geo/` exercise 5 |
 | [ ] | Finkel & Bentley (1974), *Quad Trees: A Data Structure for Retrieval on Composite Keys*, Acta Informatica | Split a cell into four on overflow; range and radius queries, best-first k-nearest; compare points examined with a geohash 3x3 search on clustered points. | ✅ `search_geo/quadtree.py` (`QuadTree`) |
+| [ ] | Malkov & Yashunin (2018), *Efficient and Robust Approximate Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs*, IEEE TPAMI | Layer assignment with mL = 1/ln M, greedy descent then beam search with `ef`, the neighbour-selection heuristic; recall@k vs `ef` against brute force. | ✅ `search_geo/vector_search.py` (`HNSW`), checked by `vector_check.py` |
+| [ ] | Jégou, Douze & Schmid (2011), *Product Quantization for Nearest Neighbor Search*, IEEE TPAMI | Split each vector into sub-vectors, quantize each with its own codebook, compute distances from lookup tables; IVF to prune the scan. | ✅ `search_geo/vector_search.py` (`IVF`); 🛠 PQ codes: `search_geo/` exercise 11 |
 
 ### Blob storage
 
@@ -190,8 +198,8 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Bornholt et al. (2021), *Using Lightweight Formal Methods to Validate a Key-Value Storage Node in Amazon S3*, SOSP | The method, not the store: executable reference models, property-based tests over random operation sequences, crash-consistency checks at every crash point. Compare with how this repo checks its engines. | ✅ `storage_engines/storage_check.py` (engines vs `dict`, simulated power cuts) |
 | [ ] | Verma et al. (2015), *Large-scale Cluster Management at Google with Borg*, EuroSys | Cells, priorities and quota, bin-packing; the cell-compaction method (the smallest cell a workload still fits in) to compare scheduling policies. | 🛠 your addition to `principal/capacity.py` |
 
-That is 85 papers and RFCs in 81 rows: 68 rows point to a ✅ implementation to re-derive and
-compare, 30 to a 🛠 job (17 rows have both). Every 🛠 row ends with a check you write, including its
+That is 93 papers and RFCs in 89 rows: 77 rows point to a ✅ implementation to re-derive and
+compare, 31 to a 🛠 job (19 rows have both). Every 🛠 row ends with a check you write, including its
 negative control.
 
 ### A suggested order

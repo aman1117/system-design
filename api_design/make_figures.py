@@ -77,25 +77,33 @@ def fig_pagination_cost():
 def fig_pagination_anomalies():
     ks = [0, 1, 2, 3, 4, 6, 8]
     seeds = range(6)
-    rows = {"offset dup": [], "offset skip": [], "keyset dup": [], "keyset skip": []}
+    rows = {"offset dup": [], "offset skip": [], "keyset dup": [], "keyset skip": [],
+            "mutable dup": [], "mutable skip": []}
     for k in ks:
         acc = {key: 0.0 for key in rows}
         for s in seeds:
-            for m in ("offset", "keyset"):
-                d, sk, stable = pg.anomaly_rate(m, 1_000, 20, k, k, seed=s)
-                acc[f"{m} dup"] += 1000 * d / stable / len(seeds)
-                acc[f"{m} skip"] += 1000 * sk / stable / len(seeds)
+            for m, label, moves in (("offset", "offset", 0), ("keyset", "keyset", 0),
+                                    ("keyset", "mutable", k)):
+                d, sk, stable = pg.anomaly_rate(m, 1_000, 20, k, k, seed=s, moves=moves)
+                acc[f"{label} dup"] += 1000 * d / stable / len(seeds)
+                acc[f"{label} skip"] += 1000 * sk / stable / len(seeds)
         for key in rows:
             rows[key].append(acc[key])
     fig, ax = plt.subplots(figsize=(10, 4.8))
     ax.plot(ks, rows["offset dup"], "o-", color="tab:red", label="offset: duplicates")
     ax.plot(ks, rows["offset skip"], "o--", color="tab:orange", label="offset: skipped rows")
-    ax.plot(ks, rows["keyset dup"], "s-", color="tab:green", label="keyset: duplicates")
-    ax.plot(ks, rows["keyset skip"], "s--", color="tab:olive", label="keyset: skipped rows")
+    ax.plot(ks, rows["keyset dup"], "s-", color="tab:green",
+            label="keyset, immutable key: duplicates")
+    ax.plot(ks, rows["keyset skip"], "s--", color="tab:olive",
+            label="keyset, immutable key: skipped rows")
+    ax.plot(ks, rows["mutable dup"], "^-", color="tab:purple",
+            label="keyset, MUTABLE key (+k rows re-keyed): duplicates")
+    ax.plot(ks, rows["mutable skip"], "^--", color="tab:pink",
+            label="keyset, MUTABLE key (+k rows re-keyed): skipped rows")
     ax.set_xlabel("inserts AND deletes between two page fetches (page size 20)")
     ax.set_ylabel("anomalies per 1,000 stable rows")
     ax.set_title("One client paging through 1,000 rows while others write (mean of 6 seeds)")
-    ax.legend()
+    ax.legend(fontsize=8)
     ax.grid(True, alpha=0.3)
     save(fig, "pagination_anomalies.png")
     return rows
@@ -267,7 +275,7 @@ def fig_etag():
     fig, (a, b) = plt.subplots(1, 2, figsize=(12, 4.4))
     a.plot(clients, lost, "o-", color="tab:red")
     a.plot(clients, [100 * (1 - 1 / n) for n in clients], "k:",
-           label="reference 1 - 1/n: all n writes overlap, one survives")
+           label="upper bound 1 - 1/n: all n writes overlap, one survives")
     a.set_xscale("log", base=2)
     a.set_xlabel("concurrent clients doing read-modify-write on one document")
     a.set_ylabel("updates lost (%)")
@@ -314,7 +322,7 @@ def fig_schema():
 
 def fig_graphql():
     ns = [1, 2, 3, 5, 8, 10, 15, 20, 30, 50]
-    naive, batched, bound = [], [], []
+    naive, batched, bound, nodes = [], [], [], []
     for n in ns:
         q = gql.page_query(n, n, n)
         a, b = gql.DB(), gql.DB()
@@ -322,13 +330,16 @@ def fig_graphql():
         gql.execute_batched(b, q)
         naive.append(a.queries)
         batched.append(b.queries)
-        bound.append(gql.max_nodes(q))
+        bound.append(gql.max_objects(q))
+        nodes.append(gql.max_nodes(q))
     fig, ax = plt.subplots(figsize=(10, 4.8))
     ax.semilogy(ns, naive, "o-", color="tab:red", label="naive resolvers (N+1)")
     ax.semilogy(ns, batched, "s-", color="tab:green", label="DataLoader (one query per level)")
     ax.semilogy(ns, bound, "^:", color="tab:purple",
-                label="static cost bound (max nodes), checked before running")
-    ax.axhline(500_000, color="gray", ls="--", label="node limit 500,000")
+                label="worst-case objects incl. authors (max_objects), before running")
+    ax.semilogy(ns, nodes, "v:", color="tab:blue",
+                label="connection nodes as GitHub counts them (max_nodes)")
+    ax.axhline(500_000, color="gray", ls="--", label="GitHub's node limit 500,000")
     ax.set_xlabel("n in users(first: n) { posts(first: n) { comments(first: n) { author } } }")
     ax.set_ylabel("count (log)")
     ax.set_title("SQL queries per GraphQL request (500 users, 0-8 posts each, 0-5 comments)")

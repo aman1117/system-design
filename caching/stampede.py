@@ -204,6 +204,10 @@ def main():
             leads = res.early_leads
             print(f"  {'':13s} early recomputations happened {sum(leads) / len(leads):.2f} s "
                   f"before expiry on average ({len(leads)} of them)")
+            long = simulate(s, rate, ttl, compute, 300.0, seed=7)
+            print(f"  {'':13s} only {res.episodes} refresh episodes: noisy. Over 300 s: "
+                  f"{len(long.calls) / long.episodes:.2f} calls per episode ({long.episodes} "
+                  f"episodes) vs e^(1/beta) = {per:.2f}")
 
     print("\nAvalanche: 2,000 keys (Zipf 0.8), 20,000 req/s, TTL 20 s, singleflight per key, "
           "60 s simulated")

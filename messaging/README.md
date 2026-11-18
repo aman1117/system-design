@@ -458,7 +458,7 @@ ISR can shrink to the leader alone, and then the guarantee is only as strong as
 |---|---|---|
 | `0` | never | yes: the producer doesn't know it arrived |
 | `1` | the leader appended it | yes: leader dies before any follower fetched it |
-| `all` | every ISR member has it (HW passed it); refused with `NOT_ENOUGH_REPLICAS` if ISR < `min.insync.replicas` | not with clean elections, unless `min.insync.replicas` copies are destroyed |
+| `all` | every ISR member has it (HW passed it); refused with `NOT_ENOUGH_REPLICAS` if ISR < `min.insync.replicas` | not with clean elections, unless `min.insync.replicas` copies are destroyed, or every ISR member loses power before the OS flushes (the fine print below) |
 
 ```mermaid
 sequenceDiagram
@@ -517,6 +517,30 @@ under the data path without being on it.
 
 **When not to use acks=all:** high-volume telemetry where a few lost records in a broker crash
 are acceptable and producer p99 matters (section 15 measures it; Netflix's case in section 18).
+
+**The fine print: acks=all is not fsync.** A Kafka broker appends to the OS page cache and
+acknowledges once every in-sync follower has *fetched* the record; by default nothing calls
+`fsync` (the broker's `log.flush.interval.messages` and the topic's `flush.messages` default to
+`Long.MAX_VALUE`, and Kafka's documentation recommends relying on replication plus the OS's
+background flush). "Acknowledged" therefore means "in the memory of every ISR member", and
+this section's simulation, where crashed brokers keep their disks and fail independently,
+quietly assumes the replicas never lose power *together*. If all ISR members lose power before
+the OS writes back (Linux flushes dirty pages after about 30 s by default), acknowledged
+writes are gone. The defences, in order of cost:
+
+- **Make the failure need a bigger disaster.** Set `broker.rack` to the availability zone so the
+  replica assignment puts each partition's replicas in different racks or zones; then losing
+  every ISR copy at once takes a multi-zone power event, not one rack's.
+- **Flush on the topics that must survive anyway.** `flush.messages=1` (or a small `flush.ms`)
+  forces an `fsync` per write or interval, which costs from tens of microseconds on SSDs with
+  power-loss protection to milliseconds elsewhere ([`../storage_engines/`](../storage_engines/)
+  section 2) and costs throughput, since appends wait behind the flush.
+- **Pick a log that fsyncs before acking.** Raft-based designs such as Redpanda fsync on a
+  majority before acknowledging `acks=all` (relaxed "write caching" is opt-in); you pay the
+  fsync on every write path instead of hoping the power domains are independent.
+
+The worked trade-off for a queue you design yourself is in
+[`../interviews/15-distributed-message-queue.md`](../interviews/15-distributed-message-queue.md#61-the-storage-path).
 
 ## 10. The idempotent producer: retries without duplicates
 
@@ -969,192 +993,381 @@ A managed service with fewer features usually beats a self-run cluster nobody un
 
 Answer each one out loud in under two minutes, then open the answer.
 
-1. What do queues buy you over synchronous calls, and what do they cost?
+1. [Senior] What do queues buy you over synchronous calls, and what do they cost?
    <details><summary>Answer</summary>
 
    Decoupling in time, load leveling, fan-out; five synchronous 99.9% calls cap you at $0.999^5 \approx 99.5\%$. Costs: eventual consistency, silent failure (lag, not errors), duplicates and ordering to handle, a broker to run.
 
+   **Follow-up:** The broker itself is down for 10 minutes; what happens to checkout? — Without
+   more design, checkout's write path is now only as available as the broker: the producer
+   buffers in memory (Kafka's `buffer.memory`, 32 MB by default), which fills in seconds at high
+   rates, then blocks or fails. A transactional outbox in the order database keeps checkout
+   working and publishes when the broker returns.
+
    </details>
 
-2. Queue vs pub/sub vs log: when do you pick each?
+2. [Senior] Queue vs pub/sub vs log: when do you pick each?
    <details><summary>Answer</summary>
 
    Queue: competing consumers, per-message ack/retry/delay (jobs). Pub/sub: a copy per subscription (notify several systems). Log: retained, replayable, many readers at their own offsets (events, CDC, analytics). The difference is who owns the read position.
 
+   **Follow-up:** A team needs per-message retry and also replay next year. Which shape? — Keep
+   a log as the source of truth and build queue behaviour on top: retry topics and a DLQ
+   (section 13), or fan out from the log into per-consumer queues. Some systems offer both
+   natively (Pulsar's shared and key_shared subscriptions; Kafka's share groups, KIP-932, add
+   queue-style consumption).
+
    </details>
 
-3. What is a visibility timeout and how do you choose it?
+3. [Senior] What is a visibility timeout and how do you choose it?
    <details><summary>Answer</summary>
 
    A receive hides the message until a deadline; undeleted, it reappears (at-least-once). Set it near the p99.9 processing time: too short and two workers run it concurrently (11 overlaps at 3 s vs 0 at 30 s for ~5 s jobs), too long and crash recovery waits. Extend leases with heartbeats for long jobs.
 
+   **Follow-up:** Jobs take anywhere from 1 second to 2 hours. How do you set the timeout? — A
+   modest timeout (minutes) plus a heartbeat that extends the visibility while the worker is
+   alive, and a maximum runtime so a stuck worker eventually releases the message. SQS caps
+   visibility at 12 hours; long jobs are better split into checkpointed steps.
+
    </details>
 
-4. What is a poison message and how do you contain it in a queue and in a log?
+4. [Senior] What is a poison message and how do you contain it in a queue and in a log?
    <details><summary>Answer</summary>
 
    A message that always fails. Queue: redrive to a DLQ after `maxReceiveCount`. Log: you can't skip one offset, so publish it to a retry topic then a DLQ, commit and move on; otherwise it blocks its partition. Alert on DLQ depth.
 
+   **Follow-up:** After a bad deploy the DLQ holds 50,000 messages. Now what? — Fix and deploy
+   the bug first, then redrive in batches at a controlled rate (redriven messages compete with
+   live traffic), with idempotent consumers because some attempts partially succeeded. Filter
+   out messages that are permanently invalid instead of redriving everything.
+
    </details>
 
-5. How does Kafka guarantee ordering, and what breaks it?
+5. [Senior] How does Kafka guarantee ordering, and what breaks it?
    <details><summary>Answer</summary>
 
    Per partition only; keys hash to `murmur2(key) % n`. Broken by null keys, changing the partition count (12 -> 13 moves 92% of keys), non-idempotent retries with several requests in flight, retry topics, and multi-threaded processing of one partition without per-key sequencing.
 
+   **Follow-up:** You must process one partition with 8 threads and still keep per-key order.
+   How? — Hash keys within the partition onto 8 in-order worker queues, and commit the partition
+   offset only up to the lowest offset that every earlier record has completed (a
+   completed-offset watermark). Confluent's parallel consumer implements this pattern.
+
    </details>
 
-6. How do you choose a partition key? What about hot keys?
+6. [Staff] How do you choose a partition key? What about hot keys?
    <details><summary>Answer</summary>
 
    The entity whose events must stay ordered (order id, user id), with enough cardinality to spread load. A hot key overloads one partition whatever the count: salt it and re-sequence downstream, give it its own topic, or pre-aggregate.
 
+   **Follow-up:** One tenant is 30% of traffic and needs ordering; salting breaks it. Now what?
+   — Ask what really must be ordered: usually per order or per account inside the tenant, so key
+   by that and give the tenant its own topic or partitions. If whole-tenant order is truly
+   required, its throughput is capped by one partition and you scale by making each message
+   cheaper, not by adding partitions.
+
    </details>
 
-7. What happens during a consumer-group rebalance?
+7. [Senior] What happens during a consumer-group rebalance?
    <details><summary>Answer</summary>
 
    A join, leave or session timeout bumps the generation; the assignor redistributes partitions; owners resume from committed offsets, so uncommitted work is redone. Eager rebalancing pauses everything; cooperative (KIP-429) revokes only moved partitions; static membership avoids rebalances on restart; stale-generation commits are rejected.
 
+   **Follow-up:** Rebalances happen every few minutes in steady state. Causes? — Consumers
+   exceeding `max.poll.interval.ms` (slow processing between polls), GC pauses longer than the
+   session timeout, rolling deploys without static membership, or autoscaling flapping. Reduce
+   `max.poll.records` or move slow work off the poll loop, use cooperative rebalancing and
+   `group.instance.id`.
+
    </details>
 
-8. Range vs round-robin vs sticky assignment?
+8. [Senior] Range vs round-robin vs sticky assignment?
    <details><summary>Answer</summary>
 
    Range keeps co-partitioned topics together but gives the first members every topic's extra partition ([4,2,2,2,2]). Round-robin balances but reshuffles (16 moves when a 5th member joins 24 partitions). Sticky is balanced with minimal movement (4, the brute-force minimum).
 
+   **Follow-up:** Sticky assignment is balanced, yet one consumer is at 100% CPU. Why? — It
+   balances partition counts, not traffic: hot partitions or topics with different rates make
+   equal counts unequal load. Balancing by throughput needs a custom assignor using lag or rate
+   metrics, or moving the hot keys.
+
    </details>
 
-9. 12 partitions at 1,000 msg/s each, consumers handle 2,500 msg/s. How many consumers?
+9. [Staff] 12 partitions at 1,000 msg/s each, consumers handle 2,500 msg/s. How many consumers?
    <details><summary>Answer</summary>
 
    Capacity says $\lceil 12{,}000/2{,}500 \rceil = 5$, but partitions are indivisible: with 5, two consumers own 3 partitions and fall 1,000 msg/s behind (60,100 lag after 60 s). 6 is stable; 8 survives one crash; more than 12 adds nothing.
 
+   **Follow-up:** What is the minimum for N+1, and what about losing a whole zone? — Seven:
+   after one crash six consumers own exactly two partitions each (2,000 msg/s, under 2,500). To
+   survive losing one of three zones you need at least six survivors, so nine consumers, three
+   per zone, and lag from the dead zone's partitions drains at the survivors' spare 500 msg/s
+   each.
+
    </details>
 
-10. Derive the expected duplicates per consumer crash when committing every $k$ records.
+10. [Staff] Derive the expected duplicates per consumer crash when committing every $k$ records.
     <details><summary>Answer</summary>
 
     The crash lands uniformly among the $k$ records since the last commit, so on average $(k+1)/2$ are redelivered (measured 6.0 at $k=10$, 48.5 at $k=100$). With auto-commit every 5 s at 2,000 msg/s, about 5,000 per crash.
 
+    **Follow-up:** The effect is a bank transfer and duplicates are unacceptable. What is the
+    smallest change? — Store the consumed offset (or the message id) in the same database
+    transaction as the effect, and on start seek to the stored offset; the consumer-group commit
+    no longer matters. That turns any commit interval into exactly-once effects for that
+    database.
+
     </details>
 
-11. Define at-most-once, at-least-once and exactly-once by commit order.
+11. [Senior] Define at-most-once, at-least-once and exactly-once by commit order.
     <details><summary>Answer</summary>
 
     Commit then process: at-most-once. Process then commit: at-least-once. Exactly-once effects: make processing and commit atomic (transactions, or the offset stored with the effect) or dedupe by id. Delivery itself cannot be exactly-once over a lossy network.
 
+    **Follow-up:** Can a consumer that writes to a database be exactly-once without Kafka
+    transactions? — Yes: write the effect and the consumed offset (or an inbox row keyed by
+    message id) in one database transaction and resume from the database's offset. Kafka
+    transactions help only when the output is also Kafka.
+
     </details>
 
-12. What are the ISR and the high watermark? Why do consumers read only below the HW?
+12. [Senior] What are the ISR and the high watermark? Why do consumers read only below the HW?
     <details><summary>Answer</summary>
 
     ISR: leader plus followers caught up within `replica.lag.time.max.ms`. HW: the minimum LEO over the ISR, so records below it are on every in-sync replica and survive any clean election. Reading only below it means a consumer never sees a record that later vanishes.
 
+    **Follow-up:** A follower is still in the ISR but 25 s behind on a slow disk. What does that
+    cost? — Until `replica.lag.time.max.ms` (30 s) evicts it, acks=all producers wait for it and
+    the high watermark stalls, so producer and end-to-end latency both rise to its lag. A lower
+    lag limit evicts sooner at the price of ISR churn; the fix is the slow disk.
+
     </details>
 
-13. Compare acks=0, 1 and all. When is an acks=all write still lost?
+13. [Staff] Compare acks=0, 1 and all. When is an acks=all write still lost?
     <details><summary>Answer</summary>
 
     Simulated losses per 100,000 acked writes: 1,264 / 570 / 0. acks=all still loses with unclean leader election (767 and 231 per 100k) or when the ISR shrank to one replica (min.insync=1) whose disk then dies. Hence RF 3, min.insync 2, acks all, unclean off.
 
+    **Follow-up:** All three replicas sit in one rack and the rack loses power. Did acks=all
+    protect you? — No: acks=all means in every ISR member's page cache, and Kafka does not fsync
+    by default, so a correlated power loss can lose acknowledged writes (section 9's fine
+    print). Spread replicas with `broker.rack`, and use `flush.messages` or an fsyncing log for
+    streams that must survive a whole-site power cut.
+
     </details>
 
-14. What does min.insync.replicas=2 cost?
+14. [Staff] What does min.insync.replicas=2 cost?
     <details><summary>Answer</summary>
 
     Availability: with fewer than 2 in-sync replicas, acks=all writes fail with `NOT_ENOUGH_REPLICAS` (5.2% of attempts in the simulation vs 0.7% with 1). With RF 3 you keep writing through one broker loss and stop, rather than keep single-copy data, after two.
 
+    **Follow-up:** Two of three brokers are down for an hour. What do producers see, and what do
+    you tell the business? — acks=all writes fail with NOT_ENOUGH_REPLICAS for the hour;
+    producers buffer, then error. That is correct for payments. For low-value topics you may
+    temporarily lower `min.insync.replicas` and accept single-copy risk explicitly; never enable
+    unclean election on critical topics. The decision is per topic, made before the incident.
+
     </details>
 
-15. Why did Kafka introduce leader epochs?
+15. [Staff] Why did Kafka introduce leader epochs?
     <details><summary>Answer</summary>
 
     Truncating to a follower's own HW after restart was unsafe because the HW reaches followers lazily; some double failures lost committed records or diverged replicas. KIP-101 tags records with the leader epoch and truncates where the leader says the follower's last epoch ends (360/360 truncations match brute force in the check).
 
+    **Follow-up:** With KRaft replacing ZooKeeper, does this truncation problem go away? — No:
+    KRaft changes how the controller stores metadata and elects leaders, not how data replicas
+    reconcile their logs. Followers still truncate by leader epoch (OffsetsForLeaderEpoch);
+    KIP-101's mechanism is what makes that safe either way.
+
     </details>
 
-16. How does the idempotent producer work and what doesn't it cover?
+16. [Senior] How does the idempotent producer work and what doesn't it cover?
     <details><summary>Answer</summary>
 
     PID + per-partition sequence numbers; the broker drops seen sequences and rejects gaps, so retries neither duplicate nor reorder (21 duplicates and 22 inversions in 300 records without it, none with it). A producer restart gets a new PID: application-level resends need a `transactional.id` or a business id.
 
+    **Follow-up:** The producer application crashes and restarts mid-batch. What duplicates can
+    appear, and how do you stop them? — The restarted producer gets a new PID, so anything it
+    resends is a new record. A `transactional.id` fences the old instance and aborts its open
+    transaction; otherwise give records a business id that consumers deduplicate on.
+
     </details>
 
-17. Walk through a Kafka read-process-write transaction.
+17. [Staff] Walk through a Kafka read-process-write transaction.
     <details><summary>Answer</summary>
 
     Init (PID + epoch, aborting a predecessor's open transaction), begin, produce outputs, send the input offsets to the transaction, commit: COMMIT markers go to every touched partition. read_committed consumers stop at the LSO and skip aborted records: 300 exact outputs vs 387 with 87 duplicates without transactions.
 
+    **Follow-up:** read_committed consumers stop making progress on one partition. Why? — An
+    open transaction holds the last stable offset: a hung or very slow producer has not
+    committed or aborted. Consumers wait until it ends or `transaction.timeout.ms` aborts it;
+    find and abort it with the transaction tooling and alert on LSO lag.
+
     </details>
 
-18. What is a zombie and how is it fenced?
+18. [Staff] What is a zombie and how is it fenced?
     <details><summary>Answer</summary>
 
     An instance that paused after its work was reassigned and then resumes writing. A new instance with the same `transactional.id` bumps the epoch and the old one gets `ProducerFenced`; consumer commits are fenced by group generation. Without fencing the zombie's commit duplicates output.
 
+    **Follow-up:** The zombie also wrote to an external database. Does epoch fencing help? — No:
+    the epoch fences only Kafka writes. Pass a fencing token (the producer epoch or group
+    generation) to the database and reject writes with an older token, or make the write an
+    idempotent upsert keyed by the input offset.
+
     </details>
 
-19. Explain the dual-write problem and the transactional outbox.
+19. [Senior] Explain the dual-write problem and the transactional outbox.
     <details><summary>Answer</summary>
 
     Writing the DB and the broker separately, a crash in between loses events or emits phantoms (23 of 200 orders at a 10% crash rate). The outbox row commits with the business row; a relay publishes it at-least-once; consumers dedupe with an inbox: 0 missing, 0 phantom, 0 wrong effects.
 
+    **Follow-up:** The outbox table grows by 50 GB a day. What do you do? — Delete rows once
+    published (with CDC you can delete in the same transaction, because the WAL already carries
+    the insert), or partition the table by day and drop old partitions to avoid vacuum and index
+    bloat in Postgres. Keep only as much as you need to re-publish recent events.
+
     </details>
 
-20. Polling relay or CDC for the outbox?
+20. [Staff] Polling relay or CDC for the outbox?
     <details><summary>Answer</summary>
 
     Polling: simple, latency = poll interval, load on the DB, needs cleanup and `SKIP LOCKED`. CDC (Debezium on binlog/WAL): sub-second and commit-ordered, but a connector fleet and WAL retention to run. CDC at volume or if you already run it.
 
+    **Follow-up:** CDC lag jumps to 20 minutes during a bulk backfill of a source table. Why,
+    and how do you protect it? — The connector reads the WAL in commit order, so outbox events
+    queue behind millions of backfill changes, and WAL retention grows. Throttle the backfill or
+    run it off-peak, exclude the table at the connector, and alert on replication slot lag.
+
     </details>
 
-21. Lag grows on one partition only. Debug it.
+21. [Staff] Lag grows on one partition only. Debug it.
     <details><summary>Answer</summary>
 
     A key-level problem: a hot key, a poison message (committed offset stuck: inspect that record and the consumer errors), or a dependency only that key touches. Fix with retry topics/DLQ, salting or isolating the key. All partitions lagging points at capacity or a rebalance storm.
 
+    **Follow-up:** The offending record parses fine and passes locally. Next step? — Reproduce
+    with production conditions: fetch the record by offset and replay it in a staging consumer
+    with production config, and look at what that key touches (a slow dependency, an oversized
+    payload, a version conflict) in per-key traces. Meanwhile move it to the retry topic so the
+    partition flows.
+
     </details>
 
-22. After switching to acks=all, producer p99 went from 6 ms to 24 ms. Why, and what do you do?
+22. [Staff] After switching to acks=all, producer p99 went from 6 ms to 24 ms. Why, and what do you do?
     <details><summary>Answer</summary>
 
     acks=all waits for the slowest in-sync follower: in the model 1% stalled fetches move p99 from 5.7 to 24 ms. Consumers already waited for replication (end-to-end latency is identical for both settings). Fix the slow replica (disk, GC, cross-AZ link, ISR churn); don't revert.
 
+    **Follow-up:** The slow follower is in another AZ on purpose; you cannot just fix it.
+    Options? — Accept the cross-AZ latency as the price of zone durability and reduce its
+    variance (larger batches, tuned replica fetch settings, enough network headroom), or lower
+    `replica.lag.time.max.ms` so a persistently slow follower leaves the ISR, accepting reduced
+    redundancy while it is out. Do not silently drop to acks=1.
+
     </details>
 
-23. Size a cluster: 100 MB/s peak, 30 MB/s average, 7 days, RF 3, 3 consumer groups.
+23. [Staff] Size a cluster: 100 MB/s peak, 30 MB/s average, 7 days, RF 3, 3 consumer groups.
     <details><summary>Answer</summary>
 
     Storage $30 \times 604{,}800 \times 3 = 54.4$ TB / (12 TB × 70%) = 6.5 brokers; network in 300, out 500 MB/s = 0.8 broker; disk 300 MB/s = 1 broker. Storage-bound: 7 + 1 spare = 8. Tiered storage would make it network-bound.
 
+    **Follow-up:** Retention goes from 7 days to 90. What changes? — Local storage would be 30
+    MB/s x 7,776,000 s x 3 ≈ 700 TB, about 83 brokers by disk alone. With tiered storage keep
+    1-3 days locally and 90 days as one object-store copy, about 233 TB or roughly
+    \$5.4k/month at \$0.023 per GB-month, and the broker count stays network-bound.
+
     </details>
 
-24. Design a notification pipeline that must not send duplicate pushes.
+24. [Principal] Design a notification pipeline that must not send duplicate pushes.
     <details><summary>Answer</summary>
 
     Outbox -> topic keyed by user id -> sender that records `notification_id` in a dedupe store and passes an idempotency key to the provider; retry topics then a DLQ. The provider call is outside any transaction, so shrink the window and dedupe on the device too. See [`../interviews/07-notification-system.md`](../interviews/07-notification-system.md).
 
+    **Follow-up:** The push provider times out on 5% of requests and you cannot tell whether
+    they were delivered. Now what? — Retrying risks duplicates, not retrying risks loss. Retry
+    within a short window with a provider collapse key (APNs `apns-collapse-id`, FCM
+    `collapse_key`) so duplicates collapse on the device, and dedupe by notification id in the
+    app; for low-stakes notifications accept rare duplicates explicitly.
+
     </details>
 
-25. (Principal) 40 teams share one Kafka cluster. What do you change over two years?
+25. [Principal] 40 teams share one Kafka cluster. What do you change over two years?
     <details><summary>Answer</summary>
 
     Ownership and contracts (topic owners, schema registry, versioned events); isolation (quotas, separate clusters or cells for critical paths); cost (tiered storage, fetch-from-follower, retention tiers); safe defaults (RF 3, min.insync 2, idempotence, DLQ tooling, lag SLOs in seconds); and routine topic migration via mirroring.
+
+    **Follow-up:** Which changes would you refuse, even though teams ask for them? — A
+    company-wide "exactly-once everywhere" mandate (latency and complexity where duplicates are
+    harmless), one ever-larger shared cluster (maximal blast radius), and a home-grown broker.
+    Spend the effort on contracts, tooling and isolation tiers instead.
+
+    </details>
+
+26. [Principal] Cross-AZ data transfer is the largest line of your Kafka bill. Where does it come from, and what do you do?
+    <details><summary>Answer</summary>
+
+    With replicas and clients spread over 3 AZs, each byte crosses AZs about 2/3 of the time on the way to the leader, twice for replication (RF − 1), and 2/3 of the time per consumer group reading from a leader elsewhere. At 100 MB/s ingress, RF 3 and 3 groups: 67 + 200 + 200 ≈ 467 MB/s, about 1,210 TB a month, roughly \$24k/month at an assumed \$0.02 per GB crossing AZs. Levers: fetch-from-follower (KIP-392) removes most consumer crossings (≈ \$14k left), compression (zstd) shrinks every term, fewer groups re-reading the same data, and RF 2 or 1 only for re-creatable topics.
+
+    **Follow-up:** Finance wants the bill cut in half without losing durability. In what order
+    do you pull the levers? — Measure bytes per topic first: a few topics usually dominate. Then
+    compression (no durability change, some CPU), fetch-from-follower for consumers,
+    consolidating groups that re-read the same data, and tiered retention; reduce replication
+    only for topics you can re-create.
+
+    </details>
+
+27. [Principal] A team proposes replacing Kafka with a Raft-based broker because "Kafka loses acknowledged writes on power loss". How do you evaluate it?
+    <details><summary>Answer</summary>
+
+    Quantify the risk first: an acknowledged write is lost only if every ISR member loses power before the OS flushes, which with `broker.rack` across 3 AZs takes a multi-zone power event. Compare that with the risks you already accept (unclean election settings, single-region clusters, producers without retries) and with the cost of the switch: client compatibility, operational skills, a mirrored migration of every topic, and fsync latency on every write. Usually the answer is per topic: `flush.messages` or a fsyncing log for the few irrecoverable streams, an outbox in the database as the source of truth so the log can be replayed, and no fleet-wide migration.
+
+    **Follow-up:** They show a test where Kafka loses data under power cuts. Does that change
+    your answer? — It confirms the mechanism, not the probability in your deployment: check
+    whether the test put all replicas in one power domain and whether the affected topics carry
+    irrecoverable data. Pay for fsync on those topics; rely on rack-aware placement for the
+    rest.
 
     </details>
 
 ## 22. Exercises
 
 1. **Break the high watermark.** In `ReplicatedPartition._advance_hw` (`log_broker.py`), set the
-   HW to the *leader's* LEO instead of the ISR minimum. Predict the failures (acks=all loses writes,
-   the committed prefix changes) and run `messaging_check.py`.
+   HW to the *leader's* LEO instead of the ISR minimum. Predict which checks fail and why, then
+   run `messaging_check.py`.
+
+   <details><summary>Observed</summary>
+
+   Three checks fail: acks=all with min.insync=2 now loses acknowledged writes, the committed
+   prefix changes under clean elections, and the unclean-election negative control fails too,
+   because its baseline ("clean elections never un-commit") no longer holds.
+
+   </details>
+
 2. **Break the idempotent producer.** In `PartitionLog.append`, accept any sequence above the last
    instead of raising `OutOfOrderSequence` on a gap. Predict what the check's section 3 reports
-   (hint: the retried record is now treated as a duplicate).
+   (hint: what happens to the retried record when it finally arrives?).
+
+   <details><summary>Observed</summary>
+
+   The idempotent-producer check fails in all 20 runs: a successor that overtook a lost batch is
+   appended, so when the retry arrives its sequence number is below the last one and it is
+   dropped as a duplicate. Records are lost and reordered, with no error anywhere.
+
+   </details>
+
 3. **Break the inbox.** In `outbox.InboxConsumer.run`, commit the effect and the inbox row in two
    *separate* transactions with a `maybe_crash(rng, p_crash)` between them. Which check fails, and
    why is the bug invisible without that crash point?
+
+   <details><summary>Observed</summary>
+
+   Only "inbox table => exactly-once effects" fails: a crash between the two commits applies the
+   effect without recording the event id, so the redelivered event applies it again. Without the
+   crash point the two commits always happen together and every test passes.
+
+   </details>
+
 4. **Static membership.** Add `group_instance_id` to `GroupCoordinator.join` so a member rejoining
    within the session timeout keeps its partitions. Check: rolling-restarting 6 consumers moves 0
    partitions.
@@ -1173,8 +1386,34 @@ Answer each one out loud in under two minutes, then open the answer.
     survives an AZ loss, and lets a new team backfill 90 days. One page with the
     [`../principal/`](../principal/) template: outbox or CDC, key, retention and tiering,
     acks/min.insync, consumer dedupe, schema policy, cost.
+
+    Success criteria:
+    - States the exactly-once boundary: where duplicates can still arise (relay, consumer
+      restarts) and how each of the 5 consumers makes its effect idempotent.
+    - Durability settings each tied to the failure they cover (RF 3 across AZs via
+      `broker.rack`, min.insync 2, acks=all, unclean election off), plus the residual risk
+      (correlated power loss before fsync) and whether you accept it.
+    - 90-day retention sized with arithmetic (event rate x size x 90 days x copies) and priced in
+      \$/month with tiered vs local storage, within 2x of a worked estimate using section 16's
+      prices.
+    - A backfill plan with catch-up time (backlog / spare capacity) and how the backfill is kept
+      from starving the 5 live consumers (quotas, a separate consumer group, off-peak).
+    - A schema policy (compatibility mode, owner, deprecation window) and a rollback plan for a
+      bad producer deploy.
 11. **Design:** a job system for 50 million thumbnails a day with priorities and a 5-minute SLA
     after a 30-minute outage. Queue or log? Compute the headroom you need with section 7.
+
+    Success criteria:
+    - Rates and backlog computed and within 2x: about 580 jobs/s on average (50M / 86,400), a
+      stated peak factor, and about 1 million jobs queued by a 30-minute outage at the average.
+    - Headroom derived from $T_{\text{drain}} = \text{backlog} / (\mu - \lambda)$: for example
+      draining 1 million jobs in 10 minutes needs about 1,700 jobs/s of spare capacity, a total of
+      about 2,300 jobs/s or roughly 4x the average, and the design says which jobs miss the SLA anyway (the backlog itself)
+      and whether fresh work is served first.
+    - Names the queue-vs-log trade-off (per-message retry, delay and priority vs replay), the
+      priority mechanism and its starvation guard.
+    - Visibility timeout and DLQ policy derived from the processing-time distribution.
+    - Worker fleet cost in \$/month with arithmetic, and the blast radius of a poison image.
 
 ## 23. Resources
 

@@ -236,6 +236,19 @@ def boundary_attack(limit, window, n_windows=3, eps=1e-3):
     return sorted(times)
 
 
+def ramp_attack(limit, window, n_windows=3, eps=1e-3, step=1e-3):
+    """The sliding-window-counter exploit: `limit` requests just before a boundary (the previous
+    window is now full), then one request every `step` s through the next window. The counter
+    weights the previous window by (1 - f) although all of its requests are still inside the
+    sliding window, so it admits about limit * f more: close to 2N by the end of the window."""
+    times = []
+    for k in range(n_windows):
+        b = (2 * k + 1) * window * 2
+        times.extend(b - eps + eps * i / limit for i in range(limit))
+        times.extend(b + step * i for i in range(int(window / step)))
+    return sorted(times)
+
+
 def simulate_distributed(strategy, nodes, limit, demand, duration, rng, sync=0.1, skew=0.0):
     """One client is limited to `limit` req/s (fixed 1-s windows) across `nodes` gateways.
 
@@ -283,11 +296,12 @@ def simulate_distributed(strategy, nodes, limit, demand, duration, rng, sync=0.1
 
 
 def accuracy_table(limit=100, window=1.0, seed=1):
-    """Max admitted in any sliding window (as a multiple of the limit) for each limiter on three
+    """Max admitted in any sliding window (as a multiple of the limit) for each limiter on four
     traces, plus disagreement with the exact sliding log on the bursty trace."""
     rng = random.Random(seed)
     traces = {
         "boundary attack": boundary_attack(limit, window),
+        "ramp attack": ramp_attack(limit, window),
         "bursty": bursty_trace(60, 30.0, rng),
         "poisson 2x": poisson_trace(2 * limit / window, 30.0, rng),
     }
@@ -315,7 +329,8 @@ DISTRIBUTED_CASES = [("central", 0, 0.0, 300), ("split", 0, 0.0, 300), ("split",
 def main():
     print("Max admitted in any sliding 1-s window, as a multiple of the limit (100 req/s):\n")
     rows = accuracy_table()
-    cols = ["boundary attack", "bursty", "poisson 2x", "false allow %", "false deny %"]
+    cols = ["boundary attack", "ramp attack", "bursty", "poisson 2x", "false allow %",
+            "false deny %"]
     print(f"  {'limiter':<16}" + "".join(f"{c:>16}" for c in cols))
     for r in rows:
         print(f"  {r['limiter']:<16}" + "".join(f"{r[c]:>16.3f}" for c in cols))

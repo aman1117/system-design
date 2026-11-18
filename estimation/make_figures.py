@@ -208,11 +208,17 @@ def hedging():
     rows = []
     for u in utils:
         b = tail.cluster_sim(20, u, svc, 40_000, 3)
-        h = tail.cluster_sim(20, u, svc, 40_000, 3, hedge_delay=b["p95"])
+        h = tail.cluster_sim(20, u, svc, 40_000, 3, hedge_delay=b["p95"], windows=10)
         g = tail.cluster_sim(20, u, svc, 40_000, 3, hedge_delay=b["p95"], budget=0.05)
-        rows.append((b["p99"], h["p99"], g["p99"]))
+        rows.append((b["p99"], h["p99"], g["p99"], h["window_rho_eff"][-1] > 1))
+    stable = [(u, r[1]) for u, r in zip(utils, rows) if not r[3]]
+    unstable = [(u, r[1]) for u, r in zip(utils, rows) if r[3]]
     ax.plot(utils, [r[0] for r in rows], "o-", color="grey", label="no hedging")
-    ax.plot(utils, [r[1] for r in rows], "^-", color="tab:red", label="hedge at p95, no budget")
+    ax.plot([u for u, _ in stable], [p for _, p in stable], "^-", color="tab:red",
+            label="hedge at p95, no budget")
+    ax.scatter([u for u, _ in unstable], [p for _, p in unstable], marker="x", s=70,
+               color="tab:red", zorder=3,
+               label="no budget, UNSTABLE (rho_eff > 1): value grows with run length")
     ax.plot(utils, [r[2] for r in rows], "s-", color="tab:green",
             label="hedge at p95, 5% hedge budget")
     ax.set_yscale("log")
@@ -222,6 +228,49 @@ def hedging():
     ax.legend(fontsize=8)
     ax.grid(alpha=0.3)
     save(fig, "hedging.png")
+
+
+def hedge_storm():
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.2))
+    svc = qs.lognormal(1.0, 2.0)
+    ax = axes[0]
+    n, delay = 120_000, 43.6
+    for kw, col, lab in (({}, "grey", "no hedging"),
+                         ({"hedge_delay": delay}, "tab:red", "hedge at 43.6 ms, no budget"),
+                         ({"hedge_delay": delay, "budget": 0.05}, "tab:green",
+                          "hedge at 43.6 ms, 5% budget")):
+        r = tail.cluster_sim(20, 0.85, svc, n, 3, windows=24, **kw)
+        ax.plot(r["window_end_s"], r["window_mean"], "o-", ms=3, color=col,
+                label=f"{lab} (run rho_eff {r['rho_eff']:.2f})")
+    ax.set_yscale("log")
+    ax.set_xlabel("simulated time (s)")
+    ax.set_ylabel("mean latency of requests arriving in that slice (ms, log)")
+    ax.set_title("85% load, one 120k-request run: the storm is a growing backlog")
+    ax.legend(fontsize=8, loc="upper left")
+    ax.grid(alpha=0.3, which="both")
+
+    ax = axes[1]
+    utils = [0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85]
+    seeds = (1, 2, 3, 4, 5)
+    for budget, col, mark, lab in ((None, "tab:red", "^", "no budget"),
+                                   (0.05, "tab:green", "s", "5% hedge budget")):
+        for k, u in enumerate(utils):
+            d = tail.cluster_sim(20, u, svc, 40_000, 1)["p95"]
+            vals = [tail.cluster_sim(20, u, svc, 100_000, s, hedge_delay=d, budget=budget,
+                                     windows=10)["window_rho_eff"][-1] for s in seeds]
+            ax.scatter([u + (0.004 if budget else -0.004)] * len(vals), vals, color=col,
+                       marker=mark, alpha=0.6, label=f"{lab} (5 seeds)" if k == 0 else None)
+    ax.axhline(1.0, color="black", ls="--", lw=1)
+    ax.text(0.555, 1.03, "rho_eff = 1: above this line the queue has no steady state",
+            fontsize=8)
+    ax.plot(utils, [2 * u for u in utils], ":", color="tab:red", lw=1,
+            label="2 x utilization (every request hedged)")
+    ax.set_xlabel("utilization before hedges")
+    ax.set_ylabel("rho_eff = util x (1 + hedges/request), last tenth of a run")
+    ax.set_title("Where unbudgeted hedging tips over (100k requests per run)")
+    ax.legend(fontsize=8, loc="upper left")
+    ax.grid(alpha=0.3)
+    save(fig, "hedge_storm.png")
 
 
 def availability_fig():
@@ -295,7 +344,7 @@ def durability():
 
 
 def main():
-    for fn in (latency_numbers, hockey_stick, pooling, kingman, fanout, hedging,
+    for fn in (latency_numbers, hockey_stick, pooling, kingman, fanout, hedging, hedge_storm,
                availability_fig, durability):
         fn()
 

@@ -3,14 +3,18 @@ A mock system-design interview: a random problem, time-boxed phases, the intervi
 probes, and a self-grading rubric that maps your scores to a level (senior / staff / principal).
 
 What it builds:
-  - PROBLEMS        the 28 interview design docs in ../interviews/ (file name, title, the 2-3
+  - PROBLEMS        the 36 interview design docs in ../interviews/ (file name, title, the 2-3
                     genuinely hard parts an interviewer will push you into)
   - PHASES_45/60    the time-boxed framework (minutes, goal, what to say, the trap)
   - PROBES          what interviewers ask in each phase; three are drawn per mock
   - FOLLOW_UPS      the 100 most common follow-up questions in 10 themes (--followups)
-  - SIGNALS / BARS  the rubric: 7 signals scored 1-4, and the bar per level
+  - SIGNALS / BARS  the rubric: 7 signals scored 1-4, and the bar per level (senior and staff
+                    may trade one point on a signal for total; principal needs 4 on scope and
+                    trade-offs, nothing below 3, and two more signals at 4)
   - level_from_scores()  the highest level whose bar you clear (monotone: a better score
                     can never lower your level - the check proves it over all 4^7 score vectors)
+  - DEEP_DIVE       the 45-minute past-project deep dive round: phases, budgets, probes
+                    (--deep-dive; pair it with templates/project_deep_dive.md)
 
 Key idea: practise the *clock*, not just the content. Most failed design interviews are not
 wrong, they are unfinished: 25 minutes on requirements and an API, no deep dive, no failure
@@ -22,6 +26,7 @@ Run:
     python principal/mock_interview.py --minutes 60 --problem 17
     python principal/mock_interview.py --grade 3,3,4,3,3,2,3   score yourself afterwards
     python principal/mock_interview.py --followups             print the 100 follow-ups
+    python principal/mock_interview.py --deep-dive --seed 3     past-project deep dive drill
 """
 from __future__ import annotations
 
@@ -94,6 +99,22 @@ PROBLEMS = [
      ["media pipeline and storage tiers", "feed generation", "CDN cost"]),
     ("28-ci-cd-platform.md", "CI/CD platform",
      ["job scheduling and isolation", "artifact and cache storage", "secrets and supply chain"]),
+    ("29-recommendation-system.md", "Recommendation system",
+     ["candidate generation and ANN", "feature store skew", "feedback loops and exploration"]),
+    ("30-experimentation-platform.md", "Experimentation platform",
+     ["assignment and exposure logging", "variance and peeking", "metric pipeline at scale"]),
+    ("31-ml-training-platform.md", "ML training platform",
+     ["gang scheduling and topology", "checkpoint interval vs failures", "stragglers and goodput"]),
+    ("32-video-conferencing.md", "Video conferencing",
+     ["SFU vs MCU bandwidth", "simulcast and congestion control", "cascading across regions"]),
+    ("33-vector-search-rag.md", "Vector search / RAG retrieval",
+     ["ANN index memory and recall", "filtered and hybrid search", "re-embedding on model change"]),
+    ("34-lakehouse.md", "Lakehouse data platform",
+     ["optimistic commits on object storage", "small files and compaction", "shuffle and joins"]),
+    ("35-logging-platform.md", "Logging platform",
+     ["indexing cost: full-text vs labels", "tiered retention", "multi-tenant noisy neighbours"]),
+    ("36-feature-flags.md", "Feature flags and config",
+     ["consistent bucketing", "propagation and last-known-good", "config-push blast radius"]),
 ]
 
 # (name, minutes in a 45-min interview, minutes in a 60-min one, goal, say, trap)
@@ -105,7 +126,7 @@ PHASES = [
      "asking 15 questions; or none, and solving a different problem"),
     ("Estimate & SLOs", 4, 5,
      "QPS avg/peak, storage, bandwidth; the latency/availability/durability targets",
-     "for a news feed: \"Peak reads are ~70k/s and writes ~3.5k/s, so this is read-heavy by 20:1; "
+     "for a news feed: \"Peak reads are ~174k/s and writes ~7k/s, so this is read-heavy by 25:1; "
      "that says cache and precompute.\"",
      "estimating numbers you never use again"),
     ("API & data model", 6, 8,
@@ -270,13 +291,45 @@ SIGNALS = ["Scope & requirements", "Handling ambiguity", "Trade-offs", "Technica
            "Communication", "Drive / ownership of the clock", "Operability & cost"]
 ANCHORS = ["1 = missed or needed rescue", "2 = adequate with prompting",
            "3 = solid without prompting", "4 = insightful: changed the problem's framing"]
-# Expected score per signal for each level (1-4 scale). A rubric, not a law of nature.
+# Minimum expected score per signal for each level (1-4 scale). A rubric, not a law of nature.
+# Senior and staff may be one point below the bar on a signal if the total makes up for it.
+# Principal has no slack: scope and trade-offs at 4, nothing below 3, and EXTRA_FOURS more
+# signals (any of them) at 4. Nobody reframes all seven; two reframings plus a 4 on scope and
+# trade-offs is what principal interviewers actually write up.
 BARS = {
     "senior":    [3, 2, 2, 3, 3, 2, 2],
     "staff":     [3, 3, 3, 3, 3, 3, 3],
-    "principal": [4, 4, 4, 3, 4, 4, 4],
+    "principal": [4, 3, 4, 3, 3, 3, 3],
 }
+SLACK = {"senior": 1, "staff": 1, "principal": 0}
+EXTRA_FOURS = {"senior": 0, "staff": 0, "principal": 2}
 LEVELS = ["senior", "staff", "principal"]
+
+# The past-project deep dive (staff+ loops): (phase, minutes in a 45-minute round, what you
+# must leave behind, the probes interviewers use). See templates/project_deep_dive.md.
+DEEP_DIVE = [
+    ("Pick and frame", 3, "one sentence: the system, your role, why it was hard",
+     ["Why this project and not another one?", "What was your role, exactly, and who else?"]),
+    ("Context in numbers", 5, "scale, SLOs, team size, deadline, what was broken (numbers)",
+     ["What were the numbers before you started?", "Who were the users and what did they need?",
+      "What would have happened if nobody did this?"]),
+    ("Architecture and your part", 8, "a diagram; which boxes you designed or changed",
+     ["Draw it. Which part did you personally design?", "Where is the state, and who owns it?",
+      "What did the system look like before?"]),
+    ("The hard decision", 10, "options, the trade-off sentence, the one-way doors",
+     ["What alternatives did you reject, and why?", "Who disagreed, and how was it resolved?",
+      "What would have made you choose differently?", "Which decision was hardest to reverse?"]),
+    ("Execution and failure", 8, "migration/rollout, what went wrong, how you found out",
+     ["How did you roll it out without downtime?",
+      "What broke in production? How did you detect it?",
+      "What did you cut to hit the date?"]),
+    ("Impact in numbers", 6, "before/after metrics, cost, adoption; your share of the credit",
+     ["How do you know it worked? Show me the metric.", "What did it cost, and was it worth it?",
+      "What happened to the system a year later?"]),
+    ("Reflection", 5, "what you would change, what you learned, what it taught the org",
+     ["What would you do differently today?", "What would you not build again?",
+      "If the scale were 10x, what changes first?"]),
+]
 
 
 def interview_problems_present() -> list:
@@ -323,17 +376,69 @@ def print_followups():
             print(f"  {n:3d}. {q}")
 
 
+def clears(scores: list, lvl: str) -> bool:
+    """Every signal at least the bar minus the level's slack, the total at least the bar's
+    total plus the extra 4s, and at least EXTRA_FOURS signals at 4 beyond those the bar
+    already requires at 4."""
+    bar, extra = BARS[lvl], EXTRA_FOURS[lvl]
+    if not all(s >= b - SLACK[lvl] for s, b in zip(scores, bar)):
+        return False
+    if sum(scores) < sum(bar) + extra:
+        return False
+    return sum(1 for s, b in zip(scores, bar) if b < 4 and s >= 4) >= extra
+
+
 def level_from_scores(scores: list) -> str:
-    """Highest level whose bar you clear: no signal more than 1 below the bar AND the mean at
-    least the bar's mean. Returns 'below senior' if no bar is cleared."""
+    """Highest level whose bar you clear. Returns 'below senior' if no bar is cleared."""
     result = "below senior"
     for lvl in LEVELS:
-        bar = BARS[lvl]
-        ok = (all(s >= b - 1 for s, b in zip(scores, bar))
-              and sum(scores) >= sum(bar))
-        if ok:
+        if clears(scores, lvl):
             result = lvl
     return result
+
+
+def bar_example(lvl: str) -> list:
+    """A score vector that meets a level: the bar, with the extra 4s on the last signals whose
+    bar is below 4 (for principal: drive and operability & cost)."""
+    out, need = list(BARS[lvl]), EXTRA_FOURS[lvl]
+    for i in range(len(out) - 1, -1, -1):
+        if need and out[i] < 4:
+            out[i], need = 4, need - 1
+    return out
+
+
+def deep_dive_schedule() -> list:
+    """[(phase, start minute, end minute)] for a 45-minute past-project deep dive."""
+    out, t = [], 0
+    for name, minutes, _, _ in DEEP_DIVE:
+        out.append((name, t, t + minutes))
+        t += minutes
+    return out
+
+
+def draw_deep_dive_probes(seed: int) -> list:
+    """One probe per phase, seeded: what the interviewer will interrupt you with."""
+    rng = random.Random(seed * 31337 + 7)
+    return [(ph[0], rng.choice(ph[3])) for ph in DEEP_DIVE]
+
+
+def run_deep_dive(seed: int, pause: bool):
+    print(f"Past-project deep dive drill (seed {seed}, 45 min). Pick one project you led;")
+    print("  fill in templates/project_deep_dive.md first, then talk it through against the "
+          "clock.\n")
+    probes = dict(draw_deep_dive_probes(seed))
+    t0 = time.time()
+    for (name, start, stop), ph in zip(deep_dive_schedule(), DEEP_DIVE):
+        print(f"[{start:2d}-{stop:2d} min] {bar(start, stop, 45)}  {name}")
+        print(f"    leave behind: {ph[2]}")
+        print(f"    PROBE: {probes[name]}")
+        if pause:
+            input("  [Enter] when you finish this phase ")
+            print(f"    elapsed {(time.time() - t0) / 60:.1f} min (budget ended at {stop} min)\n")
+        else:
+            print()
+    print("Grade it with the same 7 signals (--grade): depth = the hard decision, operability &")
+    print("cost = impact in numbers, drive = you ran the story without being steered.")
 
 
 def bar(start: int, stop: int, total: int, width: int = 45) -> str:
@@ -377,10 +482,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--minutes", type=int, choices=(45, 60), default=45)
-    ap.add_argument("--problem", type=int, default=0, help="1..28 to pick a specific problem")
+    ap.add_argument("--problem", type=int, default=0, help="1..36 to pick a specific problem")
     ap.add_argument("--no-pause", action="store_true")
     ap.add_argument("--grade", type=str, default="", help="7 comma-separated scores 1-4")
     ap.add_argument("--followups", action="store_true", help="print the 100 follow-ups")
+    ap.add_argument("--deep-dive", action="store_true",
+                    help="45-minute past-project deep dive drill instead of a design problem")
     args = ap.parse_args(argv)
     if args.followups:
         print_followups()
@@ -389,12 +496,22 @@ def main(argv=None):
         scores = [int(x) for x in args.grade.split(",")]
         if len(scores) != len(SIGNALS) or not all(1 <= s <= 4 for s in scores):
             sys.exit(f"--grade needs {len(SIGNALS)} scores between 1 and 4")
-        for s, v, b in zip(SIGNALS, scores, BARS["staff"]):
-            print(f"  {s:32s} {v}  (staff bar {b}){'  <- work on this' if v < b else ''}")
-        print(f"  level signal: {level_from_scores(scores)}")
+        for s, v, b, p in zip(SIGNALS, scores, BARS["staff"], BARS["principal"]):
+            flag = "  <- work on this" if v < b else ""
+            print(f"  {s:32s} {v}  (staff bar {b}, principal {p}){flag}")
+        level = level_from_scores(scores)
+        print(f"  level signal: {level}")
+        if level == "staff":
+            extra = sum(1 for v, b in zip(scores, BARS["principal"]) if b < 4 and v >= 4)
+            print(f"  for principal: 4 on scope and trade-offs, nothing below 3, and "
+                  f"{EXTRA_FOURS['principal']} more signals at 4 (you have {extra})")
         return
     seed = args.seed if args.seed is not None else int(time.time()) % 10_000
-    run(seed, args.minutes, args.problem, pause=sys.stdin.isatty() and not args.no_pause)
+    pause = sys.stdin.isatty() and not args.no_pause
+    if args.deep_dive:
+        run_deep_dive(seed, pause)
+        return
+    run(seed, args.minutes, args.problem, pause=pause)
 
 
 if __name__ == "__main__":

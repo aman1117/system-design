@@ -22,7 +22,7 @@ VERSION = "11.17.2"
 URL = f"https://cdn.jsdelivr.net/npm/mermaid@{VERSION}/dist/mermaid.min.js"
 CACHE = os.path.join(ROOT, "tools", ".cache")
 BUNDLE = os.path.join(CACHE, f"mermaid-{VERSION}.min.js")
-SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "out", "node_modules", ".cache"}
+SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "out", "node_modules", "mine", ".cache"}
 
 
 def extract_blocks():

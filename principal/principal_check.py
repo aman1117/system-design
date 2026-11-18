@@ -9,9 +9,12 @@ computation, a brute-force search or a simulation, over many seeded random cases
      on the average overloads (negative control)
   3. decision matrix: closed-form flip points == brute-force weight scans; invariances; Monte
      Carlo determinism; a sign-flipped formula is caught (negative control)
-  4. mock interview: the 28 problems are well-formed (and match ../interviews/ when it exists);
-     phase budgets add up; the level rubric is monotone over all 4^7 score vectors
-  5. estimation drill: the chain == an independent recomputation; the grader's tolerances
+  4. mock interview: the 36 problems are well-formed (and match ../interviews/ when it exists);
+     phase budgets add up; the level rubric is monotone over all 4^7 score vectors; the
+     principal bar's examples; the past-project deep dive drill's budget and probes
+  5. estimation drill: the chain == an independent recomputation; the grader's tolerances;
+     the news-feed numbers and the celebrity threshold; chat reads derived from writes
+     (negative control: independently drawn reads make chat look write-heavy)
 
 Run:
     python principal/principal_check.py
@@ -276,10 +279,11 @@ def check_mock():
     print("\n4. Mock interview")
     names = [p[0] for p in mi.PROBLEMS]
     nums = [int(n[:2]) for n in names]
-    well = (len(names) == 28 and len(set(names)) == 28 and nums == list(range(1, 29))
-            and all(re.match(r"^\d\d-[a-z0-9-]+\.md$", n) for n in names)
+    n = len(names)
+    well = (n == 36 and len(set(names)) == n and nums == list(range(1, n + 1))
+            and all(re.match(r"^\d\d-[a-z0-9-]+\.md$", x) for x in names)
             and all(len(p[2]) >= 2 for p in mi.PROBLEMS))
-    report("28 problems: unique, numbered 01..28, valid file names, >= 2 hard parts each", well,
+    report(f"{n} problems: unique, numbered 01..{n}, valid file names, >= 2 hard parts each", well,
            f"{len(set(names))} unique")
     present = mi.interview_problems_present()
     if not present:
@@ -288,7 +292,7 @@ def check_mock():
     else:
         unknown = sorted(set(present) - set(names))
         missing = sorted(set(names) - set(present))
-        ok = not unknown and (len(present) < 28 or not missing)
+        ok = not unknown and (len(present) < n or not missing)
         report("every numbered file in ../interviews/ is in the list (and vice versa when complete)",
                ok, f"{len(present)} present, unknown {unknown[:3]}, missing {len(missing)}")
     qs = [q for v in mi.FOLLOW_UPS.values() for q in v]
@@ -303,8 +307,8 @@ def check_mock():
     picks = {mi.pick_problem(seed)[0] for seed in range(500)}
     same = all(mi.pick_problem(s) == mi.pick_problem(s) and mi.draw_probes(s) == mi.draw_probes(s)
                for s in range(50))
-    report("seeded picks are reproducible and cover every problem", same and len(picks) == 28,
-           f"500 seeds cover {len(picks)}/28")
+    report("seeded picks are reproducible and cover every problem", same and len(picks) == n,
+           f"500 seeds cover {len(picks)}/{n}")
     bad = 0
     for scores in itertools.product(range(1, 5), repeat=len(mi.SIGNALS)):
         lvl = mi.LEVELS.index(mi.level_from_scores(list(scores))) \
@@ -315,9 +319,23 @@ def check_mock():
                 up[i] += 1
                 l2 = mi.level_from_scores(up)
                 bad += (mi.LEVELS.index(l2) if l2 in mi.LEVELS else -1) < lvl
-    own = all(mi.level_from_scores(mi.BARS[lvl]) == lvl for lvl in mi.LEVELS)
+    own = all(mi.level_from_scores(mi.bar_example(lvl)) == lvl for lvl in mi.LEVELS)
     report("rubric is monotone (raising a score never lowers the level); bars map to themselves",
            bad == 0 and own, f"4^7 = 16,384 vectors x 7 raises, {bad} violations")
+    cases = [([4, 3, 4, 3, 4, 3, 4], "principal"),   # scope + trade-offs + two others at 4
+             ([4, 3, 4, 3, 4, 3, 3], "staff"),       # only one extra 4
+             ([3, 4, 4, 4, 4, 4, 4], "staff"),       # six 4s but scope at 3
+             ([4, 4, 4, 2, 4, 4, 4], "staff"),       # depth cannot be bought back
+             ([3, 2, 2, 3, 3, 2, 2], "senior"), ([2, 2, 2, 2, 2, 2, 2], "below senior")]
+    got = [mi.level_from_scores(s) for s, _ in cases]
+    report("principal bar: 4 on scope and trade-offs + two others, nothing below 3",
+           got == [want for _, want in cases],
+           ", ".join(f"{''.join(map(str, s))}->{g}" for (s, _), g in zip(cases, got)))
+    sched = mi.deep_dive_schedule()
+    same = all(mi.draw_deep_dive_probes(s) == mi.draw_deep_dive_probes(s) for s in range(20))
+    report("deep-dive drill: 45-minute budget, >= 2 probes per phase, seeded probes",
+           sched[-1][2] == 45 and all(len(p[3]) >= 2 for p in mi.DEEP_DIVE) and same,
+           f"{len(sched)} phases: {[b - a for _, a, b in sched]}")
 
 
 def check_drill():
@@ -342,11 +360,35 @@ def check_drill():
     report("grader: <= 2x on target, <= 10x order of magnitude, else off", ok,
            f"{len(cases)} cases incl. both directions")
     nf = ed.newsfeed()
-    report("news-feed numbers are self-consistent",
-           abs(nf["fanout_qps"] - nf["post_qps"] * 200) < 1e-6 and nf["read_write"] == 20
-           and abs(nf["timeline_gb"] - 1_280) < 1e-6,
+    report("news-feed numbers are self-consistent (same assumptions as interviews/05)",
+           abs(nf["fanout_qps"] - nf["post_qps"] * 200) < 1e-6
+           and abs(nf["read_write"] - 25) < 1e-9 and abs(nf["timeline_gb"] - 6_400) < 1e-6,
            f"{nf['post_qps']:,.0f} posts/s x 200 = {nf['fanout_qps']:,.0f} inserts/s, "
            f"read:write {nf['read_write']:.0f}:1, timelines {nf['timeline_gb']:,.0f} GB")
+    cap_ = nf["fanout_qps_peak"]
+    hi = ed.celebrity_threshold(cap_, 0.10, 5)
+    lo = ed.celebrity_threshold(cap_, 0.01, 1)
+    tick, worst = 0.001, 0.0
+    for f in (lo, hi):
+        share = 0.10 if f == hi else 0.01
+        n, t = 0.0, 0.0
+        while n < f - 1e-6:                  # push in 1 ms ticks at the allowed share
+            n += share * cap_ * tick
+            t += tick
+        worst = max(worst, abs(t - (5 if f == hi else 1)))
+    report("celebrity threshold = share x capacity x window (tick simulation)", worst < 2 * tick,
+           f"10% for 5 s -> {hi:,.0f} followers, 1% for 1 s -> {lo:,.0f}; a 50x budget gap")
+    chats = [ed.make_problem(s) for s in range(400)]
+    chats = [p for p in chats if p["scenario"] == "chat"]
+    ratios = [ed.solve(p)["read_write_ratio"] for p in chats]
+    rng = random.Random(5)
+    indep = [rng.uniform(20, 80) / rng.uniform(20, 80) for _ in range(len(chats))]
+    report("chat reads = writes x recipients (read:write in [1.2, 5]); negative control: "
+           "independent draws give write-heavy chat",
+           all(1.2 - 1e-9 <= r <= 5 + 1e-9 for r in ratios)
+           and sum(r < 1 for r in indep) > len(indep) // 4,
+           f"{len(chats)} chat problems, ratio {min(ratios):.2f}-{max(ratios):.2f}:1; independent "
+           f"draws < 1:1 in {sum(r < 1 for r in indep)}/{len(indep)}")
 
 
 def main():
