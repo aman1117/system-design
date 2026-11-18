@@ -31,3 +31,13 @@ jobs:
           node-version: "20"
       - name: Parse every Mermaid diagram with the real Mermaid parser
         run: python tools/mermaid_check.py
+
+  build-mode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Prove every build-mode target is graded (blank it -> its module's check fails)
+        run: python tools/build_mode.py verify
