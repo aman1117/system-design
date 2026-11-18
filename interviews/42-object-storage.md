@@ -279,7 +279,8 @@ sequenceDiagram
     F-->>C: 200 ETag and version id
 ```
 
-The object becomes visible at the commit, never before its bytes are durable; a client that dies
+The object becomes visible once committed **and** its witness bump has completed (section 6.2),
+never before its bytes are durable; a client that dies
 after staging leaves only unreferenced bytes for GC. The acknowledgement requires bytes in at least
 two AZs and the metadata in a Raft majority (two AZs), so it survives the loss of any one AZ.
 
@@ -395,18 +396,26 @@ safe form:
   extra leader load, not stale reads. A restarted witness comes back with a **new epoch** (recorded
   in the consensus store before it serves), so every token it returns differs from every cached
   token: the whole cache is invalidated at once and refills through the leaders.
-- **Witness replication.** A bump must be acknowledged by every witness replica that may answer
-  reads for that bucket range (write-all/read-one, or majority-write/majority-read so quorums
-  intersect) before the leader acknowledges the PUT; otherwise a front end reading a replica that
-  missed the bump gets the old $T$ and serves a stale entry. A replica that may have missed bumps
-  (restart, partition) rejoins only under a new epoch. Each witness replica answers for a
-  partition only while it holds a short **lease** (e.g. 2 s) on that partition's current epoch
-  from the consensus store. If a bump times out, the leader advances the epoch in the consensus
-  store (which stops lease renewals for the old epoch), **waits out the maximum lease plus the
-  clock-drift bound**, and only then acknowledges. A cut-off replica that still reaches front ends
-  has stopped answering by then, so front ends bypass the cache for that partition and the replica
-  rejoins under the new epoch: writes wait at most timeout + lease, and reads never trust an
-  unbumped token.
+- **A write is visible only after its bump.** The leader serves a committed write only once its
+  witness bump has completed; a leader read of a bucket with a committed write whose bump is still
+  pending waits for it. Otherwise a miss could read the new value from the leader while a later hit
+  still matches the old $T$ and returns the old value: new, then old, which is read-after-write
+  consistent but not linearizable. The write takes effect when the bump completes.
+- **Witness replication: epochs with a recorded replica set.** Each epoch of a partition's witness
+  is recorded in the consensus store with its replica set, and every replica's counters for that
+  partition start together at that epoch, so replicas answering in the same epoch never disagree.
+  A bump goes to **every** replica of the current epoch (write-all/read-one), and a replica answers
+  reads only while it holds a short **lease** (e.g. 2 s) on the partition's current epoch from the
+  consensus store. If a bump times out, the leader advances the epoch with a new replica set that
+  leaves the slow replica out (one consensus write, which also stops lease renewals for the old
+  epoch), and then **holds the acknowledgement and the visibility of every write to that partition**,
+  not only the one that timed out, until the old epoch's leases have expired: the advance time plus
+  the maximum lease plus the clock-drift bound. A cut-off replica that front ends can still reach
+  has stopped answering by then, so they bypass the cache for that partition. A replica that missed
+  bumps (partition, restart) rejoins only through a **later** epoch advance that includes it, with
+  fresh counters. Cost: a write that hits a slow witness replica waits timeout + one consensus
+  write + maximum lease + drift bound (~2.5 s, a rare blip against the PUT p99 target); reads never
+  trust an unbumped token.
 - Delete is a write like any other: a GET after DELETE sees a different witness token, reads the
   leader and returns `404`.
 - Prove it, do not argue it: S3's team reported model checking and proofs for its protocol; in an
@@ -590,7 +599,7 @@ so keep each key written in one region.
 | Partition leader dies | Raft election timeout | New leader in ~1–2 s; front ends retry | Brief `503` on that key range |
 | Hot prefix | Partition budget exceeded | Load-based split, `503 Slow Down`, client backoff | Throttled writer only |
 | Witness unavailable | Health checks | Bypass cache, read leaders | Higher leader load, no stale reads |
-| Witness replica lags or is partitioned | Bump not acknowledged within the timeout (write latency = timeout + lease) | Leader advances the partition's witness epoch, waits out the witness lease, then acknowledges; the lagging replica stops answering and rejoins under a new epoch | That partition's cache entries all miss once; no stale reads |
+| Witness replica lags or is partitioned | Bump not acknowledged within the timeout (write latency = timeout + consensus write + max lease + drift) | Leader advances the partition's witness epoch without that replica, holds acks and visibility of the partition's writes until the old leases expire, then acknowledges; the lagging replica stops answering and rejoins through a later epoch | That partition's cache entries all miss once; no stale reads |
 | GC or lifecycle bug | Deletion rate vs delete-request rate, audit mismatch | Grace period, soft delete, kill switch, rate limits on deletion | Recoverable if caught within the grace period |
 | Operator command removes too much capacity | Capacity floors in tooling | Tools refuse to go below safe minimums; staged, rate-limited removal | Avoided outage (S3 2017) |
 | Replication lag spike | Oldest unreplicated age | Scale workers; prioritize buckets with RTC-style SLAs | RPO temporarily higher |

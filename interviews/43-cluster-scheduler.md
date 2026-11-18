@@ -762,7 +762,11 @@ The levers on a running fleet, in order of size (all on the \$9.0M CPU fleet): c
 (\$1.8–2.7M) ≳ right-sizing (\$1.6M) > reclamation (~\$0.8M) > packing (\$0.27–0.45M).
 They are not additive: co-location's saving is realized mostly through reclamation, and
 right-sizing shrinks the slack both feed on, so apply them in sequence (right-size, then co-locate
-and reclaim) and price each on what the previous one left.
+and reclaim) and price each on what the previous one left. The figures above mix bases:
+co-location and right-sizing are priced on today's fleet, reclamation after right-sizing (on today's
+fleet it would be ~\$2.5M, ~2,760 idle machines, close to co-location's figure because it is mostly
+the same saving). In sequence: right-sizing \$1.6M, then ~\$0.8M for co-location plus reclamation
+together, then packing.
 
 1. **Co-locate prod and batch.** Borg estimates segregated cells would need 20–30% more machines in the
    median cell: \$1.8–2.7M/month avoided.
