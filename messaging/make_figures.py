@@ -54,7 +54,7 @@ def fig_consumer_lag():
         print(f"    lag {c} consumers, timeout {timeout:.0f}s: peak {max(lag):,.0f}, "
               f"end {lag[-1]:,.0f}")
     b.axvline(20, color="grey", lw=0.8)
-    b.text(21, 60, "one consumer dies", color="grey")
+    b.text(19, 45, "one consumer dies", color="grey", rotation=90, ha="right", va="center")
     b.set_title("One consumer crashes at t = 20 s")
     b.set_xlabel("time (s)")
     b.set_ylabel("total consumer lag (thousand messages)")

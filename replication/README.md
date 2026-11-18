@@ -53,7 +53,10 @@ every claim.
 7. Read sections 13–16, then answer the interview questions out loud and do the exercises.
 
 Redraw the pictures with `python replication/make_figures.py` (~40 s). Every number below was
-printed by these scripts with fixed seeds; rerun them and you get the same numbers.
+printed by these scripts or by `make_figures.py` with fixed seeds; rerun them and you get the same
+numbers. Where a figure and a demo script run the same experiment with different seeds or sizes
+(e.g. the failover losses: 1,016 and 803 in the figure, 1,030 and 810 in `leader_follower.py`),
+the text quotes the figure.
 
 ---
 
@@ -126,13 +129,30 @@ At 1,000 writes/s with three followers, async adds 0 ms, semi-sync 2.39 ms p50 /
 sync-all 4.2 ms p50 / 9.47 ms p99: waiting for the slowest of $n$ is the tail amplification of
 [`../estimation/`](../estimation/).
 
+**A dynamic synchronous set: Kafka's ISR.** "Sync to all" blocks on one slow follower; "sync to
+one" can lose a write if that follower dies too. Kafka's middle path: the leader keeps an
+**in-sync replica set** (followers caught up within `replica.lag.time.max.ms`, 30 s in recent
+versions), an `acks=all` write is acknowledged once every *current* ISR member has it, a lagging
+follower is dropped from the ISR instead of blocking writes, and `min.insync.replicas` (2 with
+replication factor 3 is the usual setting) refuses writes rather than accept them on a single
+copy. Only ISR members may become leader unless you enable unclean election (off by default since
+0.11), which trades acknowledged writes for availability exactly like section 3's async failover.
+The full model, with measured losses per `acks` setting, is in
+[`../messaging/`](../messaging/) section 9. **Chain replication** (van Renesse & Schneider, OSDI
+2004) is the other classic: writes enter the head and flow down a chain, the tail acknowledges and
+serves reads, so reads are strongly consistent and each node sends each write once; a slow node
+stalls the whole chain, and a configuration service must splice out failed nodes.
+
 **Log formats.** **Statement-based** (ship the SQL) is compact but `NOW()`, `RAND()` and
 auto-increment diverge on replay (MySQL's default became row-based in 5.7.7). **Physical WAL
 shipping** (PostgreSQL streaming replication) is exact but ties leader and followers to one
 storage version, which complicates rolling upgrades. **Logical row-based** (MySQL row binlog,
 PostgreSQL logical decoding) is deterministic, version-independent and feeds change data capture.
 The check replays 50 workloads that use `RAND()`/`NOW()`: statement-based followers diverge
-**50/50** times, row-based followers match **50/50**.
+**50/50** times, row-based followers match **50/50**. **Trigger-based** (triggers write changes
+to a side table that an external process ships, as in Slony or Bucardo) is the most flexible
+(filter, transform, replicate across database products) and the slowest and most fragile; today
+it mostly survives in migration tooling.
 
 **Adding a follower** without stopping writes: take a consistent snapshot at log position $s$
 (binlog coordinates/GTID set, or `pg_basebackup`'s start LSN), copy it, replay the log from
@@ -305,12 +325,14 @@ counts writes discarded because an earlier write carries a later stamp, after th
 
 ![Last-writer-wins lost writes vs clock skew](images/lww_skew.png)
 
-**What to look at:** the fraction of writes lost depends only on the ratio skew / gap. With one
-write every 10 ms, a 1 ms skew loses 0.53% of writes, 10 ms loses 5.3%, 100 ms loses 36%; with one
-write every second, the same 0.53% needs 100 ms of skew. The curves are the same curve shifted
-by 10×. A hot key written every millisecond (a counter, a "last seen" field) loses **over 5% of
-its writes with 1 ms of skew**, which is inside normal NTP error. A cold key written once an hour
-is practically safe.
+**What to look at:** the fraction of writes lost depends only on the ratio skew / gap (each point
+is the mean over 40 random draws of the five node offsets; a single draw can be off by 2× or
+more, depending on how far apart the offsets happen to land). With one write every 10 ms, a 1 ms
+skew loses 1.25% of writes, 10 ms loses 11%, 100 ms loses 49%; with one write every second, the
+same 1.25% needs 100 ms of skew. The curves are the same curve shifted by 10×, and the dashed
+lines (the formula below) sit on them while skew ≪ gap. A hot key written every millisecond (a
+counter, a "last seen" field) loses **about 11% of its writes with 1 ms of skew**, which is inside
+normal NTP error. A cold key written once an hour is practically safe.
 
 The approximation: two consecutive writes land on different nodes with probability
 $1 - \frac{1}{n}$; their clock offsets differ by $D = o_1 - o_2$, which for offsets uniform on a
@@ -321,10 +343,10 @@ the first, which for exponential gaps with mean $G$ and $s \ll G$ has probabilit
 P(\text{lost}) \approx \left(1 - \frac{1}{n}\right) \cdot \frac{s}{6\,G}
 ```
 
-Averaged over 200 random draws of the offsets at $s/G = 0.1$, the simulation measures 1.33%; the
-formula gives $0.8 \times 0.1 / 6 = 1.33\%$. (The figure uses one fixed draw of five offsets,
-which happens to be tighter than average, so its curves sit a bit lower.) The check's negative
-control: skew 0 loses 0.0%, skew 20 ms with 10 ms gaps loses 27.6%.
+Averaged over the figure's 40 offset draws at $s/G = 0.1$, the simulation measures 1.25%; the
+formula gives $0.8 \times 0.1 / 6 = 1.33\%$. (`python replication/clocks.py` prints the same
+experiment averaged over 20 other draws: 1.22% at 1 ms skew and 10 ms gaps.) The check's negative
+control: skew 0 loses 0.0%, skew 20 ms with 10 ms gaps loses 27.6% (one draw).
 
 **When LWW is fine:** values written once (a unique key per event) or "latest state" where a lost
 intermediate value is harmless (cache, heartbeat). **When not:** a lost update is a lost dollar,
@@ -838,6 +860,8 @@ histories; lost writes ≈ write rate × unreplicated window (section 3), and re
 
 **Source.** GitHub Blog, *October 21 post-incident analysis*, 2018.
 
+**Full analysis:** [`case_studies/postmortems.md`, incident 8](../case_studies/postmortems.md#8-github-43-seconds-of-partition-24-hours-of-degradation-2018-10-21): timeline, contributing factors and every fix.
+
 ### Amazon Aurora: quorums under a relational database
 
 **Context.** AWS's MySQL/PostgreSQL-compatible cloud database.
@@ -901,15 +925,17 @@ Jupiter, UIST 1995.
 **Problem.** Sibling explosion and hand-written merges (section 10).
 
 **What they did.** Riak 2.0 (2014) shipped CRDT-based **data types** (counters, sets, maps,
-registers, flags) and **dotted version vectors**. Riot Games has described moving League of
-Legends chat persistence to Riak.
+registers, flags) and **dotted version vectors**. Riot Games described moving League of Legends
+chat persistence from sharded MySQL to Riak, with `allow_mult = true` so concurrent updates to a
+player's friends list are kept as siblings and merged by the chat servers (section 10).
 
 **Trade-off / what it cost.** Metadata and tombstone growth; only types that have a merge.
 
 **Lesson for your interviews.** "If concurrent writes are normal, store a type that merges instead
 of a register that conflicts."
 
-**Source.** Basho Riak 2.0 documentation (Data Types, Dotted Version Vectors), 2014; Shapiro et
+**Source.** Basho Riak 2.0 documentation (Data Types, Dotted Version Vectors), 2014; Riot Games,
+*Chat Service Architecture: Persistence*, Riot Games engineering blog, 2015–2016; Shapiro et
 al., *Conflict-free Replicated Data Types*, SSS 2011.
 
 ### Cloudflare, January 1, 2017: time went backwards (outage)
@@ -930,6 +956,8 @@ monotonic readings to `time.Time` in Go 1.9 later that year.
 
 **Source.** John Graham-Cumming, *How and why the leap second affected Cloudflare DNS*,
 Cloudflare blog, 2017.
+
+**Full analysis:** [`case_studies/postmortems.md`, incident 5](../case_studies/postmortems.md#5-cloudflare-a-negative-duration-panicked-rrdns-2017-01-01): timeline, contributing factors and every fix.
 
 ## 15. Principal-level lens
 
@@ -1114,7 +1142,7 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     Small-ratio formula $(1-\frac1n)\frac{s}{6G} = 0.8 \times 2/6 \approx 27\%$ (an overestimate
-    at $s/G = 2$); the simulation averaged over offsets gives ~21%. Tens of percent: use a CRDT
+    at $s/G = 2$); the simulation averaged over offset draws gives ~20%. Tens of percent: use a CRDT
     counter or a single writer.
 
     </details>
@@ -1284,6 +1312,8 @@ Answer each one out loud in under two minutes, then open the answer.
 - Corbett et al., *Spanner: Google's Globally-Distributed Database*, OSDI 2012.
   <https://www.usenix.org/conference/osdi12/technical-sessions/presentation/corbett>
 - Terry et al., *Session Guarantees for Weakly Consistent Replicated Data*, PDIS 1994.
+- van Renesse and Schneider, *Chain Replication for Supporting High Throughput and Availability*,
+  OSDI 2004.
 - Shapiro, Preguiça, Baquero and Zawirski, *Conflict-free Replicated Data Types*, SSS 2011.
 - Roh, Jeon, Kim and Lee, *Replicated abstract data types: Building blocks for collaborative
   applications* (RGA), JPDC 2011.

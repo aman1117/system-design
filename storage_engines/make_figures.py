@@ -282,7 +282,8 @@ def fig_rum():
     res = run_all(20000)
     fig, ax = plt.subplots(1, 2, figsize=(12.5, 4.8))
     colors = ["#888", "#2a7", "#7c2", "#27a", "#a27", "#c6a"]
-    offsets = {"B+tree in-place": (8, 10), "B+tree CoW txn1k": (8, -16), "LSM tiered": (8, -14)}
+    offsets = {"B+tree in-place": (8, 10), "B+tree CoW txn1k": (8, -16), "LSM tiered": (8, -14),
+               "Bitcask log": (-12, 14)}
     for (name, r), c in zip(res.items(), colors):
         ax[0].scatter(r["write_amp"], r["space_amp"], s=40 + 12 * r["scan_io"], color=c,
                       alpha=0.8)

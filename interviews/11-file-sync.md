@@ -70,8 +70,9 @@ Assumptions: 500M registered users, 100M DAU, 10 GB stored on average per regist
 **Upload bandwidth (where delta sync matters)**
 
 - Edited versions: 100M × 10 × 2 MB = 2 PB/day. With content-defined chunking assume ~15% of the
-  bytes of an edited file are new (section 6.1 measures 93–99% reuse for small insertions; real
-  edits and compressed formats do worse) → **0.3 PB/day**.
+  bytes of an edited file are new (section 6.1 measures 93–99% reuse for small insertions when a
+  file has ~100 chunks, which is why chunk size scales with file size there; real edits and
+  compressed formats do worse) → **0.3 PB/day**.
 - New files: 100M × 5 × 3 MB = **1.5 PB/day**.
 - Total: 1.8 PB/day × 8 ÷ 86,400 = **167 Gbit/s average**, ~500 Gbit/s at 3x peak.
 - Without delta sync: 3.5 PB/day = 324 Gbit/s: delta sync nearly halves upload bandwidth and cuts
@@ -86,7 +87,8 @@ Assumptions: 500M registered users, 100M DAU, 10 GB stored on average per regist
 - Connected devices at peak: 100M DAU × 2 devices × 50% online = **100M persistent connections**.
   At ~250k connections per server (memory and file descriptors, `networking/ws_fanout.py`
   `servers_needed`) = 400 servers + N+2.
-- Block index: 3.5 EB ÷ ~1 MiB average block ≈ 3.3 × 10¹² entries × 50 B ≈ **170 TB**, sharded.
+- Block index: 3.5 EB ÷ ~1 MiB bytes-weighted average block (most stored bytes sit in large media
+  files, which get large blocks; section 6.1) ≈ 3.3 × 10¹² entries × 50 B ≈ **170 TB**, sharded.
 
 **So what**
 
@@ -124,6 +126,16 @@ Responses:
 
 - `PUT /v1/blocks/sha256:a90f...` with ≤ 4 MiB of (compressed) bytes → `201`. The server
   recomputes the hash and rejects mismatches. Re-uploading is a no-op.
+- **Idempotency subtlety:** the client retries the commit after `412 need_blocks` with the *same*
+  `Idempotency-Key` (it is the same logical operation). That only works if the server records the
+  key's outcome **only for responses that changed state** (`200`, `409` with its conflicted copy);
+  a `412` changed nothing and must not be cached, or every retry would replay the `412` forever
+  (contrast Stripe-style keys, which also store errors once execution started:
+  [`api_design`](../api_design/) section 3).
+- **`need_blocks` is scoped to the caller.** A hash counts as present only if the block is
+  already referenced by a namespace this user can read (or was uploaded by this device in the
+  commit window); otherwise the server asks for the bytes even if another user stored them.
+  Answering "present" for anyone's block would turn the hash into a capability (section 6.4).
 - `GET /v1/namespaces/ns_4471/changes?cursor=120380&limit=1000` →
   `{ "entries": [{ "journal_id": 120455, "op": "upsert", "path": "/Plans/q3.xlsx", "rev": "r_9031",
   "blocks": [...], "size": 2874112 }], "cursor": 120455, "has_more": false }`.
@@ -277,13 +289,25 @@ insertions into 512 KiB: fixed 12.2%, FastCDC 93.0%.
 | rsync-style rolling diff | Receiver sends block signatures, sender finds matches at any offset | Minimal transfer | Needs the old file on both sides; server stores files, not blocks; CPU | Point-to-point copies |
 | Content-defined chunking (FastCDC) | Cut where a rolling hash matches; blocks content-addressed | Insertions change ~1 block; dedup across versions and files | Variable sizes; index entry per block | Default for sync and backup |
 
-**Choice:** FastCDC with min 256 KiB, average ~1 MiB, max 4 MiB; files under 256 KiB are one
-block. Each block compressed (Brotli/zstd) before upload. Why ~1 MiB and not 8 KiB: index size
-and per-block overhead. Per PB, 8 KiB blocks need ~1.2 × 10¹¹ index entries (~6 TB); 1 MiB
-blocks, ~10⁹ (~48 GB); our 3.5 EB is ~170 TB of index at 1 MiB, ~21 PB at 8 KiB. The cost is
-coarser dedup on small edits: a 1-byte change uploads ~1 MiB, fine on any modern link.
+**Choice:** FastCDC with the average chunk size **scaled to the file**: ~size ÷ 16, clamped to
+[64 KiB, 4 MiB] (min = average ÷ 4, max = 4 × average, capped at 4 MiB); files under 64 KiB are
+one block. Each block compressed (Brotli/zstd) before upload. Why scale? `chunking.py`'s 93–99%
+reuse holds when a file has ~100 chunks. A fixed ~1 MiB average would give a 2 MB spreadsheet two
+chunks, so any edit re-uploads ~50% of it and the 15% assumption of section 2 breaks; at
+2 MB ÷ 16 = 128 KiB, one localized edit replaces one chunk (size-biased, ~170 KiB ≈ 8% of the
+file). Why not tiny chunks everywhere: index size and per-block overhead. Per PB, 8 KiB blocks
+need ~1.2 × 10¹¹ index entries (~6 TB); 1 MiB blocks, ~10⁹ (~48 GB); our 3.5 EB is ~170 TB of
+index at a bytes-weighted ~1 MiB, ~21 PB at 8 KiB. Large files (where the bytes are) get 4 MiB
+blocks: a 1-byte change in a 1 GB file uploads ~4 MiB, fine on any modern link.
 **Don't** chunk already-encrypted or per-file-compressed formats expecting dedup: a small edit
 rewrites everything after it (zip-based office files still benefit partly; media files do not).
+
+**What Dropbox actually does** is a useful counterpoint: fixed 4 MiB blocks (its public API's
+`content_hash` is SHA-256 over 4 MiB blocks), and measurement studies (Drago et al., section 15)
+report delta encoding and compression on top to cut the bytes on the wire. Fixed blocks plus deltas saves *bandwidth*
+on small edits as well as CDC, but not *storage* (each new version stores whole new blocks unless
+you also store deltas); CDC saves both at the cost of a larger index. Either is defensible: say
+which cost you are optimizing.
 
 ### 6.2 The journal, ordering and conflicts
 
@@ -352,7 +376,12 @@ drain-before-restart (`ws_fanout.py` `reconnect_storm` shows lockstep vs jittere
 | Global server-side | Client always uploads; storage layer dedups by hash | Storage saving, invisible to clients | Upload bandwidth not saved | **Default for storage** |
 
 **Choice:** per-user client-side plus global server-side dedup (or cross-user client hits only
-after a proof of ownership: answering challenges about the bytes).
+after a proof of ownership: answering challenges about the bytes). This is not hypothetical:
+Mulazzani et al. (USENIX Security 2011) showed that Dropbox's client protocol of the time linked
+a chunk to any account that presented its SHA-256, so knowing a file's hashes was enough to
+download it from someone else's storage; Dropbox changed the protocol after disclosure. The
+scoped check costs a per-namespace view of block references (the blocklists already give it);
+the storage layer still stores one copy.
 
 - **Garbage collection race.** A block is unreferenced (refcount 0) just as a new commit wants to
   reuse it. `object_store.py` reproduces it and fixes it with a grace period: GC deletes only blocks
@@ -591,9 +620,10 @@ its data from S3 to its own Magic Pocket system around 2015–2016.
 9. A 50 GB file upload over a flaky connection?
    <details><summary>Answer</summary>
 
-   It is ~50,000 blocks of ~1 MiB uploaded independently and in parallel; each is idempotent by
-   hash, so after a disconnect the client asks which hashes are missing and continues. The
-   commit references the blocklist only at the end. Throttle on metered networks.
+   It is ~12,000 blocks of 4 MiB (the clamp of section 6.1) uploaded independently and in
+   parallel; each is idempotent by hash, so after a disconnect the client asks which hashes are
+   missing and continues. The commit references the blocklist only at the end. Throttle on
+   metered networks.
 
    </details>
 
@@ -616,7 +646,9 @@ its data from S3 to its own Magic Pocket system around 2015–2016.
   System*, SOSP 2001 (LBFS); Xia et al., *FastCDC*, USENIX ATC 2016.
 - **rsync**: Tridgell and Mackerras, *The rsync algorithm*, ANU technical report, 1996.
 - **Dedup side channels**: Harnik, Pinkas and Shulman-Peleg, *Side channels in cloud services:
-  deduplication in cloud storage*, IEEE Security & Privacy, 2010; Halevi et al., *Proofs of
+  deduplication in cloud storage*, IEEE Security & Privacy, 2010; Mulazzani et al., *Dark Clouds
+  on the Horizon: Using Cloud Storage as Attack Vector and Online Slack Space*, USENIX Security
+  2011 (hash-based retrieval against Dropbox); Halevi et al., *Proofs of
   ownership in remote storage systems*, CCS 2011.
 - **Dropbox API**: the public `files/list_folder`, `list_folder/continue` (cursor) and
   `list_folder/longpoll` endpoints show the cursor + long-poll design in production.

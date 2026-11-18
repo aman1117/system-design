@@ -328,7 +328,8 @@ because each wins on a different axis.
 
 ### 5.1 Rendezvous (highest random weight) hashing
 
-Thaler & Ravishankar (1996). Every node computes a score for the key; the highest score wins.
+Thaler & Ravishankar (1996 technical report; journal version 1998). Every node computes a score
+for the key; the highest score wins.
 
 ```python
 score = mix64(key_hash ^ node_seed)          # unweighted; weighted: w / -ln(u)
@@ -429,6 +430,14 @@ the one you will have in five years. Three strategies exist:
 | **Fixed, many partitions** | P chosen up front with P >> N (e.g. 16,384); `hash(key) mod P` never changes; whole partitions move between nodes | Simple, keys never rehash, moves are whole-partition copies, easy to reason about | P is a guess: too few → huge partitions and a cap on N; too many → per-partition overhead; partition size grows with data | Redis Cluster (16,384 slots), Couchbase (1,024 vBuckets), Elasticsearch (primary shard count set at index creation), Riak, Notion (480 logical shards) |
 | **Dynamic splitting** | Partitions split when too big (or too hot) and merge when small | Partition size stays bounded, adapts to data, works for range partitioning | Needs a control plane; an empty table starts as one partition (pre-split!); split storms | Bigtable (~100–200 MB tablets in the 2006 paper), HBase, Spanner, CockroachDB, DynamoDB, MongoDB |
 | **Proportional to nodes** | A fixed number of partitions (tokens) **per node**; a new node splits some existing ranges and takes half | Partition size shrinks as you add nodes | Random splits, balance is statistical (section 4) | Cassandra (`num_tokens` per node) |
+
+**The trap of changing P.** If the partition count is part of the key → partition function, you
+cannot change it without moving keys. Kafka is the classic case: a producer picks
+`murmur2(key) mod partitions`, a topic's partition count can only grow, and growing it sends
+existing keys to new partitions, so per-key ordering breaks across the change and stateful
+consumers keyed by partition see keys arrive on a partition they never owned. Size P for the
+consumer parallelism you will need in years, or create a new topic and migrate
+([`../messaging/`](../messaging/)).
 
 **Minimal-move rebalancing for fixed partitions.** When membership changes, you want the new
 assignment to be balanced (every node holds $\lfloor P/N \rfloor$ or $\lceil P/N \rceil$

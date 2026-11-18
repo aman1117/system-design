@@ -6,7 +6,7 @@
 
 A stock exchange inverts the usual interview: there is no database on the hot path, no
 horizontal scaling of the core, and no eventual consistency. A **single thread** per order book,
-fed by a **sequencer** that gives every message a global number, produces trades
+fed by a **sequencer** that gives every message a sequence number, produces trades
 **deterministically**; replication, recovery, audit and testing all become "replay the log". The
 grading is on determinism, fairness, microsecond latency and what you do when something fails
 (usually: halt rather than diverge).
@@ -174,7 +174,7 @@ the output journal, like a projection in [`architecture/event_sourcing.py`](../a
 ```mermaid
 flowchart LR
     M["Member firms<br/>colocated"] --> GW["Order gateways<br/>sessions, parse, throttle"]
-    GW --> RISK["Pre-trade risk<br/>limits, price collars"]
+    GW --> RISK["Stateless risk<br/>price collars, max qty"]
     RISK --> SEQ["Sequencer<br/>global seq, timestamp"]
     SEQ --> JRN[("Input journal<br/>replicated")]
     SEQ --> ME1["Matching engine<br/>partition 1, one thread"]
@@ -195,10 +195,14 @@ flowchart LR
 
 - **Gateways** terminate sessions, parse, check session sequence numbers and ClOrdID uniqueness,
   apply throttles, and normalize to the internal binary format.
-- **Pre-trade risk**: stateless checks (price collars around a reference price, max quantity and
-  notional, symbol halted) at the gateway; stateful credit limits per member in a risk stage. A
-  member's exposure spans partitions, so each partition gets a pre-allocated slice of the member's
-  limit (like a split rate limit), refilled by a central risk process.
+- **Pre-trade risk** is split by whether it has state. Stateless checks (price collars around a
+  reference price, max quantity and notional per order) run before the sequencer, where they can be
+  parallel and lose nothing on a crash. **Stateful** checks (a member's open exposure against its
+  credit limit) must run **after** the sequencer, inside the partition's deterministic thread: that
+  state decides whether an order trades, so it must be journaled, replicated to the standby and
+  replayable like the book, or a failover would change outcomes. A member's exposure spans
+  partitions, so each partition holds a pre-allocated slice of the member's limit (like a split rate
+  limit), refilled by a central risk process through **sequenced** messages.
 - **Sequencer**: assigns each message a partition-wide sequence number and timestamp, writes it to
   the replicated journal and hands it to the engine. **Arrival order at the sequencer is the
   market's definition of "first".**
@@ -224,13 +228,13 @@ sequenceDiagram
     C->>G: NewOrder buy 500 XYZ at 100.05, ClOrdID 7781
     G->>G: session seq ok, ClOrdID unused, throttle ok
     G->>R: normalized order
-    R->>R: collar ok, member slice has credit
+    R->>R: collar ok, max quantity and notional ok
     R->>S: order
     S->>S: assign seq 88,412,907 and timestamp
     S->>B: replicate seq 88,412,907
     B-->>S: ack, in memory
     S->>E: seq 88,412,907
-    E->>E: best ask 100.04 has 300, fill 300, rest 200 at 100.05
+    E->>E: member credit slice ok, best ask 100.04 has 300, fill 300, rest 200 at 100.05
     E->>P: Executed 300 at 100.04, AddOrder 200 at 100.05
     P->>G: ack and fill reports for both sides
     P->>P: multicast book events after replication confirmed
@@ -508,6 +512,14 @@ guarantees (shared hosts, variable network paths).
    books; DR failover includes a reconciliation step with members because async replication has RPO > 0.
 5. **Risk controls are the blast-radius tool.** Per-member kill switches, credit slices and price
    collars contain a runaway client the way cells contain a bad deploy.
+6. **Draw the line at state, not at component.** Anything whose state can change whether an order
+   trades (credit used, halts, reference data, kill switches) belongs on the sequenced,
+   deterministic side of the line; stateless validation can sit in front, in parallel. Otherwise a
+   failover replays the book but not the state that admitted the orders, and outcomes change.
+7. **Capacity is bought for messages that never trade.** With ~2% of messages trading, 98% of the
+   hot path, journal and market-data bandwidth serves orders that are canceled or rest; fee schedules
+   and message-to-trade ratio limits are capacity controls as much as business policy, and the
+   principal puts them in the design next to the hardware.
 
 ## 13. Common mistakes and red flags
 
@@ -630,7 +642,7 @@ guarantees (shared hosts, variable network paths).
 - **Market design:** Budish, Cramton and Shim, *The High-Frequency Trading Arms Race: Frequent Batch
   Auctions as a Market Design Response*, Quarterly Journal of Economics, 2015; IEX's 350-microsecond
   speed bump, approved as part of its exchange registration in 2016.
-- **Regulation:** SEC Rule 15c3-5 (Market Access Rule, 2010); the Limit Up-Limit Down plan (2012).
+- **Regulation:** SEC Rule 15c3-5 (Market Access Rule, 2010); the Limit Up-Limit Down plan (approved 2012, phased in from 2013).
 
 Related designs: [`15-distributed-message-queue.md`](15-distributed-message-queue.md) (sequenced
 logs), [`04-unique-id-generator.md`](04-unique-id-generator.md) (sequence numbers),

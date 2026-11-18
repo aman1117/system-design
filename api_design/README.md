@@ -110,7 +110,7 @@ Improvement Proposals (AIPs 131–135) codify:
 | List | `GET /books?page_token=…` | yes | yes | 200 | always paginated (section 4) |
 | Create | `POST /books` | no | **no** | 201 + `Location` | needs an idempotency key (section 3), or `PUT` to a client-chosen ID |
 | Replace | `PUT /books/456` | no | yes | 200 | `If-Match` against lost updates (section 8) |
-| Update | `PATCH /books/456` | no | not in general | 200 | JSON Merge Patch (RFC 7386) or a field mask |
+| Update | `PATCH /books/456` | no | not in general | 200 | JSON Merge Patch (RFC 7396) or a field mask |
 | Delete | `DELETE /books/456` | no | yes | 204 | a repeat returns 404, but the *state* is the same |
 | Custom | `POST /books/456:archive` | no | depends | 200 | AIP-136: a verb that doesn't fit CRUD |
 
@@ -172,9 +172,10 @@ P(\text{charged twice or more}) = 1 - \frac{(1-p)^2}{(1-p)p + (1-p)^2} = p .
 ```
 
 At $p = 0.2$: 1.25 charges per payment and 20% of customers charged at least twice.
-`simulate_payments` measures **1.253** (3,000 payments; worst relative error 0.5% over
-$p = 0.1, 0.2, 0.3$) and **20.2%**. Real loss rates are far lower, but at a million payments a
-day even 0.01% is 100 double charges a day.
+`simulate_payments` measures **1.253** (`api_check.py`, 3,000 payments; worst relative error 0.5%
+over $p = 0.1, 0.2, 0.3$) and **20.2%** (the figure's 2,000-payment run; the demo seed in
+`idempotency.py` prints 1.239 and 19.8%, ordinary sampling noise). Real loss rates are far
+lower, but at a million payments a day even 0.01% is 100 double charges a day.
 
 **The mechanism.** The client generates a unique key per *logical operation* (a UUIDv4) and
 sends it on every attempt, as an `Idempotency-Key` header (Stripe's name; an IETF httpapi draft
@@ -399,6 +400,18 @@ the server coerce large values; `list_items` uses 20 and 100). If a UI truly nee
 use offset with a depth cap (Elasticsearch refuses `from + size` beyond 10,000 by default for this
 reason). Sync APIs use the same idea with a change cursor ("everything modified after log
 position T", [`../messaging/`](../messaging/)).
+
+**Paginating a sharded list.** When the rows live on $S$ shards
+([`../partitioning/`](../partitioning/)) and the sort key is global (e.g. `(created_at, id)`),
+keyset still works: send `WHERE (k, id) < cursor ORDER BY k DESC, id DESC LIMIT L` to every
+shard, merge the $S$ sorted streams, return the top $L$, and the cursor is the last `(k, id)`
+returned. A page reads at most $S \cdot L$ rows whatever its depth (fetch fewer per shard and
+refill on demand to cut that). Offset is far worse: page $d$ needs the top $d + L$ rows *from every
+shard*, $S(d + L)$ rows, because no shard knows how many of the global first $d$ it holds
+(Elasticsearch's `search_after` is the keyset version of this merge). When only a per-shard
+order is promised, the token can carry one cursor per shard instead. Better still, choose the
+partition key so a list lives on one shard (a user's messages partitioned by `user_id`) and
+there is no scatter-gather at all: that is the real design decision.
 
 | Option | Pros | Cons | Use when |
 |---|---|---|---|
@@ -758,8 +771,8 @@ the last few seconds" is a contract too.
 - **Measure before you deprecate:** log API version, endpoint, SDK version and fields used per
   key, so "who still calls v1 `/charges` with `source=`?" is a query, not a guess.
 - **Announce in the protocol:** the `Sunset` header (RFC 8594) carries the retirement date, the
-  IETF `Deprecation` header marks deprecated resources, a `Link` points at the migration guide;
-  and email the owners of keys still using the old path.
+  `Deprecation` header (RFC 9745, 2025) the deprecation date, a `Link` with `rel="deprecation"`
+  points at the migration guide; and email the owners of keys still using the old path.
 - **Brownouts:** switch the deprecated endpoint off for short announced windows weeks before the
   end, so forgotten integrations fail during business hours while you can still help.
 - **Policy:** publish deprecation notice periods (e.g. 12 months for GA APIs) and stability
@@ -1160,6 +1173,19 @@ Answer each one out loud in under two minutes, then open the answer.
 
     </details>
 
+26. (Staff) The comments table is sharded 64 ways by `comment_id`, and "list a post's comments,
+    newest first" must paginate. Design it.
+    <details><summary>Answer</summary>
+
+    Keyset on a global `(created_at, id)`: each shard answers `WHERE post_id = ? AND (k, id) <
+    cursor LIMIT L`, the service merges 64 sorted streams, returns the top $L$, and signs the
+    last `(k, id)` into the token: at most $64L$ rows per page at any depth. Offset would read
+    $64(d + L)$. The better fix is the partition key: shard comments by `post_id` so one post's
+    comments live on one shard (a hot post then needs its own handling), turning a 64-way
+    scatter-gather into one indexed seek.
+
+    </details>
+
 ## 19. Exercises
 
 1. **Break the fingerprint.** In `IdempotencyStore.begin`, delete the `rec.fingerprint != fp`
@@ -1198,8 +1224,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
 - RFC 9110, *HTTP Semantics* (IETF, 2022): methods, safe/idempotent, conditional requests.
 - RFC 9457, *Problem Details for HTTP APIs* (IETF, 2023); RFC 6585 (428, 429), RFC 8594
-  (`Sunset`), RFC 7386 (JSON Merge Patch), RFC 6749 and RFC 7636 (OAuth 2.0, PKCE), RFC 7519
-  and RFC 8725 (JWT and its best current practices).
+  (`Sunset`), RFC 9745 (`Deprecation`, 2025), RFC 7396 (JSON Merge Patch), RFC 6749 and
+  RFC 7636 (OAuth 2.0, PKCE), RFC 7519 and RFC 8725 (JWT and its best current practices).
 - IETF httpapi drafts: *The Idempotency-Key HTTP Header Field*; *RateLimit header fields*.
 - Google, *API Improvement Proposals*, https://google.aip.dev (AIP-121 resource-oriented
   design, 136 custom methods, 151 long-running operations, 154 etags, 158 pagination,

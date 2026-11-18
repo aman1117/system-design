@@ -5,7 +5,8 @@ show that the tests catch the classic mistakes (averages instead of percentiles,
 that isn't there, hedging without a budget).
 
   1. units: formatters round-trip through the parser; rules of thumb within their stated error;
-     servers_needed == brute-force search; the worked examples == hand arithmetic
+     servers_needed == brute-force search; USL peak == brute-force argmax; the worked examples
+     == hand arithmetic
   2. queueing: fast FCFS recursion == discrete-event simulator; M/M/1 mean wait and p99 vs
      formula; M/M/c vs Erlang C; M/D/1 = half of M/M/1 (Pollaczek-Khinchine); M/G/1 with cv = 2;
      Kingman for G/G/1; pooling; the "max load for a p99 SLO" inverse
@@ -73,6 +74,17 @@ def check_units():
         cases += 1
     report("servers_needed() == brute-force search (zone loss + utilization target)", ok,
            f"{cases} random cases")
+    ok, worst_amdahl = True, 0.0
+    for _ in range(300):
+        sigma, kappa = rng.uniform(0.001, 0.3), 10 ** rng.uniform(-5, -1)
+        best = max(range(1, 3_001), key=lambda n: est.usl(n, sigma, kappa))
+        star = est.usl_peak(sigma, kappa)
+        ok &= best in (math.floor(star), math.ceil(star)) or star > 3_000
+        worst_amdahl = max(worst_amdahl, rel(est.usl(1e9, sigma, 0.0), 1 / sigma))
+    report("USL peak sqrt((1-sigma)/kappa) == brute-force argmax; kappa = 0 -> Amdahl 1/sigma",
+           ok and worst_amdahl < 1e-6,
+           f"300 random (sigma, kappa); sigma 0.05, kappa 0.001: peak "
+           f"{est.usl_peak(0.05, 0.001):.1f} nodes, {est.usl(31, 0.05, 0.001):.1f}x one node")
     t, c, v = est.twitter_like(), est.chat_app(), est.video_site()
     hand = [(t["avg read QPS"], 2e9 / 86_400), (t["storage/year (x3 replicas)"],
             (100e6 * 300 + 100e6 * 0.2 * 1e6) * 365 * 3),

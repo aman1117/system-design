@@ -108,7 +108,7 @@ Total egress ≈ **8.7 Tb/s average** ≈ 1.09 TB/s × 2.59 M s ≈ **2.8 EB per
 
 **So what.**
 1. **Video is ~85% of stored bytes, ~90% of egress and ~99% of processing compute**; photos are
-   ~10% of bytes but about half of all CDN requests (1.16 M/s vs ~1.3 M/s of 4 s video segments),
+   ~16% of stored bytes and ~10% of egress but about half of all CDN requests (1.16 M/s vs ~1.3 M/s of 4 s video segments),
    so they need a small-object store and a high CDN hit ratio.
 2. **48.6 Gb/s of uploads must not touch application servers**: presigned, resumable uploads
    straight to storage, at an edge close to the user.
@@ -621,6 +621,11 @@ archive for cold originals, prune unwatched renditions (each year of uploads oth
 5. **The media pipeline is your largest attack surface.** Every upload is untrusted input to
    complex decoders on machines near your storage. Sandboxing, re-encoding and pre-publish hash
    matching are not optional add-ons; they shape the pipeline's topology.
+6. **The CDN is a build-vs-buy decision worth more than the rest of the system.** At 2.8 EB/month,
+   the gap between a ~\$0.02/GB commercial rate and ~\$0.005/GB for a self-built edge with caches
+   inside ISP networks is 2.8×10^9 GB × \$0.015 ≈ \$42 M/month, more than storage and compute
+   combined. That is why companies at this scale run their own edge and peer directly with ISPs;
+   well below this scale the fixed cost of an edge network dominates: buy (and negotiate) instead.
 
 ## 13. Common mistakes and red flags
 

@@ -65,10 +65,10 @@ def lfu_demo():
 
 
 def s3fifo_demo():
-    print("\n3. S3-FIFO vs LRU, capacity 6: hot keys 1-3, then a one-time scan s1..s8, "
-          "then 1-3 again\n")
+    print("\n3. S3-FIFO vs LRU, capacity 6: hot keys 1-3 (each used 3 times), then a one-time "
+          "scan s1..s8, then 1-3 again\n")
     cache, lru = S3FIFO(6), LRU(6)
-    trace = [1, 2, 3, 1, 2, 3] + [f"s{i}" for i in range(1, 9)] + [1, 2, 3]
+    trace = [1, 2, 3] * 3 + [f"s{i}" for i in range(1, 9)] + [1, 2, 3]
     for key in trace:
         hit = cache.access(key)
         lru_hit = lru.access(key)
@@ -76,7 +76,8 @@ def s3fifo_demo():
               f"small {boxes(list(cache.small), 2):48s} main {boxes(list(cache.main), 2):22s}"
               f" | LRU {'HIT' if lru_hit else 'miss'}")
     print("\n   Scan keys enter 'small', are never hit again and leave as ghosts (keys only);")
-    print("   1-3 were hit while in 'small', so they moved to 'main' and survived the scan.")
+    print("   1-3 were hit twice while in 'small' (the paper's promotion rule), so they moved")
+    print("   to 'main' when the scan needed room, and survived it.")
     print("   LRU of the same size let the 8-key scan flush them: 3 misses at the end.")
     pause()
 

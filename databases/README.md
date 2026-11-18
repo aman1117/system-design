@@ -68,7 +68,7 @@ that cannot keep them consistent, or a migration of billions of rows.
 | **Document** (MongoDB, `jsonb`) | a JSON tree per record | whole-aggregate access, evolving schemas | many-to-many relations, joins | catalogs, profiles |
 | **Wide-column** (Cassandra, Bigtable) | partition key + sorted clustering key, LSM | huge write rates, ordered scans in a partition | secondary indexes, cross-partition transactions | messages per channel, device time series |
 | **Key-value** (DynamoDB, Redis) | value per key (+ sort key) | predictable fast lookups at any scale | anything not keyed by the primary key | sessions, carts, idempotency keys |
-| **Graph** (Neo4j; TAO at Meta) | nodes, edges | multi-hop traversals | bulk aggregation, sharding a dense graph | social graphs, fraud rings |
+| **Graph** (Neo4j; Meta's TAO is a graph API and cache over sharded MySQL) | nodes, edges | multi-hop traversals | bulk aggregation, sharding a dense graph | social graphs, fraud rings |
 | **Time-series** (Prometheus, TimescaleDB) | (series, time, value), compressed | append-heavy, range aggregates | updates, high cardinality | metrics ([`../observability/`](../observability/)) |
 | **Search** (Elasticsearch) | inverted index | full-text, facets | being the system of record | [`../search_geo/`](../search_geo/) |
 
@@ -293,8 +293,12 @@ reads and current reads (`_current_read`) but **not gap locks**, so its `FOR UPD
 range locks nothing, where InnoDB would block the other insert. `READ UNCOMMITTED` really reads
 uncommitted data (as InnoDB and SQL Server do). Independent testing agrees: Jepsen's 2020 analysis
 of PostgreSQL 12.3 described REPEATABLE READ as snapshot isolation (allowing G2-item, i.e. write
-skew) and found a bug that let SERIALIZABLE exhibit G2-item, which was then fixed. Isolation is
-code; test invariants, not labels.
+skew) and found a bug in SSI's conflict detection (involving freshly inserted rows) that let
+SERIALIZABLE exhibit G2-item; the patch shipped in the August 2020 minor releases (12.4). Isolation
+is code; test invariants, not labels. Names also move: CockroachDB, serializable-only for years,
+added READ COMMITTED (preview in 23.2, GA in 24.1) for applications migrated from PostgreSQL, and
+Spanner now offers a REPEATABLE READ (snapshot) level next to its default; always ask which level a
+given transaction actually runs at.
 
 **The interview answer** to "which anomalies can your design hit?": PostgreSQL defaults to READ
 COMMITTED (lost update, write skew possible unless you use atomic updates, `FOR UPDATE`,
@@ -465,6 +469,8 @@ hot rows: 2PL falls to 700 (24% of attempts aborted, 40% of client time blocked,
 SI and SSI keep ~1,050 (21–22% aborted, 5% blocked); READ COMMITTED leads with 1,270 **and silently
 loses 15.8% of its increments** (45% at 5 rows). READ COMMITTED with `SELECT ... FOR UPDATE`
 (dashed) is correct and fast (1,215): when you know which rows you will write, lock them first.
+(The figure is one seeded run; `python databases/contention.py` averages two seeds, so its table
+reads 715 / 1,046 / 1,266 / 1,210 for the same cells: same shape, numbers within ~2%.)
 
 | Strategy | Fails by | Best when | Example |
 |---|---|---|---|
@@ -522,8 +528,8 @@ connections for P(wait) < 1%, not 5,000.
 **PgBouncer** (or RDS Proxy, pgcat) multiplexes clients onto a small server pool: *session* mode
 (one server connection per client), *transaction* mode (lent per transaction: the 5,000 → 19
 above), *statement* mode. Transaction mode breaks session state: `SET`, session advisory locks,
-`LISTEN`/`NOTIFY`, temp tables, and in older PgBouncer versions protocol-level prepared
-statements; give such workloads a small separate session pool. A widely quoted starting point for
+`LISTEN`/`NOTIFY`, temp tables, and, before PgBouncer 1.21 (2023, `max_prepared_statements`),
+protocol-level prepared statements; give such workloads a small separate session pool. A widely quoted starting point for
 the database-side pool (HikariCP's pool-sizing notes) is `2 × cores + effective spindles`: a few
 dozen, far below the thousands people configure.
 
@@ -555,6 +561,22 @@ dozen, far below the thousands people configure.
 between phases, which is why Spanner and CockroachDB run participants on consensus groups. Across
 services prefer sagas ([`../architecture/`](../architecture/)); details in
 [`../consensus/`](../consensus/).
+
+**Dual writes and the transactional outbox.** "Update the row, then publish an event / update the
+cache / index the search engine" is a distributed transaction in disguise: a crash between the two
+calls, or two writers interleaving them in different orders, leaves the copies permanently
+different, and no isolation level can help because the second system is outside the transaction.
+Write the event into an `outbox` table *in the same transaction* as the business row, and let a
+relay or change-data-capture reader of the WAL/binlog (Debezium-style) publish it at least once;
+consumers deduplicate by event id. The database log is then the single source of order for every
+derived store ([`../messaging/`](../messaging/), cache invalidation in
+[`../caching/`](../caching/) section 8).
+
+**Backups are part of the design.** Replicas copy mistakes instantly (`DELETE` without `WHERE`
+replicates in milliseconds), so durability against operator error needs base backups plus
+archived WAL for point-in-time recovery: RPO = the WAL archiving lag (seconds), RTO = restore time
+of the base backup plus WAL replay (hours for multi-TB databases, which is itself a reason to
+shard). A backup you have not restored recently is a hypothesis; drill it.
 
 ```mermaid
 flowchart TD
@@ -931,7 +953,8 @@ Answer each one out loud in under two minutes, then open the answer.
 1. **Break first-updater-wins.** In `mvcc.py`, `MVCCStore._lock_for_write`, delete the
    `if tx.level in FIRST_UPDATER_WINS:` block and run `transactions_check.py`. Predict first. You
    should see the SI column report 8 anomalies (even `UPDATE x = x + 1` loses updates), "SI keeps
-   every committed increment" fail (1,770 increments, final sum 1,178), and, subtly, SSI still
+   every committed increment" fail (1,770 increments, final sum 1,178), "READ COMMITTED: more
+   anomalies than SNAPSHOT" fail (SI now breaks 166 of 250 histories), and, subtly, SSI still
    catch the scripted lost update (rw edges) but allow 20 non-serializable random histories: blind
    write-write conflicts are not rw-antidependencies.
 2. **Break predicate tracking.** In `MVCCStore._note_write`, drop the `range_readers` union. The SSI

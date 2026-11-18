@@ -159,6 +159,7 @@ t=31 receive -> [('send welcome email', 1), ('resize photo 17', 2)] (visibility 
      delete email -> True
 t=62 receive -> [('resize photo 17', 3)]
 t=93 receive -> []
+t=124 receive -> []
      DLQ now holds: ['resize photo 17']
 ```
 
@@ -225,7 +226,8 @@ default) so slow consumers see the delete. The check replays 40 random compacted
 10% tombstones, 15,277 records removed in total) against a brute-force "last value per key"
 dictionary: equal every time. A compacted topic is a **table**: replay it and you rebuild the state
 of every key. Kafka keeps consumer-group offsets in one (`__consumer_offsets`), Kafka Streams backs
-state stores with compacted changelogs, and CDC topics are often compacted (Shopify, section 18).
+state stores with compacted changelogs, and CDC topics are often compacted (Debezium keys each
+change by primary key, so the compacted topic is a replica of the table).
 
 **Why a log is fast:** sequential appends, recent reads from the page cache, `sendfile`
 zero-copy, compressed **batches** end to end (section 15).
@@ -320,9 +322,9 @@ a lost local cache, and possibly a state store to rebuild.
 rebalance: a stop-the-world pause even if one partition moves. **Cooperative** rebalancing
 (KIP-429, `CooperativeStickyAssignor`) revokes only the partitions that move. **Static membership**
 (KIP-345, `group.instance.id`) lets a restarting member rejoin within the session timeout without
-any rebalance, which matters for rolling deploys. The newer protocol (KIP-848) moves assignment to
-the broker. A group never uses more members than partitions: the 13th consumer of 12 partitions
-idles (section 7).
+any rebalance, which matters for rolling deploys. The newer protocol (KIP-848, generally available
+for consumers in Kafka 4.0) moves assignment to the broker and makes rebalances incremental. A group
+never uses more members than partitions: the 13th consumer of 12 partitions idles (section 7).
 
 ## 7. Consumer lag, backpressure and the insurmountable backlog
 
@@ -447,9 +449,10 @@ read only below it.
 
 The ISR is a **dynamic quorum**: rather than a fixed majority (Raft,
 [`../consensus/`](../consensus/)), the leader waits for whoever is in sync and evicts a slow
-follower after the lag timeout. With RF = 3 committed data survives the loss of 2 replicas, where a
-3-node majority quorum guarantees it through 1; the price is that the ISR can shrink to the leader
-alone, which `min.insync.replicas` guards against.
+follower after the lag timeout. While the ISR is full (RF = 3), a committed record is on all three
+replicas and survives losing any two, where a 3-node majority quorum guarantees only one; but the
+ISR can shrink to the leader alone, and then the guarantee is only as strong as
+`min.insync.replicas` (committed data survives losing `min.insync.replicas − 1` replicas).
 
 | `acks` | The leader replies when | Can an acknowledged write be lost? |
 |---|---|---|
@@ -505,7 +508,8 @@ the only ISR member and is elected: **5 of 5 acknowledged writes lost**. With mi
 writes are refused and nothing acknowledged is lost. Hence the standard durable configuration,
 **RF 3, min.insync.replicas 2, acks=all, unclean election off**: it survives one broker or zone
 loss without data loss *and* keeps accepting writes. Since Kafka 3.0 producers default to
-`acks=all` with idempotence (KIP-679).
+`acks=all` with idempotence (KIP-679; a config-validation bug left idempotence off by default in
+3.0.0 and 3.1.0, fixed in 3.0.1, 3.1.1 and 3.2.0, so check the client version).
 
 **The controller** that runs elections and owns the ISR was ZooKeeper-based; since KIP-500 it is a
 Raft metadata quorum inside Kafka (**KRaft**), and Kafka 4.0 removed ZooKeeper. Consensus sits
@@ -708,6 +712,15 @@ can read new data; upgrade producers first), **full** (both). The safe moves: ad
 with defaults; never rename, re-type or reuse a field (in Protobuf never reuse a field number).
 Breaking change? Publish a new topic (`orders.v2`) and dual-publish during the migration.
 
+**Large payloads: the claim check.** Brokers are built for small messages: Kafka rejects records
+over about 1 MB by default (`message.max.bytes`), SQS caps a message at 1 MiB (256 KiB before
+August 2025), and a few large records inflate batches, replication and consumer memory for
+everyone. Store the payload in object
+storage ([`../blob_storage/`](../blob_storage/)) under a content hash and send only the pointer plus
+the metadata consumers filter on. The object must be written *before* the event is published (or
+consumers dereference a missing key), and its lifetime must exceed the topic's retention plus the
+slowest consumer's lag. Shopify's CDC pipeline does exactly this for oversized rows (section 18).
+
 ## 15. Throughput and latency: batching, linger and the end-to-end path
 
 **The problem.** Every request to a broker pays a fixed cost: a network round trip, request
@@ -775,6 +788,19 @@ prices: 54.4 TB on block storage at about \$0.08 per GB-month is about \$4,350/m
 object storage, only one copy of each closed segment is kept (the object store replicates
 internally), about 18.1 TB at \$0.023 per GB-month, or roughly \$420/month. Broker count, not
 bytes, then becomes the lever.
+
+**Across regions.** A Kafka cluster lives in one region (stretching one cluster puts a cross-region
+round trip in every acks=all write, [`../consensus/`](../consensus/) section 10). Multi-region means
+*several clusters plus asynchronous replication* (MirrorMaker 2, Confluent Replicator or Cluster
+Linking, Uber's uReplicator), with three consequences you must say out loud: (1) **offsets differ
+between clusters**, so failing a consumer over needs an offset translation (MirrorMaker 2 emits
+checkpoints mapping source to target offsets) or a replay from a timestamp, with duplicates either
+way; (2) **async replication means RPO > 0**: records acknowledged in the lost region but not yet
+mirrored are gone or late; (3) **topologies**: *active/passive* (consume in one region, fail over
+with translated offsets) or *aggregate* clusters (every region's regional cluster is mirrored into
+an aggregate cluster in each region, so consumers see all events; Uber's design, with an offset
+sync service for active/passive consumers). Mirror loops in active/active setups are avoided by
+prefixing topic names with the source cluster.
 
 ## 17. Choosing a broker
 
@@ -844,8 +870,11 @@ A managed service with fewer features usually beats a self-run cluster nobody un
 - **Problem:** query-based extraction missed deletes and intermediate states and loaded the
   production databases.
 - **What they did:** Debezium on Kafka Connect, one connector per shard, reading the binlog
-  (section 12's `CdcRelay`), keyed by primary key into compacted topics (section 4). The post
-  reports p99 under 10 s from MySQL insert to Kafka and hundreds of terabytes of CDC data.
+  (section 12's `CdcRelay`); a Kafka Streams job merges the per-shard streams into one topic per
+  logical table, keyed by primary key. Records over Kafka's 1 MB default are compressed or, if still
+  too big, stored in object storage with a pointer in Kafka (the claim check, section 14). The post
+  reports p99 under 10 s from MySQL insert to Kafka, 400+ TB of CDC data, and about 65,000
+  records/s on average over Black Friday 2020 (peaks near 100,000).
 - **Trade-off:** a connector fleet and binlog retention to run; consumers coupled to table
   schemas unless an outbox or translation layer hides them.
 - **Lesson for your interviews:** "CDC reads the commit log, so it sees every committed change in
@@ -871,8 +900,10 @@ A managed service with fewer features usually beats a self-run cluster nobody un
 - **Problem:** the earlier batch pipeline to S3 had up to ~10 minutes of latency.
 - **What they did:** "fronting" Kafka clusters ingest everything; a router forwards streams to S3,
   Elasticsearch and consumer-side Kafka clusters (fan-out by copying, section 14). The fronting
-  tier deliberately ran `acks=1` with unclean leader election *enabled*, accepting a measured daily
-  loss rate under 0.01% because lossless delivery at that volume was judged cost-prohibitive.
+  tier deliberately ran replication factor 2, `acks=1` and unclean leader election *enabled*,
+  accepting a measured daily loss rate under 0.01% because lossless delivery at that volume was
+  judged cost-prohibitive. Instead of perfect replication they kept a cold-standby fronting
+  cluster per cluster (replication factor 1, its own ZooKeeper) to fail producers over to.
 - **Trade-off:** many clusters and a routing layer; a small, monitored data loss (section 9).
 - **Lesson for your interviews:** "Choose durability per tier: telemetry may trade a measured loss
   rate for availability; payments may not."
@@ -1161,7 +1192,8 @@ Answer each one out loud in under two minutes, then open the answer.
   ([aws.amazon.com/builders-library](https://aws.amazon.com/builders-library/)).
 - *Scaling Slack's Job Queue*, Slack Engineering, 2017.
 - Amir Abu Shareb, *Delivering Billions of Messages Exactly Once*, Segment, 2017.
-- *Building Reliable Reprocessing and Dead Letter Queues with Apache Kafka*, Uber Engineering, 2018.
+- *Building Reliable Reprocessing and Dead Letter Queues with Apache Kafka*, Uber Engineering, 2018;
+  *Disaster Recovery for Multi-Region Kafka at Uber*, Uber Engineering, 2020.
 - *Evolution of the Netflix Data Pipeline* and *Kafka Inside Keystone Pipeline*, Netflix
   Technology Blog, 2016.
 - *Capturing Every Change From Shopify's Sharded Monolith*, Shopify Engineering, 2021.

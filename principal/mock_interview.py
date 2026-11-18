@@ -105,12 +105,12 @@ PHASES = [
      "asking 15 questions; or none, and solving a different problem"),
     ("Estimate & SLOs", 4, 5,
      "QPS avg/peak, storage, bandwidth; the latency/availability/durability targets",
-     "\"Peak reads are ~70k/s and writes ~3.5k/s, so this is read-heavy by 20:1; that says "
-     "cache and precompute.\"",
+     "for a news feed: \"Peak reads are ~70k/s and writes ~3.5k/s, so this is read-heavy by 20:1; "
+     "that says cache and precompute.\"",
      "estimating numbers you never use again"),
     ("API & data model", 6, 8,
      "the 3-5 calls that matter, the core entities, keys and access patterns",
-     "\"The access pattern 'latest 50 posts for a user' decides the partition key.\"",
+     "for a news feed: \"The access pattern 'latest 50 posts for a user' decides the partition key.\"",
      "designing 20 endpoints; picking a database before stating access patterns"),
     ("High-level design", 10, 12,
      "a working end-to-end design for the core flows; walk one request through it",

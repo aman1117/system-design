@@ -281,6 +281,15 @@ produce attempts while the ISR is short vs 0.7% with 1: the price of surviving a
 **Choice:** RF 3 across AZs, acks=all, min ISR 2, unclean election off. One broker or AZ can be
 lost with no acknowledged loss and no produce outage; losing two AZs stops produce, by design.
 
+**The tail-latency cost of ISR.** acks=all waits for *every* ISR member, not a majority, so produce
+latency tracks the slowest in-sync follower. A follower that is slow but not stopped (a GC pause,
+a degraded disk) stays in the ISR until it falls `replica.lag.time.max.ms` behind (30 s by default
+since Kafka 2.5), and for those seconds every acks=all produce to its partitions pays its delay:
+the p99 SLO burns while nothing is "down". A majority quorum (Raft, Redpanda) commits on the
+fastest 2 of 3 and hides one slow replica, the hedging argument of [`reliability`](../reliability/)
+section 11 applied to replication. With ISR, alert on per-follower fetch latency and keep the lag
+threshold as low as false ISR shrinks allow.
+
 ### 6.3 Delivery semantics and exactly-once
 
 | Option | How it works | Pros | Cons | Use when |

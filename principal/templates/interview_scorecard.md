@@ -12,15 +12,15 @@ inserts/s at minute 14" is useful; "good trade-offs" is not.
 Anchors: **1** missed or needed rescue · **2** adequate with prompting · **3** solid without
 prompting · **4** insightful: changed the framing of the problem.
 
-| # | Signal | Score (1–4) | Evidence (minute: what happened) | Staff bar | Principal bar |
-|---|---|---|---|---|---|
-| 1 | Scope & requirements | | | 3 | 4 |
-| 2 | Handling ambiguity | | | 3 | 4 |
-| 3 | Trade-offs | | | 3 | 4 |
-| 4 | Technical depth | | | 3 | 3 |
-| 5 | Communication | | | 3 | 4 |
-| 6 | Drive / ownership of the clock | | | 3 | 4 |
-| 7 | Operability & cost | | | 3 | 4 |
+| # | Signal | Score (1–4) | Evidence (minute: what happened) | Senior bar | Staff bar | Principal bar |
+|---|---|---|---|---|---|---|
+| 1 | Scope & requirements | | | 3 | 3 | 4 |
+| 2 | Handling ambiguity | | | 2 | 3 | 4 |
+| 3 | Trade-offs | | | 2 | 3 | 4 |
+| 4 | Technical depth | | | 3 | 3 | 3 |
+| 5 | Communication | | | 3 | 3 | 4 |
+| 6 | Drive / ownership of the clock | | | 2 | 3 | 4 |
+| 7 | Operability & cost | | | 2 | 3 | 4 |
 
 ## Time check
 

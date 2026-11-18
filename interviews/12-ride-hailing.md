@@ -189,7 +189,16 @@ CREATE TABLE driver_state (
 
 The partial unique index makes "one active ride per rider" a database fact, not racy code. Both
 tables are partitioned by `city_id`: assigning driver X to ride R touches two rows in one city shard,
-a single-shard transaction with no 2PC.
+a single-shard transaction with no 2PC. Three consequences you should state before the interviewer
+does: (1) unique indexes are enforced **per shard** (Postgres even requires the partition key in
+every unique index of a partitioned table), so `one_active_ride` really means "per rider per city";
+that is acceptable because a rider requests where they physically are, and a global guard, if you
+want one, is a cheap `active_ride` row keyed by `rider_id` in a rider-sharded table. (2) Rider
+trip history ("my trips", across cities) is a **different partition key**: serve it from a
+rider-keyed copy built asynchronously from `ride-events`, not by scatter-gathering 300 city shards.
+(3) A driver whose trip ends in a neighbouring city has their `driver_state` row handed over to
+that city's shard when they go `AVAILABLE` there (one row move, at most a few per second per city
+pair), so dispatch never needs a cross-shard transaction.
 
 **Logs and derived data:** Kafka `driver-locations` (key `driver_id`, 3-day retention) and
 `ride-events` (the rides table's outbox, [`messaging/outbox.py`](../messaging/outbox.py)); history in
@@ -205,7 +214,7 @@ columnar files in object storage by `date/city`; `surge:{city}:{cell}` in a KV s
 | Offer / assign | driver_state + rides | city shard, conditional write | 600/s | strong, fenced |
 | Trip transitions | rides | ride_id + version | 4.6k/s | strong |
 | Live position to rider | gateway subscription | ride_id | 139k/s | best effort |
-| Rider trip history | rides index (rider_id, requested_at) | keyset cursor | low | replica OK |
+| Rider trip history | rider-keyed history store (from `ride-events`) | (rider_id, requested_at), keyset cursor | low | seconds-stale OK |
 
 ## 5. High-level design
 

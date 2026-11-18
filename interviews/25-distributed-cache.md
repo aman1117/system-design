@@ -45,7 +45,7 @@ tier; hot-key protection built into the client.
 
 | Property | Target |
 |---|---|
-| Latency (≤ 1 KB values, same AZ) | p50 < 300 µs, p99 < 1 ms at the client |
+| Latency (≤ 1 KB values) | p50 < 300 µs, p99 < 1 ms at the client for AZ-local reads; p99 < 2 ms for reads that must cross an AZ (the tail pool in section 6.2, ~13% of gets) |
 | Throughput | 10 M ops/s peak (90% gets), scaling to 100 M |
 | Hit ratio | ≥ 95% for tier-1 tenants (their databases are sized for it) |
 | Availability | 99.99% for the get path; a node loss must not overload a database |
@@ -263,7 +263,7 @@ $\alpha \approx 0.9$ cost table in [`caching/`](../caching/) section 12):
 |---|---|---|---|---|---|---|
 | A. One copy, AZ-unaware | 110 | 63,800 | 2/3 x 12.8 PB x \$0.02 = 171,000 | 2/3 x 0.78 PB x \$0.02 = 10,400 | **~245,000** | 7.7x |
 | B. Full copy per AZ | 330 | 191,400 | 0 | 2 x 0.78 PB x \$0.02 = 31,200 | **~223,000** | ~1x |
-| C. Hot 20% per AZ + tail once | 110 + 2 x 22 = 154 | 89,300 | 0.2 x 2/3 x 12.8 PB x \$0.02 = 34,100 | ~27,000 | **~150,000** | ~2.3x |
+| C. Hot 20% per AZ + tail once | 110 + 2 x 22 = 154 | 89,300 | 0.2 x 2/3 x 12.8 PB x \$0.02 = 34,100 | (0.8 x 2 + 0.2 x 2/3) x 0.78 PB x \$0.02 = 27,000 (writes skew hot, like reads) | **~150,000** | ~2.3x |
 
 The surprise is column four: in topology A, **cross-zone bandwidth costs 2.7x the RAM**. C is
 40% cheaper than A and keeps 80% of reads local (lower latency too). Its AZ-loss impact,
@@ -273,8 +273,9 @@ database headroom planned for it. Choose B for tenants whose databases cannot ta
 **Never let a failed node come back with its old data.** While node X was out, deletes for its
 keys went to the gutter or nowhere; if X rejoins with its memory intact, it serves values that
 were invalidated during its absence. A rejoining node starts empty (or bumps an epoch that
-invalidates its contents). Facebook chose a gutter pool over rehashing for related reasons:
-rehashing moves hot keys onto a neighbour and can cascade.
+invalidates its contents); Slack's cache control plane flushes rejoining memcached nodes for exactly
+this reason. Facebook chose a gutter pool over rehashing for related reasons: rehashing moves hot
+keys onto a neighbour and can cascade.
 
 ### 6.3 The consistency contract
 
@@ -393,7 +394,7 @@ wire protocol compatible throughout: protocol compatibility is what lets you swa
 
 | SLI | SLO / alert |
 |---|---|
-| Get latency at the client, per tenant and AZ | p99 < 1 ms |
+| Get latency at the client, per tenant and AZ, split local vs cross-AZ | p99 < 1 ms local, < 2 ms cross-AZ |
 | Error + timeout rate per tenant | < 0.01% |
 | **Hit ratio per tenant** | Alert on a drop of > 3 points in 5 min: the database is about to feel it |
 | Database read rate attributable to misses | Alert relative to the database's capacity plan |
@@ -453,6 +454,10 @@ roughly 20x larger.
 5. **Own the protocol, not the engine.** Licenses change (Redis in 2024, which led to the Valkey
    fork) and engines improve; a stable wire protocol and client library let you swap engines
    without migrating 200 services.
+6. **Misses are not equal.** A 1-point hit-ratio drop is harmless for a primary-key lookup and fatal
+   for a key whose fill is a scatter query over every shard (Slack, 2-22-22). Weight the hit-ratio
+   SLI by miss cost per key class, and make tenants declare the fill cost of expensive keys so
+   resharding, restarts and gutter TTLs protect those first.
 
 ## 13. Common mistakes and red flags
 
@@ -564,7 +569,7 @@ roughly 20x larger.
     From its hit-ratio curve (Mattson stack distances over a sampled trace give every size at
     once) and the break-even rule: add memory while the database cost saved per GB exceeds the RAM
     cost per GB. The knee of the curve is usually far below "cache everything"; in the caching
-    module's model the optimum is ~20–30% of the catalogue.
+    module's model the total cost is flat between ~20% and 40% of the catalogue.
 
     </details>
 
@@ -581,7 +586,7 @@ roughly 20x larger.
 - **Meta CacheLib:** Berg et al., *The CacheLib Caching Engine: Design and Experiences at Scale*,
   USENIX OSDI 2020: a hybrid DRAM + flash caching library behind many Meta caches.
 - **Netflix EVCache:** *Announcing EVCache* (Netflix Tech Blog, 2013) and *Evolution of Application
-  Data Caching: From RAM to SSD* (2016): a copy per availability zone with local reads, and an
+  Data Caching: From RAM to SSD* (2018): a copy per availability zone with local reads, and an
   SSD-backed tier for capacity.
 - **Twitter:** Twemproxy (a memcached/Redis proxy) and Pelikan; Yang, Yue and Rashmi, *A large
   scale analysis of hundreds of in-memory cache clusters at Twitter*, OSDI 2020; *Segcache*, NSDI
@@ -591,8 +596,12 @@ roughly 20x larger.
   2024): the fork created after Redis changed its license.
 - **Consistent hashing:** Karger et al., *Consistent Hashing and Random Trees*, STOC 1997.
 - **Outages:** Facebook, *More Details on Today's Outage* (September 2010): a cache-repair feedback
-  loop that overwhelmed the databases. Slack, *Slack's Incident on 2-22-22* (2022): a rolling
-  restart of infrastructure agents removed many cache nodes at once, and the resulting misses
-  overloaded the database tier; recovery required throttling traffic while the cache refilled.
+  loop that overwhelmed the databases. Slack, *Slack's Incident on 2-22-22* (2022): a Consul agent
+  upgrade restarted agents one by one on 25% of the fleet at daily peak; each restart deregistered a
+  memcached node, which the cache control plane replaced with an empty spare (rejoining nodes are
+  flushed, the rule of 6.2). The falling hit rate exposed an expensive query that, on a miss, had to
+  scatter to every shard of a user-sharded Vitess keyspace; the database tier overloaded and
+  recovery required throttling client boots while the cache refilled. Lesson: a "safe", slow
+  rolling change is still a hit-ratio change, and the cost of a miss is not uniform.
 - **Amazon Builders' Library:** *Caching challenges and strategies*: caches as modal
   dependencies, cold-cache load testing, request coalescing.

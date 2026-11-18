@@ -467,6 +467,20 @@ flowchart LR
 - **Features** for later stages (per-field BM25, freshness, popularity, CTR, distance,
   personalization) are often the real latency cost, hence the shrinking candidate counts.
 
+**Vector retrieval in numbers.** A 768-dimension float32 embedding is 3 KB, so 100 million
+documents are ~300 GB of raw vectors, and exact search costs
+$10^8 \times 768 \approx 7.7 \times 10^{10}$ multiply-adds per query: approximate
+nearest-neighbour (ANN) indexes trade recall for speed. **HNSW** (a layered proximity graph)
+typically reaches 95–99% recall@10 in milliseconds but keeps every vector plus up to $2M$
+neighbour ids per node in RAM ($M$, typically 16–64, is the graph degree), and its `ef_search`
+knob trades recall for latency; **IVF-PQ** clusters the vectors and compresses each to tens of
+bytes with product quantization (64 B instead of 3 KB with 64 one-byte codes), then re-ranks a
+shortlist with the full vectors. Three traps interviewers probe: a filter ("in stock, in my
+country") applied *after* ANN can return far fewer than $k$ results, so the index must filter
+during traversal or pre-filter; an embedding-model upgrade re-embeds the whole corpus (a reindex
+with the alias swap below); and recall must be *measured* against exact brute force on a sample,
+exactly like every check in this module.
+
 **The indexing pipeline.** The source of truth is usually a database; the index is a derived,
 eventually consistent copy. Never dual-write from the application (a crash between the two
 writes leaves them inconsistent forever). Use change data capture:
@@ -1195,8 +1209,8 @@ Answer each one out loud in under two minutes, then open the answer.
 24. Derive the cell-change rate for a driver moving $s$ per update in cells of size $c$.
     <details><summary>Answer</summary>
 
-    $P = E[s|\cos\theta|/c + s|\sin\theta|/c - s^2|\cos\theta\sin\theta|/c^2] = 4s/(\pi c) -
-    s^2/(\pi c^2)$: 0.100 for 40 m in 500 m cells (simulated 0.101).
+    $P = E[s|\cos\theta|/c + s|\sin\theta|/c - s^2|\cos\theta\sin\theta|/c^2]$
+    $= 4s/(\pi c) - s^2/(\pi c^2)$: 0.100 for 40 m in 500 m cells (simulated 0.101).
 
     </details>
 25. (Principal) Pricing uses H3, dispatch uses geohash and analytics uses zip codes. What do

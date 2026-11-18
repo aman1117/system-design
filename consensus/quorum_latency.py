@@ -67,7 +67,8 @@ PLACEMENTS: Dict[str, List[str]] = {
 
 
 def commit_latency(leader: str, replicas: List[str], fsync=0.0) -> float:
-    """Closed form: the leader's own fsync runs in parallel with the followers' round trips."""
+    """Closed form: the leader's own fsync runs in parallel with the followers' round trips.
+    `replicas[0]` must be the leader's own location; the rest are its followers."""
     majority = len(replicas) // 2 + 1
     times = sorted([fsync] + [rtt(leader, r) + fsync for r in replicas[1:]])
     return times[majority - 1]

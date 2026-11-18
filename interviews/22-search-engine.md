@@ -74,7 +74,7 @@ language, flags, engagement counters) ≈ **~200 B**.
 
 **Archive.** Sealed segments are recompressed with delta + bit packing (the 3.4–4.4x of
 [`search_geo/inverted_index.py`](../search_geo/inverted_index.py)): ~60 B per post.
-$10^{12} \times 60 \text{ B} = 60$ TB per replica; at ~1.1 TB usable per 1.875 TB NVMe node,
+$10^{12} \times 60 \text{ B} = 60$ TB per replica; at ~1.1 TB usable per ~1.9 TB NVMe node (headroom for merges and reloads),
 **~55 nodes per replica**.
 
 **Queries**
@@ -154,7 +154,7 @@ message ShardHit   { fixed64 post_id = 1; float cheap_score = 2; bytes features 
 | Structure | Where | Key / partition | Contents |
 |---|---|---|---|
 | Post store (source of truth) | Distributed KV, outside this design | `post_id` | text, author, metadata |
-| Real-time segment | RAM on real-time shard; shard = hash(post_id) mod 16 | ~16M docs per segment (a few hours) | term → postings (newest first), positions, per-doc forward arrays |
+| Real-time segment | RAM on real-time shard; shard = hash(post_id) mod 16 | ~16M docs per segment (~12 h of one shard's posts at the average rate) | term → postings (newest first), positions, per-doc forward arrays |
 | Archive segment | NVMe on archive shards; files in object storage | (time range, hash bucket) | bit-packed postings, skip data, block-max scores |
 | Author filter set | RAM on every shard | `author_id` | suspended, protected, deleted authors |
 | Tombstone bitmap | RAM per segment | local doc id | deleted posts |
@@ -303,10 +303,13 @@ re-encoded with delta + bit packing, block-max scores computed): the
 
 ### 6.3 Query execution: early termination and the fan-out tail
 
-**Latest queries terminate early.** Postings are newest-first, so a shard reads until it has
-k matches newer than the cursor. For a term in 1% of posts and k = 20, that is ~2,000 postings
-per shard, not the whole list. A query for `the` (stop words are kept for phrases) stops after
-~20 postings. Cost is proportional to $k / \text{selectivity}$, independent of index size.
+**Latest queries terminate early.** Postings are newest-first, so a shard walks backwards in time
+until it has k matches older than the cursor. For a query matching 1% of posts and k = 20, the
+shard covers only the newest ~2,000 posts' worth of time (about a second of one shard's peak
+ingest): a single-term query reads exactly 20 postings, an AND reads each term's postings inside
+that window. A query for `the` (stop words are kept for phrases) stops after ~20 postings. Cost is
+proportional to $k / \text{selectivity}$, independent of index size; the expensive Latest queries
+are the rare-match ones, which may scan back days and touch the archive.
 
 **Top queries skip with WAND.** Each term's (or each block's) maximum score contribution lets
 the shard skip documents that cannot enter the current top k. The module's `top_k_wand` fully
@@ -335,6 +338,15 @@ results cache whose entries are **viewer-independent** (blocks, mutes and countr
 applied after the cache, so one entry serves everyone). Request coalescing in the cache
 ([`caching/stampede.py`](../caching/stampede.py)) stops a trending query from stampeding all
 shards when its entry expires.
+
+**The cache must not break the freshness and deletion SLOs.** A 60 s TTL on a Latest page would
+make a 2 s indexing pipeline look like a 60 s one, and could serve a deleted post for a minute.
+Two rules fix both: (1) hydration and the visibility filter run on **every** response, cache hits
+included, so a deleted post leaves cached pages at serve time, not at TTL expiry; (2) a cached
+Latest entry is refreshed **incrementally**: on a hit older than ~2 s, the blender fans out a
+`since_id` query (posts newer than the entry's newest id), which terminates after a handful of
+postings, and prepends the delta (still a 16-way fan-out, but a nearly free one per shard). Top
+entries can keep 30–60 s TTLs because their ranking moves slowly.
 
 ### 6.4 Ranking for Top
 
@@ -441,7 +453,7 @@ Approximate on-demand list prices; reserved capacity lowers compute 30–40%.
 | Component | Arithmetic | \$/month |
 |---|---|---|
 | Real-time tier | 96 × \$1.00/h (16 vCPU, 128 GB) × 730 | ~70,000 |
-| Archive tier | 2 replicas × 55 nodes × \$0.69/h (8 vCPU, 1.875 TB NVMe) × 730 | ~55,400 |
+| Archive tier | 2 replicas × 55 nodes × \$0.69/h (8 vCPU, ~1.9 TB NVMe) × 730 | ~55,400 |
 | Rankers | ~16 × \$0.68/h × 730 | ~7,900 |
 | Frontend, blender, results cache | ~16 nodes | ~6,000 |
 | Ingesters + Kafka | ~6 nodes + small cluster | ~6,000 |
@@ -477,6 +489,13 @@ replica plus rebuild-from-object-storage for rarely queried old slices).
 - **What not to build:** below roughly a billion documents or without a seconds-level
   freshness requirement, Elasticsearch/OpenSearch with time-based indexes and aliases does all
   of this; build custom only when freshness or cost at scale demands it.
+- **Time tiering makes resharding free.** Because every segment is a time range that ages out of
+  the RAM tier in 7 days, changing the shard count means "new segments use 24 shards" and waiting
+  a week; nothing is migrated. Hash-by-id without tiers would force a live re-split of 700 GB of
+  RAM-resident index under 29k writes/s.
+- **Caches and SLOs interact.** A results cache can silently violate the freshness and deletion
+  SLOs it sits in front of; the principal answer applies visibility on every hit and refreshes
+  Latest entries with a `since_id` delta instead of trusting a TTL (6.3).
 
 ## 13. Common mistakes and red flags
 
@@ -585,8 +604,8 @@ replica plus rebuild-from-object-storage for rarely queried old slices).
   offline and served alongside the in-memory real-time index: the two tiers of section 5.
 - **Brin and Page, *The Anatomy of a Large-Scale Hypertextual Web Search Engine* (WWW 1998)**
   and **J. Dean, *Challenges in Building Large-Scale Information Retrieval Systems* (WSDM 2009
-  keynote):** early term-partitioned barrels, the later move to document-partitioned in-memory
-  serving and faster integer codes.
+  keynote):** early Google's term-range "barrels", the later move to document-partitioned
+  in-memory serving and faster integer codes.
 - **Barroso, Dean and Hölzle, *Web Search for a Planet: The Google Cluster Architecture* (IEEE
   Micro, 2003):** replicated, document-partitioned index serving on commodity machines.
 - **Dean and Barroso, *The Tail at Scale* (CACM 2013):** hedged and tied requests for fan-out.

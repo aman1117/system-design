@@ -50,7 +50,7 @@ time); an RPC endpoint for clients that cannot embed the library.
 | Order | Monotonic per generator; k-sorted across the fleet within clock skew (~10 ms) |
 | Throughput | 700,000/s fleet peak; bursts of 100,000/s from one process |
 | Latency | < 1 µs embedded; < 1 ms p99 over RPC |
-| Availability | Generation has no runtime dependency on any central service (it blocks every write in the company) |
+| Availability | No network call per ID, and generation survives a coordination-store outage of at least 30 s (an etcd leader election alone takes seconds): an ID outage blocks every write in the company |
 | Lifetime | ≥ 50 years from the epoch |
 
 **Out of scope:** gap-free business sequences (section 14 covers them briefly), secret tokens.
@@ -68,7 +68,7 @@ events), peak 3x, event spikes 10x; 4,500 write-path processes across 3 regions 
 - **Region:** 3 bits = 8 regions.
 - **Total:** $41 + 3 + 12 + 7 = 63$ bits plus the sign bit. Capacity: $8 \times 4{,}096 \times 128{,}000 = 4.2 \times 10^9$ IDs/s, 6,000x the peak.
 - **64 vs 128 bits:** each ID is stored ~4 times (primary key plus ~3 foreign keys/indexes). 8 extra bytes x 4 x $2 \times 10^{10}$/day = 640 GB/day = **234 TB/year** of extra storage before compression, and the same ratio in buffer-pool RAM for indexes.
-- **Coordination load:** each process renews its worker-id reservation once per second: 1,500 small etcd writes/s per region (section 6.3). Generating IDs needs no coordination at all.
+- **Coordination load:** each process extends its worker-id reservation every 10 s: 150 small etcd writes/s per region (section 6.3). Generating IDs needs no coordination at all.
 - **If built as a service instead:** 694,000 IDs/s in batches of 100 = 6,940 RPC/s: a handful of instances, but every write in the company now has a network dependency.
 
 **So what.** Throughput is a non-issue: the default 12-bit sequence (4,096/ms) is 40x more than any
@@ -121,22 +121,22 @@ The generator has almost no data; the coordination state is tiny and lives in a 
 ```text
 /idgen/config                      -> {epoch_ms: 1767225600000, layout: "41-3-12-7", version: 1}
 /idgen/r2/owner/1234               -> {host, pid, started_at}            attached to an etcd lease (TTL 30 s)
-/idgen/r2/hwm/1234                 -> {reserved_until_ms: 1795003202000}  durable, no lease
+/idgen/r2/hwm/1234                 -> {reserved_until_ms: 1795003261501}  durable, no lease
 ```
 
 | Access pattern | Rate | Key | Notes |
 |---|---|---|---|
 | Generate an ID | 694,000/s fleet | none (in memory) | No I/O |
-| Acquire a worker id at startup | ~1/s per region (churn) | `/idgen/r2/owner/*` | Transaction: create-if-absent + read `hwm` |
-| Extend the reservation | 1,500/s per region | `/idgen/r2/hwm/{w}` | Transaction guarded by owning the lease |
+| Acquire a worker id at startup | ~1/s per region (churn) | `/idgen/r2/owner/*` | Transaction: pick the id with the oldest reservation, create-if-absent + read `hwm` |
+| Extend the reservation | 150/s per region | `/idgen/r2/hwm/{w}` | Transaction guarded by owning the lease |
 | Read layout/epoch | at startup | `/idgen/config` | Immutable after launch |
 | Parse an ID | anywhere | none | Pure bit arithmetic |
 
 **Why a consensus store.** Worker-id ownership is mutual exclusion: two live owners of one id
 produce duplicates. That needs linearizable compare-and-set and leases, exactly what etcd and
 ZooKeeper provide ([`consensus/`](../consensus/)). It is off the generation path, so its
-latency and availability only matter at startup and every second for renewal, and a renewal
-outage of up to 2 seconds is invisible (section 6.3).
+latency and availability only matter at startup and every 10 s for renewal, and a renewal
+outage of up to ~50 seconds is invisible (section 6.3).
 
 **Bit layout (ours):**
 
@@ -157,8 +157,8 @@ flowchart LR
         DB[("Databases<br/>unique constraint on id")]
     end
     EDGE["Edge or non-JVM clients"] --> IDS
-    APP1 -- "startup + renew every 1 s" --> ETCD
-    APP2 -- "startup + renew every 1 s" --> ETCD
+    APP1 -- "startup + renew every 10 s" --> ETCD
+    APP2 -- "startup + renew every 10 s" --> ETCD
     IDS -- "startup + renew" --> ETCD
     TIME -.-> APP1
     TIME -.-> APP2
@@ -182,20 +182,20 @@ sequenceDiagram
     participant P as Process
     participant E as etcd
     participant C as Local clock
-    P->>E: txn create owner/1234 with lease if absent, read hwm/1234
+    P->>E: txn pick the worker id with the oldest reservation, 1234, create owner/1234 with lease, read hwm/1234
     E-->>P: ok, previous reserved_until 1795003201500
     P->>C: now
-    C-->>P: 1795003201200, behind the previous owner's reservation
-    P->>P: start logical time at 1795003201501, lead 301 ms, allowed
-    P->>E: txn if lease held, set hwm/1234 to now plus 2000
-    E-->>P: ok, reserved_until 1795003203200
+    C-->>P: 1795003201200, 300 ms behind that reservation, this clock is slow
+    P->>P: start logical time at max of now and 1795003201501, lead 301 ms, allowed
+    P->>E: txn if lease held, set hwm/1234 to start plus 60000
+    E-->>P: ok, reserved_until 1795003261501
     loop every request
         P->>P: next_id, no I/O
     end
-    loop every 1 s
-        P->>E: extend reserved_until to now plus 2000
+    loop every 10 s
+        P->>E: extend reserved_until to max of stored and now plus 60000
     end
-    Note over P,E: if renewals fail, issue only up to reserved_until, then refuse
+    Note over P,E: if renewals fail, issue only up to reserved_until, about 50 s of runway, then refuse
 ```
 
 ## 6. Deep dives
@@ -261,7 +261,7 @@ millisecond and sequence. This is the one piece of coordination you cannot remov
 | Derived from IP/MAC (Sonyflake default) | Low 16 bits of the private IP | Zero coordination | Collisions across VPCs, containers sharing an IP, reused IPs | One flat network, one process per IP |
 | ZooKeeper sequential/ephemeral node | Create an ephemeral node, take the number | Automatic | Ephemeral node vanishes on session loss while the process may still run | With fencing (below) |
 | etcd lease, naive | Own the id while the lease is alive | Automatic, linearizable | A paused process can outlive its lease; a new owner with a slow clock overlaps the old owner's timestamps | Never alone |
-| **etcd lease + time reservations** | The owner may only issue timestamps up to `reserved_until`, stored durably and extended every second; a new owner starts **after** the previous reservation | Uniqueness independent of clocks and pauses | ~1 write/s per process | **Our choice** |
+| **etcd lease + time reservations** | The owner may only issue timestamps up to `reserved_until`, stored durably and extended every 10 s; a new owner starts **after** the previous reservation | Uniqueness independent of clocks and pauses | One write per 10 s per process; a dead owner's id idles for one reservation period | **Our choice** |
 
 **Why the naive lease is unsafe.** Old owner A holds worker 1234, issued IDs at timestamps up to
 10:00:05.000 by its clock, then paused for 40 s (GC, VM freeze); its lease expired. New owner B
@@ -271,10 +271,10 @@ from two directions: clock skew and the zombie owner. This is the fencing proble
 [`consensus/lock.py`](../consensus/lock.py), and the fix is the same idea: a monotonic token,
 here **time itself as stored in etcd**.
 
-**Time reservations.** Owner A writes `hwm/1234 = reserved_until` (now + 2 s) every second, in a
+**Time reservations.** Owner A writes `hwm/1234 = reserved_until` (now + 60 s) every 10 s, in a
 transaction that succeeds only while A's lease is valid, and **never issues a timestamp greater
 than the last reservation it successfully wrote**. B, on acquiring 1234, reads `hwm/1234` and starts
-its logical time at `reserved_until + 1`, whatever its own clock says. Then:
+its logical time at `max(now, reserved_until + 1)`, whatever its own clock says. Then:
 
 - every ID A ever issues has timestamp $\le$ the stored `reserved_until`;
 - every ID B issues has timestamp $>$ it;
@@ -284,13 +284,19 @@ most up to its reservation, which B never overlaps. If A's renewal transaction c
 reply was lost, the stored value only grows, which keeps the inequality. Uniqueness now depends
 only on etcd's linearizability and a local comparison; clocks affect only **order**.
 
-**Costs.** 1,500 transactions/s per region (one per process per second), cheap for etcd. If etcd
-is unavailable, running processes keep issuing for up to 2 s, then refuse; to survive longer
-outages, reserve further ahead (10 s reservation renewed every 5 s), at the price that a new owner
-may start up to 10 s "in the future" relative to its wall clock. Processes that cannot reach etcd
-at startup cannot start generating: that is the static-stability trade-off to state explicitly.
-Worker ids are reusable immediately (the reservation makes reuse safe), so the pool only needs
-to exceed the peak number of live processes.
+**Sizing the reservation.** Its length is the coordination outage you survive: if etcd is
+unreachable, running processes keep issuing until `reserved_until`, then refuse. An etcd leader
+election alone takes seconds (the default election timeout is 1 s; a real failover takes
+several), so a 2 s reservation would turn every election into a region-wide write outage.
+Reserve 60 s ahead and renew every 10 s: 150 transactions/s per region, and any etcd outage
+shorter than ~50 s is invisible. The price of a long reservation is that a dead process's worker
+id stays unusable for up to a minute, so a new process **takes the id with the oldest
+reservation**: with 4,096 ids and ~1,500 live processes, that reservation has almost always
+passed, so the process starts at its own `now` instead of "in the future". If it has not passed
+yet, the new owner starts after it, which the 2 s lead bound of section 6.4 either allows or
+turns into a short wait. The pool must exceed the live processes plus those that died within
+the last reservation period (~60 per region at our churn). Processes that cannot reach etcd at
+startup cannot start generating: that is the static-stability trade-off to state explicitly.
 
 ### 6.4 Clocks that go backwards
 
@@ -389,7 +395,7 @@ compares smaller than old ones and can collide with them.
 |---|---|---|---|
 | Clock steps back < 2 s | Lead metric (ts − wall) | Logical clock continues; no waiting | Timestamps briefly ahead of real time |
 | Clock steps back > 2 s | Generator refusals | Refuse, alert, take the process out of rotation; fix time sync | Writes on that process fail over to others |
-| etcd unavailable | Renewal errors | Issue until `reserved_until`, then refuse; startup blocked | After 2 s, all generation in the region stops: reserve longer if etcd SLO demands |
+| etcd unavailable | Renewal errors | Issue until `reserved_until` (≥ 50 s of runway), then refuse; startup blocked | None for outages under ~50 s; beyond that, generation in the region stops: size the reservation from etcd's worst observed outage |
 | Process paused past its lease (GC, VM freeze) | Lease expiry | Time reservations keep the zombie's IDs disjoint from the new owner's | None |
 | Duplicate worker id via misconfiguration (two regions sharing a region code) | Unique-constraint violations | Region code in config validated against a registry at startup | Duplicates possible: this is why the DB constraint stays |
 | Hot process exhausts the sequence | Borrow rate metric | Borrowing up to the lead bound; more worker ids per process | Timestamps run ahead under sustained overload |
@@ -458,8 +464,11 @@ to keep indexes cached, is why large systems keep 64-bit keys.
 1. **Make uniqueness independent of clocks.** Clock skew and zombie processes are normal;
    if uniqueness depends on them, it will fail eventually. Reservations stored in a linearizable
    store reduce the clock to an ordering hint.
-2. **The most reliable ID service is no service.** An embedded library with second-scale
-   coordination removes a runtime dependency from every write path in the company.
+2. **The most reliable ID service is no service, and its residual dependency is sized, not
+   wished away.** An embedded library removes a network hop from every write path in the
+   company; what remains is reservation renewal, so the reservation length must exceed the
+   coordination store's worst outage (an election takes seconds). Taking the id with the oldest
+   reservation makes a long reservation free.
 3. **The layout is an API you can never change in place.** IDs escape into URLs, logs and partner
    systems; spend bits deliberately (region, version) and document the epoch.
 4. **Width is money.** At $2 \times 10^{10}$ IDs/day, 8 bytes per reference is hundreds of TB per year

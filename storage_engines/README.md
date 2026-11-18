@@ -304,10 +304,11 @@ one fsync of extra latency.
 ![Durability vs fsync policy](images/durability.png)
 
 **What to look at:** left, acknowledged writes lost per power cut (40 crashes per policy):
-0.0 with an fsync per write; 1.1 / 3.5 / 12.8 with an fsync every 4 / 16 / 64 writes (about
-half the window, as expected for a uniformly random crash point); 42 with a never-fsynced WAL;
+0.0 with an fsync per write; 1.1 / 3.5 / 12.8 with an fsync every 4 / 16 / 64 writes (below
+the naive $(N-1)/2$, partly because every memtable flush, here every 2 KB, also makes all
+earlier writes durable); 42 with a never-fsynced WAL;
 70 with no WAL (the whole memtable). Right, the price: 1,090 fsyncs per 1,000 writes for full
-durability (the extra 90 are flushes and manifest swaps) versus 337, 147 and 105. Group commit
+durability (the extra 90 are flushes and manifest swaps) versus 337, 147 and 104. Group commit
 needs concurrency, so it is not on the chart; it gets the right-hand bars of the periodic
 policies with the left-hand bar of "fsync every write".
 
@@ -391,7 +392,7 @@ compacted away) = memtable miss, L0 `bloom: no`, and no L1 file's range covers i
 
 A get *probes* 5–8 files (range and bloom, in RAM) but *reads* about one block: bloom filters
 absorb the read amplification, while each user byte becomes ~15 device bytes (section 7). On
-real files (`RealDisk`) the same code does 5,000 writes, close and reopen in ~3 s.
+real files (`RealDisk`) the same code does 5,000 writes, close and reopen in a few seconds.
 
 **When not to use an LSM-tree:** read-mostly, scan-heavy workloads (a B+tree is simpler and more
 predictable), or data that fits in RAM (a hash map plus a snapshot).
@@ -507,7 +508,7 @@ from $k^*$ costs almost nothing.
 
 **What to look at:** left, absent-key gets on trees built from 30,000 random writes: without
 filters the leveled tree reads 2.73 blocks per get and the tiered one 8.0 (one per covering
-run); at 10 bits per key, 0.029 and 0.077: ~100× less, ~10× per 5 bits as predicted. Right, as
+run); at 10 bits per key, 0.029 and 0.076: ~100× less, ~10× per 5 bits as predicted. Right, as
 the tree grows the unfiltered cost is a sawtooth tracking L0 files and runs, while the filtered
 cost stays near zero. Wasted reads per absent get ≈ (files probed) × FPR.
 
@@ -515,6 +516,7 @@ Name these refinements: **Monkey** (Dayan et al., SIGMOD 2017) gives small upper
 bits per key and the huge last level fewer, minimizing total FPR for fixed memory; RocksDB's
 **Ribbon filters** save memory for CPU; **prefix bloom filters** serve scans within a prefix; the
 **block cache** makes many "1 I/O" reads free. Blooms do nothing for range scans or present keys.
+
 ## 9. B+trees: pages, fan-out, splits and the buffer pool
 
 **The problem.** You want a small, *predictable* number of I/Os per read, efficient range scans,
@@ -605,8 +607,8 @@ The price is the path copy: **3.02 pages per insert vs 1.05 in place** at height
 amplification 286× for one-update transactions vs 34× with 1,000 updates per transaction.
 
 **When not to use a B+tree:** small random updates dominating on flash (an LSM-tree writes
-several times fewer bytes), or append-only time-series data (time-partitioned logs are simpler).
-simpler and cheaper.
+several times fewer bytes), or append-only time-series data (time-partitioned logs are simpler
+and cheaper).
 
 ## 10. Write, read and space amplification: the RUM conjecture, measured
 
@@ -650,6 +652,16 @@ extra level. The order is robust, the absolute values are not constants.
 
 If the working set fits in RAM, reads come from memory and only CPU and write amplification
 differ. Measure your key distribution, value size and read/write ratio before migrating.
+
+The middle of the RUM triangle is occupied too. **Bε-trees** (fractal trees: TokuDB, and
+file systems such as BetrFS) give each internal B-tree node a message buffer: writes are
+appended to the root's buffer and flushed down in batches when a buffer fills, so a write costs
+$O\!\left(\frac{\log_B N}{\varepsilon B^{1-\varepsilon}}\right)$ amortized I/Os instead of
+$O(\log_B N)$, while reads still follow one root-to-leaf path of $O(\log_B N / \varepsilon)$
+nodes (checking buffers on the way). They buy LSM-like write cost
+with B-tree-like range scans, at the price of implementation complexity, and illustrate the
+conjecture's real message: you choose a *point* on the trade-off curve, and you can tune
+between the corners.
 
 ## 11. Column stores: OLTP vs OLAP
 
@@ -800,16 +812,21 @@ provision disk bandwidth for it").
 
 ### Discord: tombstones in Cassandra, then ScyllaDB
 
-- **Context** — messages moved to Cassandra in 2017, partitioned by `(channel_id, time bucket)`;
-  by 2022 the cluster held trillions of messages on 177 nodes.
-- **Problem** — in 2017, reading a channel whose messages had been bulk-deleted meant scanning
-  millions of tombstones (section 7): slow reads and long JVM GC pauses. By 2022, hot partitions,
-  compaction falling behind and GC pauses made latency unpredictable and on-call heavy.
-- **What they did** — 2017: cut the tombstone lifetime (`gc_grace_seconds`) from 10 to 2 days,
+- **Context** — messages moved from MongoDB to Cassandra in 2016 (described in a 2017 post),
+  partitioned by `(channel_id, time bucket)`; the cluster grew from 12 nodes in 2017 to 177 nodes
+  holding trillions of messages by 2022.
+- **Problem** — about six months after the move, reading a channel whose messages had been
+  bulk-deleted meant scanning millions of tombstones (section 7): one channel with a single
+  live message took 20 s to load, with constant 10 s stop-the-world GC pauses. By 2022, hot
+  partitions, compaction falling behind and GC pauses made latency unpredictable and on-call
+  heavy.
+- **What they did** — first: cut the tombstone lifetime (`gc_grace_seconds`) from 10 to 2 days,
   since repairs ran nightly, and stopped scanning empty buckets. 2023: moved to ScyllaDB (a
   Cassandra-compatible LSM engine in C++, no JVM GC, shard per core) behind Rust data services
   that coalesce identical concurrent reads. They report 177 Cassandra nodes becoming 72 ScyllaDB
-  nodes, and p99 historical-message reads going from 40–125 ms to about 15 ms.
+  nodes, and p99 historical-message reads going from 40–125 ms to about 15 ms. Fittingly, the
+  migration stalled at 99.9999% on token ranges full of never-compacted tombstones until they
+  compacted them.
 - **Trade-off / what it cost** — migrating trillions of rows, new services to own; still an
   LSM-tree, so tombstones and compaction still need design.
 - **Lesson for your interviews** — "An LSM delete is a write that reads must step over until
@@ -1235,6 +1252,7 @@ Answer each one out loud in under two minutes, then open the answer.
 - Dong et al., *Optimizing Space Amplification in RocksDB*, CIDR 2017; Matsunobu, Dong & Lee,
   *MyRocks*, VLDB 2020; the RocksDB wiki: <https://github.com/facebook/rocksdb/wiki>.
 - Lu et al., *WiscKey: Separating Keys from Values in SSD-Conscious Storage*, FAST 2016.
+- Bender et al., *An Introduction to Bε-trees and Write-Optimization*, USENIX ;login:, 2015.
 - Sheehy & Smith, *Bitcask: A Log-Structured Hash Table for Fast Key/Value Data*, Basho, 2010.
 - Verbitski et al., *Amazon Aurora: Design Considerations for High Throughput Cloud-Native
   Relational Databases*, SIGMOD 2017.

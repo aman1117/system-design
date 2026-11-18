@@ -352,10 +352,15 @@ journal id ($k = 16$ → 217/s per row); or keep **no materialized balance** for
 constraint (revenue, fees) and compute them in reporting; or batch per 50–100 ms. Materialize and
 guard only accounts with an invariant (seller payables, wallets).
 
-**Corrections are reversing journals**, never edits. **Cross-shard journals** (buyer clearing on
-shard 3, seller payable on shard 5) go through per-shard **suspense accounts** in an idempotent
-saga; suspense must net to zero, so a half-done transfer is a visible break. Co-locate a
-merchant's accounts so most journals stay single-shard.
+**Corrections are reversing journals**, never edits. **Keep journals single-shard by construction:**
+a capture touches a seller account (on the merchant's shard) *and* system accounts (PSP clearing,
+commission revenue) that every merchant shares; if those lived once, almost every journal would be
+cross-shard. So system accounts exist **once per ledger shard** (`psp_clearing:adyen:usd:s07`),
+which is the same split that cures the hot row; reporting and reconciliation sum the shard
+sub-accounts. Genuinely **cross-shard journals** (a transfer between two merchants on different
+shards) go through per-shard **suspense accounts** in an idempotent saga; suspense must net to
+zero, so a half-done transfer is a visible break. Co-locate a merchant's accounts so most journals
+stay single-shard.
 
 ### 6.3 PSP integration: timeouts, webhooks, routing
 
@@ -425,7 +430,7 @@ window so refunds and chargebacks come out of the seller's balance, not the plat
 |---|---|---|
 | Today | Hot platform accounts | Split or unmaterialized system accounts |
 | **10x** (35k payments/s, 104k journals/s) | 8 shards; one CDC pipeline; daily recon window | 64 shards by moving merchant ranges with CDC backfill + verify ([`architecture/migration.py`](../architecture/migration.py)); partitioned event log; recon parallel per PSP and day |
-| 10x | Whale merchants | Dedicated cells, per-merchant limits |
+| 10x | Whale merchants | Dedicated cells, per-merchant limits; a merchant above one primary's write capacity is sub-sharded by `hash(merchant_id, idempotency_key)`, and the intent id embeds that sub-shard so retries and reads land on the same primary |
 | **100x** | Cross-shard journals common | Re-run the decision matrix: NewSQL when scale/multi-region dominate, or sagas over suspense accounts |
 | Multi-region | Region loss, residency | **Home region per merchant**; active-active across merchants, never for one payment; synchronous cross-zone replication for RPO = 0 |
 

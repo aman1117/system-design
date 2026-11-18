@@ -41,13 +41,13 @@ per-link clicks by hour, top referrers and countries, approximate uniques, withi
 
 | Property | Target | Why |
 |---|---|---|
-| Redirect latency | p99 < 10 ms server-side in region | The redirect is pure overhead before the real page |
+| Redirect latency | p99 < 10 ms server-side in region (the rare cross-region read of a seconds-old link, section 7, is ~70–80 ms and budgeted separately) | The redirect is pure overhead before the real page |
 | Redirect availability | 99.99% (52.6 min/year) | An outage breaks every link ever printed or emailed |
 | Create availability | 99.9% | Can degrade without breaking existing links |
 | Durability and integrity | An acknowledged link is never lost, never points elsewhere | Silent remapping is the unforgivable bug (and a phishing vector) |
 | Consistency | Read-after-create for the creator; everyone within ~1 s | Creators click their link at once, often on another device |
-| Takedown | A disabled link stops redirecting within 60 s everywhere | Phishing does its damage in minutes |
-| Analytics | ~1 minute fresh, ±0.1% accuracy | A product feature, not billing |
+| Takedown | Our servers stop redirecting a disabled link within 60 s in every region (seconds in practice); browsers that cached it stop within 60 s more (`max-age`, section 6.2) | Phishing does its damage in minutes |
+| Analytics | ~1 minute fresh; click counts ±0.1%, uniques ~1% (HyperLogLog) | A product feature, not billing |
 
 **Out of scope:** link-in-bio pages, QR codes, A/B routing, billing, the analytics UI.
 
@@ -349,13 +349,14 @@ aggregates forever.
 
 **10x (1 B links/day, 3.5 M redirects/s peak).** The 40-bit counter lasts 3 years: move new codes
 to 8 characters (a 47-bit permutation, $2^{47} < 62^8$); old codes keep working because codes are
-variable-length by design. The store grows 183 TB/year: tier links with no clicks in 12 months to
-cheaper storage. Pre-aggregate clicks per code per second in each server before producing. Add
-regions before servers: user latency is network-bound.
+variable-length by design. The store grows 183 TB/year (550 TB with 3 replicas): tier links with
+no clicks in 12 months to cheaper storage. Pre-aggregate clicks per code per second in each
+server before producing. Add regions before servers: user latency is network-bound.
 
-**100x.** Creates are still small (35,000/s). Redirects become an edge problem: hot codes in an
-edge KV, the long tail from regional origins. Sample raw click logs for free links, exact counts
-for paid tiers.
+**100x.** Creates reach ~116,000/s average and 350,000/s peak, yet minting stays cheap: 35 CAS/s
+on the allocator with 10,000-value blocks (raise the block size, or give each region its own
+allocator row). Redirects (35 M/s peak) become an edge problem: hot codes in an edge KV, the long
+tail from regional origins. Sample raw click logs for free links, exact counts for paid tiers.
 
 **Multi-region read-after-create.** Links are written in the creator's home region and replicated
 asynchronously (typically < 1 s). A click elsewhere before replication would 404, and a negative
@@ -455,8 +456,14 @@ year.
    little latency; the takedown SLO, not performance, picks the code and TTL.
 4. **The expensive parts are not the map:** analytics bytes (40x the links), abuse operations,
    and per-request edge pricing.
-5. **Permanence is organisational.** Shorteners get retired (goo.gl); links printed on packaging
-   need a read-only mode, an export path and domain ownership that outlive the team.
+5. **Permanence is organisational, and the domain is the single point of failure.** Shorteners
+   get retired (goo.gl); links printed on packaging need a read-only mode, an export path and
+   domain ownership that outlive the team. A registry action, a lapsed renewal, or the domain
+   landing on mail-provider and browser blocklists because of phishing on your platform breaks
+   every link at once, and no replica helps (the `.ly` registry took the vb.ly shortener offline
+   in 2010). Abuse operations protect the domain's reputation; branded custom domains isolate it
+   per large customer; a registrar lock and a separate domain for internal links cap the blast
+   radius.
 
 ## 13. Common mistakes and red flags
 
@@ -578,6 +585,10 @@ year.
   announced that existing links would stop redirecting in August 2025, later narrowing this to
   links without recent activity. Permanence is a product promise that outlives teams. Source:
   Google Developers Blog (2018, 2024, 2025).
+- **vb.ly (2010):** the `.ly` registry (Libya) removed the vb.ly shortener's domain over its
+  content rules and restricted short `.ly` names to local registrants: a whole shortener lost
+  to a registry decision. Source: Ars Technica, *Libya's domain "morality" crackdown worries URL
+  shorteners*, October 2010.
 - **Flickr ticket servers:** Kellan Elliott-McCrea, *Ticket Servers: Distributed Unique Primary
   Keys on the Cheap*, Flickr engineering blog, 2010, the counter-allocation idea behind block
   allocation (toy: `TicketServer` in [`partitioning/ids.py`](../partitioning/ids.py)).

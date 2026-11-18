@@ -570,10 +570,10 @@ writes gone, a number to write next to "async replication" in the design doc.
 
 | Conflict option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| **LWW** | Highest timestamp wins (how DynamoDB global tables reconcile) | Simple; converges | Silently drops concurrent writes; clock skew | Idempotent overwrites: profiles, sessions |
+| **LWW** | Highest timestamp wins (how DynamoDB global tables reconcile in their default, multi-Region eventual consistency mode) | Simple; converges | Silently drops concurrent writes; clock skew | Idempotent overwrites: profiles, sessions |
 | **CRDTs / merge** | Concurrent updates merge deterministically ([`../replication/`](../replication/)) | No lost updates for supported ops | Only some operations fit; metadata | Counters, sets, carts, collaboration |
 | **Single-home per key** | Each record's home region owns its writes; others forward | No conflicts; per-key strong consistency | Remote writes pay the RTT | Most user-owned data |
-| **Synchronous / consensus** | Commit across regions (Spanner-style) | Linearizable; RPO = 0 | RTT on every write; cost | Money, inventory, uniqueness |
+| **Synchronous / consensus** | Commit across regions (Spanner-style; DynamoDB's multi-Region strong consistency mode, GA 2025, replicates synchronously to a quorum of Regions for RPO 0) | Linearizable; RPO = 0 | RTT on every write; cost | Money, inventory, uniqueness |
 
 `write_latency` for a user in region B (5 ms local, 70 ms cross-region RTT): active-passive 75 ms,
 active-active 5 ms, single-home with 90% of keys homed locally 12 ms, which is why single-home is the
@@ -825,6 +825,7 @@ local choices; write them for decisions that are expensive to reverse or cross t
   gossip) is a cliff. Cells cap N and cap the blast radius of crossing it."
 - **Source:** "Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1) Region", AWS,
   November 2020.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 12](../case_studies/postmortems.md#12-aws-kinesis-adding-capacity-crossed-a-thread-limit-2020-11-25): timeline, contributing factors and every fix.
 
 ### Stripe: online migrations at scale
 

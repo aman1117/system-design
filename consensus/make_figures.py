@@ -56,10 +56,12 @@ def fig_election_cdf():
         cdf(a, times, 200, label)
     a.set_xscale("log")
     a.set_xlim(50, 12_000)
+    a.set_ylim(0, 1.42)
+    a.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
     a.set_xlabel("time from leader crash to new leader (ms, log scale)")
     a.set_ylabel("fraction of 200 trials")
     a.set_title("Randomization: same 150 ms minimum, different spread")
-    a.legend(fontsize=8, loc="lower right")
+    a.legend(fontsize=8, loc="upper center", ncol=2)
     a.grid(alpha=0.3)
     for lo, hi in [(12, 24), (25, 50), (50, 100), (100, 200), (150, 300)]:
         times, _, _ = elections((lo, hi))

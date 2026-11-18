@@ -55,7 +55,7 @@ in [`messaging/outbox.py`](../messaging/outbox.py), backoff and token buckets in
 
 | Property | Target |
 |---|---|
-| Timeliness | p99 trigger lateness < 2 s for exact-time schedules; within the declared window for flexible ones |
+| Timeliness | p99 trigger lateness < 2 s, measured against the run's `next_fire_at` (which already includes its stable jitter offset, returned by the API); within the declared window for flexible schedules |
 | Availability | 99.99% of runs triggered on time per month |
 | Durability | An accepted schedule or one-off task is never lost (synchronously replicated store) |
 | Semantics | At-least-once triggering; duplicates detectable by an idempotency key; `forbid` never runs two copies concurrently |
@@ -84,9 +84,15 @@ written for minute 0 of the hour.
 - $0.3 \times 50\text{M} = 15$M fires due at hh:00:00.
 - Fired literally at once: 15M/s, impossible for any store.
 - Spread over a 60 s window: $15\text{M} / 60 = 250{,}000$/s. Over 5 min: 50,000/s.
-- Design point: exact-time schedules (assume 1/3, 5M) spread by **hash-based jitter within 60 s**
-  ($5\text{M}/60 = 83$k/s) and flexible ones (10M) over 5 minutes ($10\text{M}/300 = 33$k/s):
-  **~120,000 fires/s peak**, 6x the average.
+- Design point: default schedules (assume 1/3, 5M) get a **stable hash offset within 60 s**
+  ($5\text{M}/60 = 83$k/s) and flexible ones (10M) are placed over 5 minutes ($10\text{M}/300 = 33$k/s):
+  **~120,000 fires/s peak**, 6x the average. The offset is part of `next_fire_at`, so the 2 s
+  lateness SLO is measured against it and nobody is surprised.
+- Truly exact `hh:00:00` is a quota-limited opt-in (say 150k schedules). Firing them inside 2 s
+  would add 75k fires/s × 4 row writes = 300k row writes/s on top of the herd. Instead their fire
+  transactions are **pre-committed during the preceding minute** (run row + outbox row with
+  `not_before = hh:00:00`; a pause or edit in that minute cancels the staged run), and the relay
+  releases them at the instant: a dispatch burst of 75k/s for 2 s, not a store burst.
 
 **Storage**
 
@@ -350,8 +356,9 @@ Document the contract: "you may receive a run more than once; dedupe on `run_id`
 | Flexible windows | Tenant declares "any time within N minutes"; scheduler places the run | Lets the scheduler level load | API concept to teach | Batch-type work |
 | Admission control at dispatch | Per-tenant token buckets, priority queues, weighted fair dequeue | Protects shared targets and tenants from each other | Delays low-priority work | Always |
 
-**Numbers.** 15M due at hh:00: unspread is impossible; 60 s stable jitter for exact jobs and 5-minute
-flexible windows for the rest bring it to ~120k/s (section 2). Downstream matters too: if 20,000
+**Numbers.** 15M due at hh:00: unspread is impossible; 60 s stable jitter for default jobs and 5-minute
+flexible windows for the rest bring it to ~120k/s, and the few exact-time opt-ins are pre-staged
+(section 2). Downstream matters too: if 20,000
 tenants' jobs all query a shared database at 02:00, the scheduler is the load generator behind that
 database's outage. Per-tenant concurrency caps and token buckets
 ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)) bound it; shuffle-sharded dispatch
@@ -424,7 +431,7 @@ lock service is unreachable would turn a control-plane outage into a data-plane 
 
 | SLI | SLO |
 |---|---|
-| Runs fired within 2 s (exact) or inside the window (flexible) / runs expected | 99.99% per month |
+| Runs fired within 2 s of `next_fire_at` (or inside the window, flexible) / runs expected | 99.99% per month |
 | Runs expected but never fired (missed-run detector) | 0; any is a page |
 | Duplicate deliveries per million runs (same `run_id` delivered twice) | < 100 |
 | Schedule API availability | 99.95% |
@@ -539,7 +546,8 @@ of the hot store.
    For a few thousand cluster-local jobs they are fine. At 50M schedules across tenants you need
    per-tenant quotas and fairness, second-level timeliness at the herd, one-off tasks, cross-cluster
    targets, run history and an idempotency contract. CronJob's own documentation warns runs can be
-   duplicated or skipped and caps catch-up at 100 missed schedules.
+   duplicated or skipped, and the controller refuses to start a job at all once it counts more
+   than 100 missed schedules (unless `startingDeadlineSeconds` bounds the count).
 
    </details>
 
@@ -621,7 +629,7 @@ of the hot store.
   `startingDeadlineSeconds`, the 100-missed-schedules limit, and the advice that jobs be idempotent.
 - **Quartz Scheduler:** clustered JDBC job store coordinating nodes through database row locks;
   explicit misfire instructions.
-- **Apache Airflow** (created at Airbnb, 2015): DAG scheduling; Airflow 2.0 (2020) made the
+- **Apache Airflow** (started at Airbnb in 2014, open-sourced 2015): DAG scheduling; Airflow 2.0 (2020) made the
   scheduler highly available using database row locks (`SKIP LOCKED`).
 - **Uber Cadence** and its fork **Temporal**: durable timers and workflow execution, the layer to
   put dependencies in ([`architecture`](../architecture/) workflows).

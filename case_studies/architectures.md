@@ -596,7 +596,8 @@ Netty (Zuul 2, 2016), which also enabled persistent push connections to devices.
 
 **Sources.** *Completing the Netflix Cloud Migration*, Netflix, 2016. *Open Connect Overview*,
 Netflix (<https://openconnect.netflix.com/Open-Connect-Overview.pdf>). *The Netflix Simian Army*,
-Netflix Tech Blog, 2011. *Caching for a Global Netflix*, Netflix Tech Blog, 2016. *Zuul 2: The
+Netflix Tech Blog, 2011. *Active-Active for Multi-Regional Resiliency*, Netflix Tech Blog, 2013.
+*Caching for a Global Netflix*, Netflix Tech Blog, 2016. *Zuul 2: The
 Netflix Journey to Asynchronous, Non-Blocking Systems*, Netflix Tech Blog, 2016.
 
 ---
@@ -1116,9 +1117,12 @@ Strip away the company names and the same six ideas carry most of the weight.
 say where its log goes, because shipping it is replication, replaying it is recovery, tailing it
 is cache invalidation and keeping it is the audit trail. *Isolation:* no system on this page runs
 one big consensus group or one big cache; the router that maps keys to small units (partition,
-document, AZ, pod) is the most important component. Shopify learned this when code that looped
-over every shard let any one shard take the platform down, and answered with fully isolated
-**pods** (see [rchitecture](../architecture/) section 15). *Control plane versus data plane:*
+document, AZ, pod) is the most important component. Shopify learned this after sharding its
+database in 2015: code that looped over every shard (`Sharding.with_each_shard`) made any one
+shard's outage take that action down across the platform, and it answered with fully isolated
+**pods**, each a set of shops on its own datastores behind a request router (Shopify Engineering,
+*A Pods Architecture To Allow Shopify To Scale*, 2018; the pattern is cells,
+[`architecture`](../architecture/) section 10). *Control plane versus data plane:*
 always ask what happens to traffic if the control plane is down for ten minutes; the S3 2017
 outage shows what happens when the answer is "it stops".
 

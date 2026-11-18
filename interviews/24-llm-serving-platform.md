@@ -88,7 +88,7 @@ t_{\text{step}}(B) \approx \frac{70\ \text{GB} + B \times 0.72\ \text{GB}}{0.55 
 |---|---|---|---|---|
 | 32 | 93 GB | 12.6 ms | 2,540 | \$1.09 |
 | 128 | 162 GB | 22 ms | 5,800 | \$0.48 |
-| 256 | 254 GB | 34.5 ms | 7,400 | \$0.38 |
+| 256 | 254 GB | 34.5 ms | 7,400 | \$0.37 |
 
 (At $B = 256$ the matmuls are 2 × 70 × 10⁹ × 256 ≈ 36 TFLOP per step, ~11 ms at 40% of FP8
 peak: still memory-bound. The \$10/replica-hour is an assumed \$2.50 per H100-hour.) **Bigger
@@ -96,8 +96,12 @@ batches are cheaper per token but slower per user**: you choose the largest batc
 meets the tier's SLO. Planning point: $B = 128$, ~1,450 output tokens/s per GPU.
 
 **Prefill is compute-bound:** 2 × 70 × 10⁹ = 140 GFLOP per token; at 40% of the H100's 1,979 dense
-FP8 TFLOP/s ≈ 790 TFLOP/s → **5,650 tokens/s per GPU**, 22,600 per replica. A 2,000-token uncached
-prompt on an idle replica: 2,000 ÷ 22,600 ≈ **90 ms** of TTFT.
+FP8 TFLOP/s ≈ 790 TFLOP/s → **5,650 tokens/s per GPU**, 22,600 per replica. (NVIDIA's headline
+3,958 FP8 TFLOP/s assumes 2:4 structured sparsity; dense inference gets half.) A 2,000-token
+uncached prompt on an idle replica: 2,000 ÷ 22,600 ≈ **90 ms** of TTFT. The 140 GFLOP ignores
+attention, which adds $4 \cdot L \cdot d_{\text{model}} \cdot i$ FLOP for the token at position $i$
+($L = 80$, $d_{\text{model}} = 8{,}192$): ~2.6 GFLOP at an average position of 1,000 (2%), but
+~157 GFLOP at an average position of 60,000, i.e. a 120k-token prompt costs **twice** per token.
 
 **Fleet size:**
 
@@ -294,7 +298,7 @@ because the curve differs:
 
 **Choice:** plan on GPU-seconds per token class, measured by load tests (the ML repo's section 10
 method) at the batch size that meets each tier's TPOT. Long-context (> 32k) requests get their own
-pool: a 120k-token prompt needs 39 GB of KV and ≥ 5 s of prefill, which would wreck everyone
+pool: a 120k-token prompt needs 39 GB of KV and ~11 s of prefill on one replica (297 GFLOP per token with attention), which would wreck everyone
 else's TPOT. Chunked prefill (Sarathi-Serve) caps how much prefill joins any decode step.
 Disaggregate once a dedicated prefill pool would run hot; the KV transfer (0.72 GB at
 400 Gbit/s ≈ 15 ms) fits a TTFT budget. The 70% target covers N+2 replicas per pool, a 5% rollout
@@ -515,6 +519,14 @@ and speculative decoding**, which help most at low batch, far below the compute 
   that waits past the SLO converts GPU time into abandoned requests and retries.
 - **Do not build** your own inference engine or kernels early; use an open engine and invest in
   routing, admission, metering and rollout, the parts that encode your business.
+- **The token mix is drifting toward prefill, and prefill is drifting toward quadratic.** Agents,
+  tools and documents push prompts from 2k to 100k+ tokens, where attention doubles the FLOPs per
+  token (section 2) and KV per sequence reaches 39 GB. Plan the next fleet for that mix: long-context pools,
+  context caching priced as a product, and a KV hierarchy (HBM → host DRAM → SSD) because storing
+  KV is far cheaper than recomputing it (Mooncake's "more storage for less computation").
+- **TTFT and TPOT are one knob seen from two sides.** Every prefill admitted into a decode batch
+  slows every stream in it; batch size, chunked-prefill budget and admission are a single control
+  loop per pool, tuned against goodput (requests meeting both SLOs), not against throughput.
 
 ---
 
@@ -536,7 +548,10 @@ and speculative decoding**, which help most at low batch, far below the compute 
    <details><summary>Answer</summary>
 
    KV for one sequence is 120,000 × 0.33 MB ≈ 39 GB, a sixth of a replica's KV memory, and
-   prefill is ~120,000 ÷ 22,600 ≈ 5 s per replica. Route to a long-context pool with chunked
+   prefill is not 120,000 ÷ 22,600 ≈ 5 s: attention adds ~157 GFLOP per token at an average
+   position of 60k on top of the 140 GFLOP of weights, so ~11 s per replica (more if attention
+   kernels run below 40% of peak). Context parallelism (splitting the prompt across replicas)
+   cuts the wall time; nothing cuts the GPU-seconds. Route to a long-context pool with chunked
    prefill (so decodes are not stalled), price long context higher, and encourage context caching
    (the document prefix is cached once and reused across questions).
 
@@ -622,8 +637,8 @@ and speculative decoding**, which help most at low batch, far below the compute 
   caching), 2023/NeurIPS 2024; Agrawal et al., *Taming Throughput-Latency Tradeoff in LLM Inference
   with Sarathi-Serve*, OSDI 2024 (chunked prefill).
 - **Disaggregation:** Zhong et al., *DistServe*, OSDI 2024; Patel et al., *Splitwise*, ISCA 2024
-  (Microsoft); Qin et al., *Mooncake: A KVCache-centric Disaggregated Architecture for LLM Serving*,
-  Moonshot AI, 2024 (FAST 2025).
+  (Microsoft); Qin et al., *Mooncake: Trading More Storage for Less Computation: A KVCache-centric
+  Architecture for Serving LLM Chatbot*, FAST 2025 (Moonshot AI's Kimi; arXiv version 2024).
 - **Inference math:** Pope et al., *Efficiently Scaling Transformer Inference*, MLSys 2023;
   Leviathan et al., *Fast Inference from Transformers via Speculative Decoding*, ICML 2023.
 - **Multi-LoRA:** Sheng et al., *S-LoRA: Serving Thousands of Concurrent LoRA Adapters*, MLSys 2024;

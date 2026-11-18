@@ -226,7 +226,7 @@ without a lookup ([`probabilistic`](../probabilistic/)); positives are confirmed
 
 | Access pattern | Rate (peak) | Served by |
 |---|---|---|
-| Intake + idempotency check | 300 k/s | Redis `SET NX` on `(producer, key)`, then append to Kafka via outbox |
+| Intake + idempotency check | 300 k/s | Unique constraint on `(producer, key)` in the same transaction as the log row and outbox row (the authority); Redis `SET NX` in front as a fast duplicate filter |
 | Policy lookups (prefs, suppression, caps, devices) | ~1.2 M/s | caches; DB on miss |
 | Write attempt status | ~250 k/s | `attempts` |
 | Inbox read | ~50 k/s | `inbox` by `user_id` |
@@ -293,7 +293,7 @@ sequenceDiagram
     participant AP as APNs
     participant F as Feedback ingest
     PR->>API: POST notification, Idempotency-Key
-    API->>API: SET NX idempotency key, write log and outbox
+    API->>API: idempotency check, then log row, key and outbox row in one transaction
     API-->>PR: 202 ntf_01JD
     API->>K: event keyed by user_id
     K->>O: consume
@@ -362,9 +362,10 @@ timeouts) finds the key and skips. Producer-level duplicates are already removed
 idempotency key at intake.
 
 **How big is the window?** If a sender crashes once per ~10^7 sends and provider timeouts with
-unknown outcome occur on ~0.1% of requests, at-least-once produces on the order of 0.1%
-duplicates on retries after timeouts. That number, not the crash rate, is what to quote and to
-monitor (duplicate rate per channel from device-side or open telemetry).
+unknown outcome occur on ~0.1% of requests, at-least-once produces **up to** ~0.1% duplicates
+(a timed-out request that the provider did deliver, then retried). That number, not the crash
+rate, is what to quote and to monitor (duplicate rate per channel from device-side or open
+telemetry).
 
 ### 6.2 Isolation, priority and backpressure: the campaign must not delay the login code
 

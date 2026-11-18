@@ -192,12 +192,12 @@ secrets        (scope, name) -> ciphertext, kms_key_id   (decrypted only for a l
 
 | Access pattern | Peak rate | Key | Store |
 |---|---|---|---|
-| Create run from event (idempotent) | ~2k/s, cron spikes | `(repo_id, event_id, workflow_path)` | Sharded SQL |
+| Create run from event (idempotent) | ~700/s (231 runs/s x 3); cron spikes far higher | `(repo_id, event_id, workflow_path)` | Sharded SQL |
 | Job state transitions | 83k/s | `(run_id, job_key, attempt)` | Sharded SQL, by `repo_id` |
 | Acquire next job for labels | 2,800/s | queue per (labels, region) | In-memory queue service backed by the DB |
 | Heartbeats | 1M runners ÷ 30 s = 33k/s | `job_id` | Lease table / in-memory with WAL |
 | Log append / tail | 1M/s / ~50k viewers | `(job_id, seq)` | Log service (memory + blob) |
-| Cache lookup | ~500/s | `(repo_id, scope_ref, key prefix)` | SQL index + blob |
+| Cache lookup | ~1,400/s (half of 2,800 job starts) | `(repo_id, scope_ref, key prefix)` | SQL index + blob |
 | Run history for a repo | UI | `(repo_id, created_at)` | Secondary index |
 
 Sharding by `repo_id` keeps a run, its jobs and its DAG transitions in one shard (one local
@@ -481,10 +481,10 @@ Prices are labelled assumptions.
 | Cache restores if cross-region at an assumed \$0.02/GB | 20 PB/day × 30 = 6 × 10⁸ GB × \$0.02 | ≈ \$12M (avoid!) |
 | Control plane, log service, dispatchers | Hundreds of servers | ≈ \$1M |
 
-Compute is over 80% of the bill once cache traffic stays in-region. Levers: (1) **don't run
+Compute (runners plus the warm pool, \$17.4M of ~\$21M) is over 80% of the bill once cache traffic stays in-region. Levers: (1) **don't run
 redundant work**: cancel superseded runs on new pushes, path filters, test selection; (2)
-**caching**: each minute saved per job is 80M × 1 min × 2 vCPU = 2.7M vCPU-hours/day × \$0.04 ≈
-**\$3.2M/month**; (3) **fast boots** shrink the warm pool; (4) **commitments** for the base load
+**caching**: each minute saved per hosted job is 64M × 1 min × 2 vCPU ÷ 60 = 2.1M vCPU-hours/day
+× \$0.04 ≈ **\$2.6M/month**; (3) **fast boots** shrink the warm pool; (4) **commitments** for the base load
 and cheaper arm64 runners; (5) **retention**: most of the 108 PB of artifacts is never downloaded;
 default PR builds to 30 days.
 
@@ -516,6 +516,11 @@ default PR builds to 30 days.
   a fleet-wide re-run.
 - **Do not build** your own VMM, build tool or package registry; do build dispatch, fairness,
   isolation policy and the trust chain (tokens, OIDC, provenance), because that is the product.
+- **Warm-pool depth is a newsvendor decision priced in engineer time.** An idle 2-vCPU VM costs
+  ~\$0.08/hour; a job that misses the pool makes someone wait a 45 s boot, ~\$1.25 at \$100/hour of
+  engineer time. The critical ratio $1.25 / (1.25 + 0.08) \approx 0.94$ says to stock for ~94% of
+  burst demand, not the average: idle capacity is cheap next to blocked developers, which is why
+  the cost lever is faster boots (smaller stock for the same service level), not a thinner pool.
 
 ---
 

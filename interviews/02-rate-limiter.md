@@ -48,7 +48,7 @@ per key and rule.
 |---|---|
 | Added latency | p50 < 0.5 ms, p99 < 2 ms on the allow path; ~0 on the cached-deny path |
 | Availability | The API's availability must not drop because of the limiter: 99.999% effective, by failing over to local limits |
-| Accuracy | High-volume keys: within +10% of the limit over any 1 s; security limits (logins, OTPs): exact |
+| Accuracy | High-volume keys: in any 1 s window, admit at most 1.1x what the published policy allows ($b + r \cdot 1$ s for a token bucket); security limits (logins, OTPs): exact |
 | Throughput | 350,000 legitimate requests/s at peak, plus 10x that in rejected abusive traffic |
 | Rule propagation | < 10 s to every gateway; shadow mode before enforcement |
 
@@ -268,7 +268,8 @@ return {1, 0}
 `wait` is the exact `Retry-After`. The TTL equals the time until the bucket is full again, after
 which a missing key and a full bucket are the same thing, so idle keys cost no memory. Using
 Redis `TIME` instead of the gateway's clock removes clock skew between gateways as an error
-source (scripts are replicated by effects, so this is safe on replicas).
+source (since Redis 5 scripts are replicated by their effects, the only mode in Redis 7, so the
+non-deterministic `TIME` call is safe on replicas).
 
 **Burst is a product decision, not a detail.** A customer limited to "100/s" with $b = 200$ can
 send 200 in the first instant; the token-bucket row above shows 1.79x the nominal rate in some
@@ -419,7 +420,7 @@ points), adaptive limits driven by backend health. Each step is independent and 
 | Decision latency at the gateway (allow path) | p99 < 2 ms |
 | Decisions made in fallback mode | < 0.1% over 1 h; page if > 5% for 5 min |
 | False-deny rate: 429s to keys below their configured limit (sampled exact recount offline) | < 0.01% |
-| Overshoot: admitted / limit for top keys over 1-s windows | < 1.1 for keys on leases |
+| Overshoot: admitted / policy allowance ($b + r \cdot 1$ s) for top keys over 1-s windows | < 1.1 for keys on leases |
 | Rule propagation time | 99% of gateways within 10 s |
 | Redis shard CPU and slot-level ops/s | alert at 70% |
 
@@ -469,8 +470,11 @@ far more per request than the limiter.
 2. **Accuracy is a budget you spend in round trips.** Write the overshoot formula, decide per rule
    how much exactness is worth, and lower the configured limit to absorb the expected overshoot
    instead of paying for exactness everywhere.
-3. **The limiter's riskiest component is its config.** A bad rule is a global outage delivered
-   in seconds; rule changes deserve the same rollout discipline as code.
+3. **The limiter's riskiest component is its config, and its blast radius is the whole API.** A
+   bad rule is a global outage delivered in seconds; rule changes deserve the same rollout
+   discipline as code. Split the Redis fleet and the rule rollout per cell (a slice of gateways
+   and customers), so a hot shard, a bad Lua deploy or a bad rule hurts one cell, and hold the
+   limiter's decision path to a stricter availability target than the API it fronts.
 4. **Asymmetry is the security property.** If rejecting costs as much as serving, an attacker wins
    by being rejected. Measure the cost of a 429 and keep it near zero.
 5. **Changing an algorithm is a breaking API change.** Switching a customer from token bucket to

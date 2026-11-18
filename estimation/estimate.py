@@ -151,6 +151,29 @@ def servers_needed(peak: float, per_server: float, target_util: float = 0.7,
     return base + spares
 
 
+def usl(n: float, sigma: float, kappa: float) -> float:
+    """Universal Scalability Law (Gunther): throughput of n nodes relative to one node.
+    sigma = contention (the serialized fraction, Amdahl), kappa = coherence (pairwise
+    coordination, which grows as n(n-1)). kappa = 0 is Amdahl's law, capped at 1/sigma."""
+    return n / (1 + sigma * (n - 1) + kappa * n * (n - 1))
+
+
+def usl_peak(sigma: float, kappa: float) -> float:
+    """The node count where USL throughput peaks (d usl / dn = 0); beyond it, adding nodes
+    *lowers* throughput. Infinite when kappa = 0."""
+    return math.sqrt((1 - sigma) / kappa) if kappa > 0 else math.inf
+
+
+def print_usl() -> None:
+    sigma, kappa = 0.05, 0.001
+    print(f"\nScaling is not linear: USL with sigma = {sigma} (contention), kappa = {kappa}"
+          f" (coherence)")
+    for n in (1, 8, 16, 32, 64, 128):
+        print(f"  {n:>4} nodes: throughput {usl(n, sigma, kappa):5.1f}x one node"
+              f"   (Amdahl alone: {usl(n, sigma, 0):5.1f}x, linear: {n}x)")
+    print(f"  peak at n* = sqrt((1 - sigma) / kappa) = {usl_peak(sigma, kappa):.1f} nodes")
+
+
 class Calc:
     """A recorded estimate: every row keeps its arithmetic so the table can be audited."""
 
@@ -227,7 +250,7 @@ def chat_app() -> Calc:
           "500k conns/server x 0.6, 3 zones, N+2")
     c.add("bandwidth in at peak", peak * 200, "bits", "peak QPS x 200 B (+ TLS/framing)")
     c.add("message servers", servers_needed(peak * 2.5, 20_000, 0.6, zones=3), "count",
-          "(1 write + 1.5 deliveries) x peak / (20k ops x 0.6)")
+          "(1 write + 1.5 deliveries) x peak / (20k ops x 0.6), 3 zones, N+2")
     return c
 
 
@@ -286,6 +309,7 @@ def print_rules_of_thumb() -> None:
 def main() -> None:
     print_latency_tables()
     print_rules_of_thumb()
+    print_usl()
     for example in (twitter_like, chat_app, video_site):
         print()
         print(example().table())

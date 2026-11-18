@@ -244,9 +244,10 @@ def _demo():
                     lamport_ordered += 1
     print(f"\n  {concurrent} concurrent pairs; Lamport puts {lamport_ordered} of them in an order "
           f"that means nothing. Vector clocks flag all {concurrent} as concurrent.")
-    print("\nLast-writer-wins with skewed clocks (writes 10 ms apart on average, 20,000 writes)")
+    print("\nLast-writer-wins with skewed clocks (writes 10 ms apart on average; each line is the")
+    print("mean over 20 random draws of the 5 node offsets, 5,000 writes each)")
     for skew in (0, 1, 5, 10, 20, 50, 100):
-        lost = lww_lost_writes(skew, 10.0, 20000, seed=1)
+        lost = sum(lww_lost_writes(skew, 10.0, 5000, seed=s) for s in range(20)) / 20
         print(f"  clock skew {skew:>3} ms -> {lost:6.2%} of causally later writes silently lost")
 
 

@@ -93,12 +93,14 @@ hash entry + the member string; measure with `MEMORY USAGE`):
 | Country boards (same members, split) | 320M | 320M x 100 B | 32 GB |
 | **Total primary** | 640M | | **64 GB**, 128 GB with one replica each |
 
-**Rank cost.** $\log_2(10^8) \approx 27$ skip-list levels: a rank lookup is ~27 x a few pointer hops,
-microseconds. A single Redis shard serves on the order of 100k simple operations/s (one core); budget
-~50k/s per shard to keep headroom.
+**Rank cost.** Redis's skip list promotes a node with probability 1/4, so 100M members need about
+$\log_4(10^8) \approx 13$ levels and a search visits roughly $\log_4 N / p \approx 13 \times 4 = 53$
+nodes (Pugh's bound): each is a likely cache miss (~100 ns), so a rank lookup costs single-digit
+microseconds. A single Redis shard serves on the order of 100k simple operations/s (one core);
+budget ~50k/s per shard to keep headroom.
 
 **Durable data:** events 500M/day x 100 B = 50 GB/day ≈ **18 TB/year** in the log archive;
-per-player totals 100M x 4 windows x 50 B = 20 GB.
+per-player totals 100M x 2 families (season, all-time) x 50 B = 10 GB.
 
 **So what.** (1) The largest single board (100M members, 10 GB) **fits one machine**: do not shard a
 board until you must. (2) The hottest key is the global season board: ~29k writes + ~43k rank reads =
@@ -352,6 +354,14 @@ at ~500k `ZADD`/s ≈ 200 s per large board. Keep RDB snapshots to cut that furt
 depend on Redis persistence for correctness. During a rebuild serve the last archived snapshot with
 `"as_of"` set honestly.
 
+**Does the pipeline meet "p99 < 2 s score-to-visible"?** Budget it hop by hop: ingestion + Kafka
+append with `acks=all` ~10–20 ms; aggregator poll and batch ≤ 100 ms; conditional write to
+`player_totals` ~5–10 ms; one pipelined `ZADD` round trip per shard ~1–2 ms; replica lag ~ms. That
+is ~150 ms at p50, so the 2 s p99 is spent almost entirely on **consumer lag** after a rebalance or
+a burst: alert on lag at 1 s, not 5 s. The top-N view adds its caches on top (1 s origin refresh +
+1 s CDN `max-age` = up to 2 s more), which is acceptable for a list everyone shares, but "my rank"
+must read a replica, not a cache older than the score.
+
 ## 7. Scaling and evolution
 
 | Growth | What breaks | Fix |
@@ -394,7 +404,7 @@ depend on Redis persistence for correctness. During a rebuild serve the last arc
 | Read latency (top N, my rank) | p99 < 50 ms | menus |
 | Rank correctness (sampled audit: Redis rank vs recount from totals) | 100% match for top tier; ≤ 0.1 percentile for tail | exactness promise |
 | Double-count incidents | 0 | rewards depend on it |
-| Aggregator consumer lag | < 5 s | precursor of staleness |
+| Aggregator consumer lag | p99 < 1 s | the dominant term of the 2 s budget (6.4) |
 | Hottest key ops/s vs budget | < 70% | hot key early warning |
 
 Dashboards per board family; alert with burn rates on latency SLOs ([`slo.py`](../observability/slo.py));
@@ -448,6 +458,11 @@ Principal-only insights:
   old board for disputes.
 - **Cheating outlives every technical decision.** Server-authoritative ingestion cannot be
   retrofitted once clients write scores; decide it on day one.
+- **The load grows with boards per player, not players.** Each event already fans out to 8 boards
+  (232k writes/s from 29k events/s); every new scope (clans, brackets, events, regions) multiplies
+  it, and the global season board's primary absorbs every event (29k/s against a ~50k/s budget).
+  Set a budget for boards-per-event and push long-tail scopes (friends, clans) to read-time
+  computation with `ZMSCORE`, so product growth doesn't silently become a write-scaling project.
 
 ## 13. Common mistakes and red flags
 
@@ -570,8 +585,9 @@ platform documentation.
 - **Masson, Rim and Lee, "DDSketch: A Fast and Fully-Mergeable Quantile Sketch with Relative-Error
   Guarantees"** (VLDB 2019): mergeable percentile estimation, implemented in
   [`observability/sketches.py`](../observability/sketches.py).
-- **AWS Database Blog, "Building a real-time gaming leaderboard with Amazon ElastiCache for Redis"**
-  (2019): sorted sets for global and per-segment leaderboards on a managed Redis service.
+- **AWS Database Blog, "Build a real-time gaming leaderboard with Amazon ElastiCache for Redis"**
+  (2019): a sorted set (`ZADD`, `ZREVRANK`, `ZREVRANGE`) on a managed Redis service replaces a
+  relational `ORDER BY` for ranks, with player details merged from MySQL.
 - **Google Play Games Services leaderboards** (developer documentation): daily, weekly and all-time time
   spans and public vs friends collections, the same window and scope model as section 4.
 - **Redis Cluster specification:** a key maps to one of 16,384 hash slots, so one sorted set lives on

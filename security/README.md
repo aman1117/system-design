@@ -1,0 +1,1230 @@
+# Security by design: identity, authorization, secrets, isolation and abuse
+
+Security is a system-design topic because almost every serious breach is a *design* failure, not
+an exotic exploit: a password table hashed with a fast function, a token nobody can revoke, a
+tenant filter one code path forgot, a server that fetches any URL a user gives it, a log the
+intruder could edit. This folder builds the defensive mechanisms from scratch: salted slow
+password hashes with upgrade paths, JWT-style tokens with key rotation and the verifier bugs that
+broke real libraries, refresh-token rotation with reuse detection, a **Zanzibar** authorization
+engine with zookies and a Leopard-style index, envelope encryption with crypto-shredding,
+RFC 6962 Merkle audit logs with inclusion and consistency proofs, a credential-stuffing
+simulation, and row-level tenant isolation. No crypto library, no auth framework: you see every
+line, and a check proves each claim next to a deliberately broken variant.
+
+> **Prerequisite:** [`../api_design/`](../api_design/) (section 11: API keys, OAuth, JWT basics,
+> object-level authorization; section 7: HMAC-signed webhooks and the timing attack),
+> [`../networking/`](../networking/) (TLS handshakes, load balancers, CDNs),
+> [`../reliability/`](../reliability/) (rate-limiting algorithms, load shedding),
+> [`../architecture/`](../architecture/) (multi-tenancy models, crypto-shredding in event
+> sourcing), [`../observability/`](../observability/) (logs and incident response).
+>
+> **Used by:** [`../interviews/17-payment-system.md`](../interviews/17-payment-system.md) (secrets,
+> audit, PCI scope), [`../interviews/11-file-sync.md`](../interviews/11-file-sync.md) and
+> [`../interviews/20-collaborative-editor.md`](../interviews/20-collaborative-editor.md)
+> (sharing ACLs: Zanzibar), [`../interviews/02-rate-limiter.md`](../interviews/02-rate-limiter.md)
+> (abuse limits), [`../interviews/28-ci-cd-platform.md`](../interviews/28-ci-cd-platform.md)
+> (secrets, supply chain, signed artifacts),
+> [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md)
+> (multi-tenant isolation, abuse), [`../interviews/27-instagram.md`](../interviews/27-instagram.md)
+> and [`../interviews/06-chat-system.md`](../interviews/06-chat-system.md) (auth, privacy,
+> deletion), [`../interviews/07-notification-system.md`](../interviews/07-notification-system.md)
+> (signed webhooks).
+
+## Files
+
+| File | What it teaches |
+|------|-----------------|
+| `passwords.py` | `hash_password` (PBKDF2-HMAC-SHA256, salt, self-describing format), constant-time `verify_password`, `needs_rehash`, `UserStore.login` (rehash on login), `wrap_legacy`, `crack` (salted vs unsalted work), `years_to_crack`. |
+| `tokens.py` | `issue` / `verify` (HS256, RS256 with a toy RSA), `KeyRing.rotate`, `naive_verify` and two forgeries, `recover_mac_by_timing`, `RefreshTokenService` (rotation, reuse detection), `theft_simulation`, `revocation_exposure`, `ReplayGuard`. |
+| `zanzibar.py` | MVCC `TupleStore`, userset rewrites, `Zanzibar.check` (dispatches, cycle cuts, cache), `expand`, `brute_force` fixpoint, `LeopardIndex`, `fanout_experiment`, `new_enemy_simulation`. |
+| `envelope.py` | A **toy** AEAD (encrypt-then-MAC; use AES-GCM in production) and its broken variants, `KMS`, `EnvelopeStore` (root → tenant key → DEK), `rotate_root`, `rotate_tenant_key`, `shred_tenant`, `rotation_cost`. |
+| `audit_log.py` | Hash chain, `MerkleLog` (RFC 6962 inclusion and consistency proofs), RFC 9162 verifiers, `second_preimage_demo`. |
+| `abuse.py` | `PwnedRangeServer` + `is_breached` (k-anonymity), `credential_stuffing` with five defence layers and two botnet sizes. |
+| `rls.py` | A WHERE parser, `naive_concat`, `paren_concat`, `scoped_query`, `Table.enable_rls`, IDOR, `leak_rates`. |
+| `security_check.py` | 44 checks in ~5 s: every mechanism against brute force, a formula or an invariant, with 12 explicit negative controls. |
+| `zanzibar_visual.py` | A Check walking doc → folder → nested groups → user; the cache; Leopard; a stale snapshot vs the zookie. |
+| `make_figures.py` → `images/` | The seven figures in this README, from the code above (~30 s). |
+
+### Suggested order
+
+1. Read sections 1–2. Run `python security/passwords.py` (~1 s): it times PBKDF2 on your
+   machine and prints the attacker table.
+2. Read sections 3–5 with `tokens.py` open (`verify`, `naive_verify`, `RefreshTokenService`).
+   Run `python security/tokens.py` (~1 s): two forged admin tokens pass the naive verifier.
+3. Read section 6, then sections 7–9 and run `python security/zanzibar_visual.py` (Enter through
+   five steps; < 1 s with `--no-pause`), then `python security/zanzibar.py` (~1 s).
+4. Read section 10 and run `python security/rls.py` (< 1 s).
+5. Read sections 11–13 and run `python security/envelope.py` (~4 s).
+6. Read sections 14–15 and run `python security/abuse.py` (~15 s).
+7. Read section 16 and run `python security/audit_log.py` (< 1 s); then section 17.
+8. Run `python security/security_check.py` (~5 s): every claim so far, checked.
+9. Read the case studies and the principal lens, answer the interview questions out loud, and do
+   the exercises.
+
+Redraw the pictures with `python security/make_figures.py` (needs matplotlib and numpy;
+everything else is standard library). Run from the repo root. Nothing touches the network; every
+script except the timing lines in `passwords.py` prints the same numbers on every run.
+
+> **Safety note.** The cipher in `envelope.py` and the RSA in `tokens.py` are teaching toys:
+> they show the *structure* of the real thing and the ways it breaks. In production use AES-GCM
+> or ChaCha20-Poly1305, Ed25519/ECDSA/RSA-PSS, Argon2id (or scrypt/bcrypt) from vetted libraries,
+> and a managed KMS or HSM. The rule is "don't roll your own crypto"; this folder rolls its own so
+> that you understand what you are buying.
+
+---
+
+## 1. Security is a design property: threat models, trust boundaries, blast radius
+
+**The problem.** "We'll add security later" means a pen test finds every internal service
+trusting every other, the admin API behind the public load balancer, and one credential that
+reads every customer's data: architecture decisions you cannot patch in a sprint.
+
+**The mechanism: threat modelling as a design-review step.** Draw the data-flow diagram, mark the
+**trust boundaries** (where data crosses from less to more trusted: internet → edge, edge →
+service, service → database, your code → a third party), and at every boundary ask Microsoft's
+**STRIDE** questions:
+
+| Threat | Property violated | Example | Typical control (section) |
+|---|---|---|---|
+| **S**poofing | authentication | stolen session cookie, forged JWT | slow hashes, MFA, signed short tokens (2–5) |
+| **T**ampering | integrity | flipped ciphertext byte, edited audit row | MACs/AEAD, signatures, Merkle logs (11, 16) |
+| **R**epudiation | non-repudiation | "I never approved that payout" | tamper-evident audit log with actor identity (16) |
+| **I**nformation disclosure | confidentiality | cross-tenant query, SSRF to metadata | tenant scoping, RLS, egress control (10, 15) |
+| **D**enial of service | availability | credential stuffing burning CPU on hashes | rate limits, challenges, edge scrubbing (14) |
+| **E**levation of privilege | authorization | IDOR, `alg: none`, confused deputy | per-object checks, pinned algorithms (3, 7–8) |
+
+```mermaid
+flowchart LR
+    U["Browser / mobile app"] -->|"TLS"| EDGE["Edge: CDN, WAF,<br/>DDoS scrubbing, bot checks"]
+    EDGE --> GW["API gateway<br/>authn, coarse authz,<br/>rate limits"]
+    GW -->|"mTLS + user token"| SVC["Service<br/>per-object authz"]
+    SVC -->|"check"| AUTHZ["Authorization service<br/>(Zanzibar-style)"]
+    SVC -->|"tenant-scoped session"| DB[("Database<br/>row-level security")]
+    SVC -->|"wrap / unwrap DEK"| KMS["KMS / HSM"]
+    SVC -->|"egress proxy only"| EXT["Third-party APIs,<br/>webhook URLs"]
+    SVC --> AUD["Append-only audit log"]
+    IDP["Identity provider<br/>OIDC, MFA"] -.->|"tokens"| GW
+```
+
+Every arrow above crosses a trust boundary and needs an answer to: *who is calling, what may they
+do, what if this hop is compromised?* **Blast radius** is the question behind the question: when
+(not if) one component is compromised, what else falls? A database credential that reads every
+tenant has a blast radius of "the company"; a per-tenant key, a per-service identity with least
+privilege and a cell boundary ([`../reliability/`](../reliability/) section 14) shrink it.
+
+**Defence in depth needs independent layers.** Three layers that each stop 90% let through
+$0.1^3 = 10^{-3}$ only if they fail independently; three checks trusting the same header fail
+together (section 14 measures it). **When not to go further:** threat modelling is proportional;
+an internal dashboard of public data needs SSO, a payments ledger needs this whole module.
+
+## 2. Password storage: salts, work factors and the attacker's arithmetic
+
+**The problem.** Assume the password table leaks (a backup, an injection, an insider). Users
+reuse passwords, so each reversed hash unlocks accounts elsewhere too (section 14). Encryption
+doesn't help (the key sits on the same servers): you need a one-way function that is **expensive
+to guess against**.
+
+**The mechanism** (`passwords.py`):
+
+```python
+def hash_password(password: str, iterations: int = DEFAULT_ITERATIONS,
+                  salt: Optional[bytes] = None) -> str:
+    if salt is None:
+        salt = os.urandom(SALT_BYTES)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return f"{ALGO}${iterations}${_b64(salt)}${_b64(dk)}"
+```
+
+Three ideas, each measured by the check:
+
+1. **A random salt per user.** Without one, equal passwords give equal hashes (200 SHA-1 hashes
+   of `hunter2`: **1** distinct value; salted: **200**) and the attacker hashes the wordlist once
+   for all users. `crack`, 120 users, 150 words: **150** hashes unsalted vs **9,724** salted
+   ($= \sum_i (\text{rank}_i + 1)$, about users × words / 2). Salt also kills rainbow tables.
+2. **A work factor.** PBKDF2-HMAC-SHA256 with $N$ iterations costs about $2N$ SHA-256
+   compressions per guess. One high-end GPU does on the order of $10^{10}$ SHA-256/s, so:
+
+   ```math
+   \text{guesses/s} \approx \frac{10^{10}}{2N}, \qquad
+   \mathbb{E}[\text{time}] = \frac{2^{H-1}}{\text{guesses/s}}
+   ```
+
+   for a password with $H$ bits of entropy (the attacker finds it, on average, halfway through the
+   space). At $N = 600{,}000$ that is **8,333 guesses/s per GPU** instead of $10^{10}$, a factor of
+   1.2 million.
+3. **Memory hardness.** SHA-256 needs no memory, so GPUs run thousands of guesses in parallel.
+   **Argon2id** and **scrypt** make each guess touch MiBs: 24 GiB fits only
+   $24 \cdot 1024 / 19 \approx 1{,}300$ concurrent 19-MiB guesses. (`hashlib` has scrypt but not
+   Argon2; this module uses PBKDF2 as the stand-in.)
+
+The attacker table from `python security/passwords.py` (expected time for one GPU to crack one
+hash):
+
+| Password | Entropy | SHA-256, 1 round | PBKDF2 1,000 | PBKDF2 600,000 |
+|---|---|---|---|---|
+| in the top 1M of a breach list | ~20 bits | 52 µs | 105 ms | **1 min** |
+| 8 random lowercase | 37.6 bits | 10 s | 6 hours | 145 days |
+| 8 random printable ASCII | 52.6 bits | 4 days | 21 years | 12,614 years |
+| 4 random diceware words | 51.7 bits | 2 days | 12 years | 6,951 years |
+| 6 random diceware words | 77.5 bits | 350,270 years | 7.0e8 years | 4.2e11 years |
+
+The work factor buys a constant (×1.2 million): it rescues *medium* passwords, not `Summer2024!`,
+which is why NIST SP 800-63B says to **reject passwords found in breach corpora** (section 14)
+rather than impose composition rules and forced rotation. And 1,000 rented GPUs divide every cell
+by 1,000.
+
+![Attacker cost vs work factor, and the defender's CPU bill](images/password_cost.png)
+
+**What to look at:** left, every line rises by exactly one decade per decade of iterations: the
+work factor is a linear tax on the attacker. The ✕ at 1 iteration is unsalted SHA-256. At the
+dashed 600k line an 8-character random password moves from days to ~12,600 GPU-years, while the
+top-1M breached password still falls in a minute: no work factor saves a guessable password.
+Right, the same tax on *you*: assuming ~1.6 M PBKDF2 iterations per core-second (one modern
+server core; `passwords.py` times yours, 0.37–0.5 s for 600k on the laptops used to write this),
+1,000 logins/s at peak keep **~375 cores** busy
+hashing. That is why login endpoints are rate-limited *before* the hash (an attacker can make you
+burn CPU) and why some large sites hash on a dedicated pool.
+
+**Parameters** (approximate; re-check the current OWASP Password Storage Cheat Sheet): its 2023
+revision lists Argon2id with 19 MiB, 2 iterations, parallelism 1; scrypt
+$N = 2^{17}, r = 8, p = 1$; bcrypt cost ≥ 10 (it reads only 72 bytes of input); PBKDF2-HMAC-SHA256 600,000 iterations
+where FIPS requires it.
+
+**Operating it.** The parameters travel with the hash, so `UserStore.login` can **rehash on
+login** when `needs_rehash` says it is weaker than policy, and `wrap_all_legacy` protects dormant
+rows today by hashing the *old hash*, `PBKDF2(SHA1(pw))` (the check: 30 rows wrapped, 60 rehashes
+on login, wrong passwords change nothing). Do equal work for unknown usernames so timing doesn't
+reveal accounts. A **pepper** (a key kept in a KMS, not the database) makes a stolen table useless
+on its own. **When not to use passwords:** passkeys (section 5); workload identity for machines
+(section 6).
+
+## 3. Sessions vs tokens, and verifying a JWT without getting owned
+
+**The problem.** After login, every request must prove who sent it:
+
+| Option | How it works | Pros | Cons | Use when |
+|---|---|---|---|---|
+| Server-side session | random ID in an `HttpOnly; Secure; SameSite` cookie, row in Redis/DB | instant revocation; tiny; no crypto to get wrong | a lookup per request on the critical path | web apps with one backend |
+| Self-contained token (JWT) | signed claims (`sub`, `aud`, `exp`, `scope`) verified locally | no lookup; any service or region verifies | **no revocation before `exp`** without a lookup; size; easy to misuse | short-lived service-to-service access, federation |
+| Hybrid | minutes-long JWT + server-side refresh token (section 4) | cheap checks, bounded exposure, revocation at refresh | two token types | the default for APIs and mobile |
+
+**Revocation is the price of statelessness.** A token revoked at a random moment stays valid for
+a remaining time uniform on $[0, \text{TTL}]$: **mean TTL/2, worst case TTL** (`revocation_exposure`:
+452 s for a 900 s TTL). The other side: 10 million sessions refresh **166,667 times a second** at a
+1-minute TTL, 11,111/s at 15 minutes, 2,778/s at 1 hour (figure in section 4). A `jti`
+**denylist** (size revocations/s × TTL) restores instant revocation but brings back the lookup:
+use it for high-value actions.
+
+**The verifier, in the right order** (`tokens.py`):
+
+```python
+key = ring.lookup(header.get("kid", ""), now)       # OUR keyring decides which keys exist
+if key is None:
+    return False, "unknown or retired kid"
+if header.get("alg") != key.alg:                    # the KEY decides the algorithm
+    return False, "alg does not match the key"
+if not key.verify((h64 + "." + p64).encode(), sig): # constant-time inside
+    return False, "bad signature"
+claims = json.loads(unb64url(p64))                  # only now trust the payload
+# then: iss, aud (string or list), exp and nbf with 30 s leeway
+```
+
+Nothing in the token is trusted until the signature has been verified with a key **and an
+algorithm the server chose**. [`../api_design/`](../api_design/) section 11 lists the JWT
+pitfalls and its case study 15.7 tells the 2015 library disclosures; here you build the verifier
+and break it. `naive_verify` does what several JWT libraries did before 2015: it reads `alg` from
+the header. The check forges two admin tokens without any secret:
+
+```
+alg=none               naive: (True, 'ok')  ours: (False, 'alg does not match the key')
+HS256 with public key  naive: (True, 'ok')  ours: (False, 'alg does not match the key')
+```
+
+The second is **key confusion**: the service publishes its RSA *public* key (that is what public
+keys are for); the attacker HMACs a token with those public bytes as the "secret" and sets
+`alg: HS256`; a verifier that picks the algorithm from the header computes the same HMAC and
+accepts. Two more classic holes, each a negative control in the check: a verifier with **no `aud`
+check** accepts a token minted for the billing service at the admin service (any token for any
+service: a confused deputy), and an **early-exit `==`** on the signature leaks it byte by byte.
+`recover_mac_by_timing` recovers a 32-byte HMAC in at most **8,192 oracle queries** (32 × 256)
+instead of $2^{256}$ (the same attack `api_design/webhooks.py` runs against webhook signatures,
+its section 7); against `constant_compare` the same attack guesses blind. Over a network the leak is
+noisy and needs many samples per guess, but it is real and the fix (`hmac.compare_digest`) is
+free.
+
+**Key rotation without a flag day.** `KeyRing.rotate` makes the new key the signer and keeps the
+old `kid` verify-only for a grace window ≥ the longest token lifetime (the check: accepted 10
+minutes after rotation, rejected after the 1-hour window). Verifiers fetch public keys from a
+**JWKS** endpoint (RFC 7517) and refetch, rate-limited, on an unknown `kid`. Across teams prefer
+asymmetric signatures: with HS256 every verifier can also *mint* tokens. Also (RFC 8725): no
+secrets or personal data in the payload (it is base64, not encryption), and sender-constrained
+tokens (mTLS-bound, RFC 8705, or DPoP, RFC 9449) where a stolen token must be useless. **When not
+to use JWTs:** one web app with one backend; a session cookie is simpler and revocable.
+
+## 4. Refresh tokens: rotation and reuse detection
+
+**The problem.** A static refresh token valid for 30 days gives whoever copies it (malware, a
+leaked log, a device backup) 30 days of silent access.
+
+**The mechanism** (`RefreshTokenService`, as in the OAuth 2.0 Security BCP): refresh tokens are
+server-side records in a **family** per login. Each use returns a *new* token and marks the old
+one used (**rotation**). A used token presented again means two parties hold the family and the
+server can't tell which is the thief, so it **revokes the family** (**reuse detection**):
+
+```python
+if used:
+    if self.detect_reuse:
+        self.families[family] = (user, exp, True)     # everyone in this family is logged out
+        return "reuse_detected", None
+    return "used", None
+```
+
+The check: `t0` → `t1` ("ok"), replay `t0` → "reuse_detected", then `t1` → "revoked"; the victim
+logs in again. Without detection the replay is merely refused and the *newer* token survives: a
+thief who refreshes first keeps the session and the victim gets logged out.
+
+`theft_simulation` steals the victim's refresh token at a random moment of their working day;
+the thief refreshes every 15 minutes around the clock, the victim every 15 minutes while online
+(09:00–17:00); 200 thefts, 7-day horizon:
+
+| Policy | Attacker access, mean | Worst of 200 |
+|---|---|---|
+| static refresh token (no rotation) | 168.0 h | 168.0 h |
+| rotation, no reuse detection | 163.8 h | 168.0 h |
+| rotation + reuse detection | **0.6 h** | 16.3 h |
+
+![Access-token lifetime trade-off and stolen refresh tokens](images/token_tradeoffs.png)
+
+**What to look at:** left, the two curves cross: a 1-minute access token is revoked within 30 s on
+average but costs 166,667 refreshes/s for 10 million sessions; a 24-hour token costs 116/s but a
+revoked one keeps working for 12 hours on average. Most systems settle at 5–15 minutes. Right,
+rotation *alone* barely helps (the thief refreshes immediately and wins the race); reuse detection
+cuts the mean to 0.6 h. The worst case, 16.3 h, is a theft just before 17:00: detection needs the
+victim to come back online and present the old token. Reuse detection is only as fast as the
+legitimate client's next refresh; sender-constrained tokens (DPoP, mTLS) close the gap by making a
+copied token useless.
+
+**Trade-offs.** Rotation makes every refresh a write, and flaky networks cause *benign* reuse (the
+response with the new token is lost, the app retries with the old one): allow a reuse grace of a
+few seconds or return the same successor to a retried request.
+
+## 5. OAuth 2.0, OpenID Connect, MFA and passkeys
+
+**The problem.** A third-party app needs to read a user's calendar without learning their
+password, and your mobile app should sign in through your identity provider without handling
+passwords itself.
+
+**OAuth 2.0** (RFC 6749) is *delegated authorization*: the user consents, and the client receives
+an **access token** scoped to what was granted. **OpenID Connect** adds *authentication* on top:
+an **ID token** (a JWT whose `aud` is the client) that says who logged in. Which token is for
+what is a classic interview question: the ID token is for the client to learn the user's
+identity, the access token is for calling the resource server, and the refresh token goes only to
+the authorization server.
+
+```mermaid
+sequenceDiagram
+    participant U as User browser
+    participant C as Client app
+    participant A as Authorization server
+    participant R as Resource API
+    C->>C: make code_verifier, code_challenge = SHA256 of it
+    C->>U: redirect to A with client_id, scope, state, code_challenge
+    U->>A: log in, MFA, consent
+    A->>U: redirect back with one-time code and state
+    U->>C: code and state, client checks state
+    C->>A: POST /token with code and code_verifier
+    A->>A: SHA256 of verifier must equal stored challenge
+    A-->>C: access token, refresh token, ID token
+    C->>R: GET /calendar with Bearer access token
+    R->>R: verify signature, iss, aud, exp, scope
+```
+
+Flows: **authorization code + PKCE** (RFC 7636) for every user-facing client (a stolen code is
+useless without `code_verifier`); **client credentials** for services with no user (prefer mTLS
+or signed-JWT client auth to shared secrets); **device authorization** for TVs and CLIs. Implicit
+and password grants are deprecated by the OAuth 2.0 Security BCP (RFC 9700).
+
+**MFA and passkeys.** SMS codes can be SIM-swapped; TOTP codes and push approvals can be phished
+in real time or fatigued. **WebAuthn/FIDO2 passkeys** sign a challenge with a per-site key bound
+to the origin, so a look-alike domain gets a useless signature, and the server stores only a
+public key. Require phishing-resistant MFA for admin and production access. **When not to use
+OAuth:** a first-party app with its own login needs a session cookie, not delegation.
+
+## 6. Service-to-service identity: mTLS, workload identity and zero trust
+
+**The problem.** Inside the data center, service A calls service B. The old answer was "the
+network is trusted": anything inside the firewall may call anything. One compromised host (a
+vulnerable dependency, a phished laptop on the VPN) then reaches every service, which is how
+breaches turn into catastrophes.
+
+**Zero trust** (Google's **BeyondCorp**, case study 18.2): no request is trusted because of
+*where* it comes from. Every request carries a verifiable identity of the *workload* (and of the
+end user, when there is one), every hop authenticates and authorizes, and access decisions use
+device and context, not network location.
+
+**Workload identity.** Each workload gets a cryptographic identity, e.g. a SPIFFE ID
+`spiffe://prod.example.com/ns/payments/sa/ledger`, delivered as a short-lived X.509 certificate
+(an SVID) by a local agent that first *attests* what the workload is (which Kubernetes service
+account, which VM image). Services then speak **mutual TLS**: both sides present certificates,
+both verify the other against the trust domain's CA, and authorization policies name identities
+("ledger may call payments-db; nothing else may"). A service mesh sidecar can do the handshakes
+and rotation for you.
+
+Certificates live **hours, not years** (a stolen key expires on its own); identity comes from
+**attestation**, not a bootstrap secret on disk; every hop authorizes, so lateral movement needs a
+new identity per hop; end-user context travels as a signed token, never a bare `X-User-Id` header.
+**Cost:** handshakes (amortised by pooling, [`../networking/`](../networking/) section 4), a CA
+that is now tier-0 (issue early, with lifetimes a few times the refresh interval), and a
+migration with plaintext and mTLS side by side until every client is enrolled.
+
+## 7. Authorization models: RBAC, ABAC, ReBAC, and where to enforce
+
+**The problem.** Authentication tells you *who*; authorization decides *may they do this to that
+object*. The OWASP API Security Top 10 (2023) ranks *Broken Object Level Authorization* first:
+`GET /invoices/123` checks that the caller is logged in, not that invoice 123 is theirs.
+
+| Model | How it works | Pros | Cons | Use when |
+|---|---|---|---|---|
+| ACL | list of (principal, permission) on each object | direct, easy to audit per object | no inheritance; huge for shared content | files, simple sharing |
+| **RBAC** | users → roles → permissions | simple, auditable, maps to job functions | role explosion (`editor-eu-finance-q3`); no per-object relationships | internal tools, admin consoles, cloud IAM basics |
+| **ABAC** | policy over attributes of user, resource, environment (`dept == resource.dept and time < 18:00`) | expressive, fine-grained, context-aware | hard to answer "who can access X?"; policies sprawl | regulated data, conditional access |
+| **ReBAC** | permissions derived from a graph of relationships (owner of, member of, parent folder) | natural for sharing, groups, hierarchies; can answer reverse queries via Expand | needs a graph store and careful consistency (section 9) | collaboration products: docs, drives, repos |
+
+**Policy engines** (OPA-style) evaluate declarative policy-as-code in a library or sidecar,
+tested and reviewed like code: good for ABAC and infrastructure rules; ReBAC still needs the
+relationship data, which is what Zanzibar-style services store.
+
+**Where to enforce:**
+
+| Layer | Good for | Not enough because |
+|---|---|---|
+| Edge / API gateway | authentication, coarse scopes ("has `invoices:read`"), rate limits | it does not know who owns invoice 123 |
+| Service | per-object checks next to the business logic | every new endpoint must remember; one forgotten check is a leak |
+| Data layer (RLS, tenant-scoped keys) | a backstop that holds even when code forgets (section 10) | coarse: tenant, not "shared with Bob" |
+
+Use all three. Deny by default, check *every* object, return 404 rather than 403 when existence
+itself is sensitive, and log decisions (section 16).
+
+## 8. Zanzibar from scratch: relation tuples, rewrites, Check and Expand
+
+**The problem.** Google's products each had their own ACL code and semantics, yet needed one
+consistent answer across products at millions of checks per second (case study 18.1).
+
+**Data model.** Everything is a **relation tuple** `object#relation@user`, where the user is a
+user ID or a **userset** `object#relation`:
+
+```
+doc:readme#owner@user:alice
+doc:readme#parent@folder:handbook          (an object: used for inheritance)
+folder:handbook#viewer@group:eng#member    (a userset: every member of group:eng)
+group:eng#member@group:sre#member          (nested groups)
+group:sre#member@user:carol
+```
+
+A **namespace config** says how relations derive from each other (`DOCS_CONFIG` in
+`zanzibar.py`, the paper's example):
+
+```python
+"doc": {
+    "owner":  This(),
+    "editor": Union(This(), Computed("owner")),                     # owners can edit
+    "viewer": Union(This(), Computed("editor"),                      # editors can view
+                    TupleToUserset("parent", "viewer")),             # viewers of my folder too
+    "parent": This(),
+},
+```
+
+**Check** evaluates the rewrite tree for (object, relation, user): `This` reads tuples and follows
+usersets, `Computed` re-checks another relation on the same object, `TupleToUserset` follows
+`parent` to other objects. Each recursive sub-check is a **dispatch** (an RPC to another server in
+production, where union branches run in parallel). `python security/zanzibar_visual.py` prints
+the walk for `check(doc:readme#viewer, user:carol)`: doc viewer → editor → owner (dead end) →
+parent `folder:handbook#viewer` → `group:eng#member` → `group:sre#member` → tuple found: **6
+dispatches**, and carol is named nowhere on the doc.
+
+**Cycles.** Groups may contain each other. `_check` cuts a revisit of an (object, relation) on
+the current path; a `False` produced by a cut is **tainted** (valid only on this path) and never
+cached, since caching it would later deny a legitimate user. Against an independent **brute-force
+least fixpoint** (apply every rewrite to every object until nothing changes) on 80 random worlds
+with cycles: **21,024 triples, 0 mismatches**. **Expand** (one level of the userset tree, expanded
+by the client to a fixpoint) and snapshot reads at old versions match too.
+
+**Fan-out and the two answers to it.** Nested groups make Check expensive: `fanout_experiment`
+shares 50 docs with a root group that contains 3 subgroups per level:
+
+| Depth | Groups | Dispatches, no cache | User not in tree | Cache, mean of 50 | Cache, warm | Leopard | Longest dispatch chain |
+|---|---|---|---|---|---|---|---|
+| 1 | 4 | 5 | 7 | 2.1 | 2.0 | 2 | 3 |
+| 3 | 40 | 41 | 43 | 2.8 | 2.0 | 2 | 5 |
+| 6 | 1,093 | 1,094 | 1,096 | 23.8 | 2.0 | 2 | 8 |
+
+1. **The check cache**, keyed by (object, relation, user, snapshot): the first doc costs 1,094
+   dispatches, the next 49 cost 2 each because `group:root#member@user` is cached. The paper also
+   describes rounding evaluation snapshots to a coarse granularity so concurrent checks share
+   cache entries, and a lock table that collapses concurrent identical requests (the cache
+   stampede of [`../caching/`](../caching/)).
+2. **The Leopard index** flattens nested groups offline into two set families:
+   `MEMBER2GROUP(user)` (groups the user is directly in) and `GROUP2GROUP(group)` (all groups
+   nested inside it). Membership at *any* depth is one intersection:
+   $\text{MEMBER2GROUP}(u) \cap \text{GROUP2GROUP}(g) \neq \emptyset$. The check verifies it against
+   Check on 2,376 questions. The real index is built from snapshots and kept fresh by an
+   incremental layer reading the tuple change log.
+
+![Check dispatches and latency vs group nesting depth](images/zanzibar_fanout.png)
+
+**What to look at:** left (log scale), without help the work is $\approx 3^{d}$ dispatches: 1,094
+at depth 6, the same whether the user is found at the end or is not a member at all (a "deny"
+explores everything: denials are the expensive case). The cache flattens *repeat* checks to 2
+(warm, hidden under the Leopard line) but the mean over 50 docs is still 23.8 because the first
+one is cold. Leopard is 2 at every depth, cold or warm, for every user. Right, even with perfect
+parallel fan-out the latency is the longest dispatch chain: depth + 2 hops, 8 ms at depth 6 at
+1 ms per hop, vs 2 hops with the index. Deep nesting is a latency problem, not just a cost one.
+
+**Architecture.** Tuples in a replicated database with snapshot reads (Spanner), sharded by
+object; servers fan sub-checks out to the owners of each piece; a watch API streams changes to
+indexes. SpiceDB, OpenFGA and Airbnb's Himeji follow the model. **When not to use it:** a handful
+of roles per tenant is RBAC in your own database, without a new tier-0 service.
+
+## 9. The new-enemy problem and zookies
+
+**The problem.** The paper's example: Alice removes Bob from a document's ACL, then Charlie adds
+new content. If Bob's check runs on a replica that hasn't seen the removal, Bob reads content
+added *after* he lost access. The content lives in the *application's* storage, so ordering inside
+the ACL store alone can't help.
+
+**The mechanism: zookies.** Saving content first does a content-change check at the latest
+snapshot, which returns a **zookie** (an opaque version at least as new as every acknowledged ACL
+change); the app stores it *with the content*. Reads of that content send the zookie, and
+Zanzibar must evaluate at a snapshot **at least as fresh**: caught-up replicas answer, others
+wait or forward. Checks without a zookie use stale, well-cached snapshots.
+
+`new_enemy_simulation`: the ACL change commits at the leader; each replica applies it after an
+exponentially distributed lag; Charlie saves content 0–100 ms later; Bob reads 0–100 ms after
+that:
+
+| Mean replica lag | Violations without zookies | Checks that wait with zookies | Mean extra latency per check |
+|---|---|---|---|
+| 10 ms | 1.4% | 1.4% | 0.1 ms |
+| 50 ms | 20.2% | 20.2% | 9.8 ms |
+| 200 ms | 62.5% | 62.5% | 130 ms |
+| 1 s | 91.5% | 91.5% | 937 ms |
+
+With zookies the violation rate is **0** in every row (the check: 0 of 1,000 at 200 ms lag, while
+the stale-snapshot negative control violates in 63%).
+
+![New-enemy violations vs replica lag, and the cost of zookies](images/new_enemy.png)
+
+**What to look at:** left, the violation rate tracks replica lag: at a 100 ms mean lag, 41% of
+reads that follow an ACL change by under 200 ms leak; at 1 s, almost all do. The green line is 0
+everywhere. Right, the price is paid only by checks whose zookie is newer than their replica:
+the waiting fraction equals the violation rate it prevents, one for one. The design lesson is that
+consistency here is *per request*: the client says how fresh is fresh enough, rather than
+making every check strongly consistent (slow and uncacheable) or every check stale (unsafe). The
+same idea appears as session tokens and "read your writes" in
+[`../replication/`](../replication/) and as snapshot reads in [`../consensus/`](../consensus/).
+
+**When not to bother:** ACLs and content in one strongly consistent database, checked in the
+same transaction, are already ordered.
+
+## 10. Multi-tenant isolation: tenant IDs everywhere, row-level security
+
+**The problem.** In a pooled design ([`../architecture/`](../architecture/) section 9) every
+tenant's rows share tables, so isolation is one `WHERE tenant_id = ?` that every query must get
+right, forever. `rls.py` shows three ways to get it wrong. Tenant `T0` asks for
+`status = 'open' OR priority = 'high'`:
+
+```
+naive_concat   71 rows, other tenants' rows:  53 ['T1', 'T2', 'T3']
+paren_concat   18 rows, other tenants' rows:   0 []
+scoped_query   18 rows, other tenants' rows:   0 []
+```
+
+`"tenant_id = 'T0' AND " + filter` parses as `(tenant AND open) OR high`, because AND binds
+tighter than OR: every tenant's high-priority rows leak (64 of 300 random filters in the check).
+Adding parentheses fixes precedence but not composition by string: the filter
+`status = 'open') OR (status != 'nothing'` closes the parenthesis and returns **all 120 rows, 93
+foreign**. `scoped_query` parses the user's filter **on its own** (so an unbalanced parenthesis is
+a syntax error, not an escape) and composes trees, `And(TenantEq, filter)`: identical to brute
+force on 300 random filters. This is the same lesson as parameterised SQL: never build a security
+predicate by concatenating strings.
+
+**The backstop: the table enforces it.** The worst leaks come from the code path someone added
+later: a CSV export, an admin script, a new endpoint. `forgot_filter` leaks in 291 of 300 random
+queries; after `Table.enable_rls()` (the analogue of PostgreSQL `CREATE POLICY ... USING
+(tenant_id = current_setting('app.tenant'))` plus `ENABLE ROW LEVEL SECURITY`) the same code
+leaks in **0 of 300**, because every scan applies the session's tenant. In PostgreSQL, superusers
+and roles with `BYPASSRLS` skip policies, and so does the table owner unless you also
+`FORCE ROW LEVEL SECURITY`: connect the application as a non-owner role. Set the tenant from the
+authenticated token, never from a request parameter.
+
+**Tenant context everywhere else:** in every cache key, queue partition, storage prefix and
+search filter (a cache key without it is a cross-tenant leak); in every log line and trace;
+per-tenant keys (section 12); per-tenant quotas against noisy neighbours
+([`../reliability/`](../reliability/) sections 8–9); and IDOR tests (`get_by_id_unscoped` returns
+T2's ticket to T0).
+
+**When not to pool.** Regulated or very large tenants: a silo (dedicated database or account)
+makes isolation a property of the infrastructure rather than of every query, at N times the
+operational cost.
+
+## 11. Cryptography for system designers: hash, MAC, signature, AEAD
+
+You don't implement cryptography at work, but you choose it, and the choice has system-level
+consequences:
+
+| Primitive | Gives you | Key | Example | Typical mistake |
+|---|---|---|---|---|
+| Hash (SHA-256) | integrity against accidents; a fingerprint | none | content addressing, Merkle trees (section 16) | using it alone for passwords (section 2) or as a MAC |
+| MAC (HMAC-SHA256) | integrity + authenticity between holders of a shared key | symmetric | webhooks, cursors, session cookies | `==` compare; one key everywhere |
+| Signature (Ed25519, ECDSA, RSA-PSS) | anyone can verify, only the key holder can sign | key pair | JWTs across teams, software signing, CT logs | trusting the token's choice of algorithm (section 3) |
+| AEAD (AES-GCM, ChaCha20-Poly1305) | confidentiality + integrity, plus authenticated context (AAD) | symmetric | data at rest, TLS records | nonce reuse; encrypting without authenticating |
+
+**Why authenticated encryption, measured.** `envelope.py` builds a toy AEAD (an HMAC-SHA256
+keystream XORed with the data, then an HMAC tag over AAD, nonce and ciphertext: encrypt-then-MAC)
+and its broken variants:
+
+- **Encryption without a MAC is malleable.** One flipped ciphertext byte turns
+  `amount=100;to=alice` into `amount=900;to=alice`, silently. With the tag, **all 568 single-bit
+  flips** (39-byte message + tag) and the wrong key, nonce and context are rejected.
+- **Nonce reuse destroys a stream cipher.** Two messages under one key and nonce give
+  $c_1 \oplus c_2 = p_1 \oplus p_2$; knowing $p_1$ reveals $p_2$ (the check recovers
+  `salary=12000;name=bob`). AES-GCM fails the same way, and also loses its authentication key.
+  With random 96-bit nonces, keep each key under roughly $2^{32}$ messages (NIST SP 800-38D's
+  guidance for random IVs), or use derived per-object keys as envelope encryption does.
+- **AAD binds context.** The store seals each object with AAD `tenant/object-id`, so a ciphertext
+  copied onto another tenant's row fails to decrypt instead of being served.
+
+**TLS everywhere.** TLS 1.3 to the edge and mTLS inside (section 6); terminate as late as your
+architecture allows, and treat every plaintext hop (load balancer → pod over "trusted" network)
+as a finding. HSTS keeps browsers on HTTPS.
+
+## 12. Encryption at rest: KMS, envelope encryption, rotation and crypto-shredding
+
+**The problem.** Disks, snapshots and backups leave your control. Keys should live in an
+HSM-backed **KMS** (small, audited, rate-limited), but you can't send terabytes through it.
+
+```mermaid
+flowchart LR
+    APP["Service"] -->|"1 generate DEK locally<br/>2 AEAD-encrypt object"| BLOB[("Object store<br/>ciphertext + wrapped DEK")]
+    APP -->|"3 wrap DEK<br/>(context = tenant/object)"| KMS["KMS / HSM<br/>root keys never leave"]
+    KMS -->|"wrapped DEK"| APP
+    TK["Tenant key<br/>(wrapped by root)"] -.->|"wraps object DEKs"| BLOB
+    KMS -.->|"wraps tenant keys"| TK
+```
+
+**Envelope encryption.** Encrypt each object locally with a fresh **data encryption key** (DEK),
+have the KMS **wrap** the DEK under a **key encryption key** (KEK) that never leaves it, and store
+the wrapped DEK with the ciphertext. `EnvelopeStore` adds the multi-tenant level: root KEK (KMS) →
+**tenant key** (stored wrapped) → object DEK. Both consequences are checked:
+
+1. **Rotation re-wraps keys, not data.** `rotate_root` re-wraps 5 tenant keys (**320 bytes**),
+   reads no object, leaves every ciphertext byte-identical, and the old root can then be destroyed
+   with all 150 objects readable. One tenant-key rotation re-wraps its 30 DEKs (1,920 bytes).
+2. **Crypto-shredding.** `shred_tenant` deletes one 64-byte wrapped key; the tenant's 30 objects
+   become noise *including backup copies* (the check restores **0** with every remaining key)
+   while 120 others still read. That is erasure for immutable stores (`KeyVault` in
+   [`../architecture/`](../architecture/) section 5) and how "bring your own key" works.
+
+![Bytes touched and wall-clock time of a key rotation](images/envelope_rotation.png)
+
+**What to look at:** left, re-encrypting grows with the data (red, read + write: 2 × 10^14 bytes
+at 100 TB), re-wrapping object DEKs with the object count (orange, 64 B per 1 MiB object: 6 GB,
+~33,000× less), re-wrapping tenant keys is flat (green, 64 KB for 1,000 tenants); stars are the
+measured toy store. Right, a model of 100 TB: re-encrypting at 1 GB/s takes **28 h**; re-wrapping
+every DEK *through the KMS* at an assumed 1,000 calls/s takes **53 h** (2 calls per DEK; AWS KMS's
+default shared quota for symmetric operations is 5,500–100,000 requests/s per account and region
+depending on the region, but every service in the account shares it, so a rotation job gets a
+slice: quotas bind); re-wrapping DEKs locally under tenant keys, 1.6 min; tenant keys, 2 s.
+Hierarchies keep the KMS off the per-object path.
+
+**Real KMSs.** Managed KMSs (AWS KMS, Google Cloud KMS, Azure Key Vault) keep old versions of a
+rotated key for decryption, so routine rotation re-wraps nothing; you re-wrap only to *retire* a
+compromised version. Pass an **encryption context** (tenant, object ID) on every call: it binds
+the wrapped key to its owner and appears in the KMS audit log. Cache unwrapped keys briefly (the
+toy store calls the KMS on all 600 puts), and treat the KMS as tier-0. **When not to build your
+own envelopes:** managed disk/bucket encryption already covers lost media.
+
+## 13. Secrets management and the software supply chain
+
+**Secrets** live in a secret manager, fetched with the workload's identity (section 6), never in
+code, images or CI logs. Prefer **dynamic, short-lived credentials** (a database user minted per
+deployment); rotate the rest on a schedule and after departures or incidents, with a dual-validity
+window like `kid` rotation (section 3). Make them **detectable**: prefixed, checksummed formats
+(`ghp_…`, `sk_live_…`) let scanners find leaks without false positives (case 18.7).
+
+**Supply chain.** Builds run thousands of dependencies with the build's privileges. From cheapest:
+lockfiles with hashes; fewer dependencies; an **SBOM** (SPDX, CycloneDX) per artifact to answer
+"where do we run library X?" in minutes (Equifax, case 18.4); isolated, ephemeral, reproducible
+builds; **signed artifacts** with provenance (Sigstore, SLSA) verified at deploy; and anomaly
+watching, because the xz backdoor (case 18.8) shipped in official release tarballs.
+
+## 14. Abuse at the edge: DDoS, bots and credential stuffing
+
+**DDoS in layers.** Volumetric floods are absorbed by **anycast** and upstream scrubbing (you
+can't out-provision them); SYN floods by **SYN cookies** (state encoded in the sequence number,
+nothing allocated until the handshake completes); L7 floods by **rate limits per
+key/IP/fingerprint** ([`../reliability/`](../reliability/) section 8), caching, bot signals and
+load shedding. The 2023 HTTP/2 "Rapid Reset" attack (open and cancel streams in a loop) peaked at
+about 398 million requests/s by Google's report: limits must count *work*, not completed requests.
+
+**Credential stuffing is not brute force.** Attackers replay (email, password) pairs leaked from
+*other* sites, betting on reuse; each account is tried about once, from many IPs. `abuse.py`
+simulates 60,000 leaked pairs (half for real accounts, 2% of those reusing the password) fired at
+50,000 accounts over 6 hours, alongside normal logins; all parameters are modelling assumptions,
+the *relative* effects are the point:
+
+| Defences (cumulative) | Compromised, 100-IP botnet | Compromised, 20,000 IPs | Legit users challenged (20,000 IPs) |
+|---|---|---|---|
+| none | 578 | 578 | 0 |
+| per-account lockout (5 failures/h) | 578 | 578 | 0 |
+| + per-IP limit (10 failures/h) | 61 | 578 | 0 |
+| + breached-password check | 10 | 96 | 0 |
+| + failure-ratio alarm → challenge | 4 | 32 | 1,323 |
+| + MFA (50% enrolled) | 2 | 14 | 1,323 |
+
+![Credential stuffing vs defence layers](images/credential_stuffing.png)
+
+**What to look at:** left, lockout equals "none" (578 = 578): one try per account never trips
+it; it only lets attackers lock users out. The per-IP limit cuts a 100-IP botnet by 89% and does
+*nothing* against 20,000 IPs. The breach check removes reusable credentials before the attack
+(5,412 forced resets, common passwords included). The site-wide failure ratio (from ~8% normally to
+over 30% during the attack) is the strong signal: it turns on challenges for logins from
+unrecognised devices. Right, the price: every attempt that reaches the password check costs a
+slow hash (60,000 × ~0.37 s ≈ 6 CPU-hours here), and 1,323 legitimate users on new devices see a
+challenge. Each layer is a trade between attacker cost and user friction.
+
+**k-anonymity breach checks.** To check a password against a corpus of on the order of $10^9$
+leaked hashes without sending it anywhere, the client sends only the first 5 hex characters of
+its SHA-1 (20 bits); the server returns all suffixes in that bucket and the client compares
+locally (the Pwned Passwords range API design). With $10^9$ hashes over $16^5 = 1{,}048{,}576$
+buckets each response holds ~954 suffixes, so the server learns almost nothing. `is_breached`
+agrees with brute-force membership on 2,000 queries and the server's log holds only 5-character
+prefixes.
+
+## 15. SSRF, input validation and replay protection
+
+**SSRF.** Any feature where *your server fetches a URL the user supplies* (webhooks, link
+previews, image import, PDF rendering) lets an attacker make requests from inside your network:
+to admin ports, internal services, and the cloud **instance metadata service** at
+`169.254.169.254`, which hands out the instance role's credentials (case study 18.3). Defences:
+send all user-directed fetches through an **egress proxy** that resolves DNS itself and refuses
+private, loopback and link-local ranges *after* resolution and on every redirect (attackers use
+DNS names that resolve to internal IPs, and DNS rebinding); require **IMDSv2** (a session token
+obtained with a `PUT`, a token response with a low IP hop limit, and requests carrying
+`X-Forwarded-For` rejected, so a simple GET-forwarding SSRF can't reach it); give
+instance roles least privilege so stolen credentials read little.
+
+**Input validation.** Allowlist schemas at the trust boundary; reject rather than "fix"; keep data
+and code apart (bound parameters, auto-escaping templates, no shell strings, no untrusted
+deserialisation). Section 10 is the same rule for a tenant predicate.
+
+**Browser-facing surfaces.** Cookie sessions invite **CSRF** (another site's form rides the
+user's cookie): `SameSite=Lax` or `Strict` cookies plus a per-session anti-CSRF token on
+state-changing requests, and never mutate on `GET`. **XSS** turns any script injection into the
+user's session: context-aware output encoding, a strict **Content-Security-Policy**, and
+`HttpOnly` cookies so injected script can't read the session. **CORS** relaxes the same-origin
+policy for reads; it is not an authentication mechanism, and a reflected `Origin` with
+`Access-Control-Allow-Credentials: true` hands your API to every site. Bearer tokens in headers
+avoid CSRF but sit within reach of XSS if stored in `localStorage`: the cookie vs token choice of
+section 3 is also a browser-threat choice.
+
+**Replay protection.** A signed request captured in transit is still validly signed. Sign a
+**timestamp and a nonce** with the body and accept each nonce once within a window
+(`ReplayGuard`): requests older than the window fail on the timestamp, so nonces need only be
+remembered for one window, bounding memory at about rate × 2 × window. The check sends 3,000
+requests at 2/s with 10% replays and 5% stale or future timestamps: every replay and stale
+request rejected, all 2,556 fresh ones accepted, at most 537 nonces held. Webhook signatures
+([`../api_design/`](../api_design/) section 7) apply this on the receiving side (a timestamp
+inside the signed payload, a 300 s tolerance, dedupe by event ID); idempotency keys (its
+section 3) use the same remember-it-once store, but to make *honest* retries safe rather than to
+stop an attacker.
+
+## 16. Audit logs and transparency: hash chains and Merkle trees
+
+**The problem.** After an incident the audit log answers who did what, when; so an intruder or a
+careless admin edits it. Make edits **detectable** and, ideally, verifiable by outsiders.
+
+**Hash chain:** $h_i = H(h_{i-1} \Vert e_i)$. The head commits to the whole history: the check
+catches all **88 single edits, deletions and swaps** in a 30-entry log. Its blind spot is the
+tail: truncating to 20 entries passes chain-only verification (a negative control) and is caught
+only by comparing with a head **anchored elsewhere** (published, signed, sent to another system).
+Verifying one entry costs O(n).
+
+**Merkle tree (RFC 6962):** leaves $H(\texttt{0x00} \Vert d)$, nodes
+$H(\texttt{0x01} \Vert l \Vert r)$, split at the largest power of two below n. Two logarithmic
+proofs make the log auditable without downloading it:
+
+- **inclusion**: "entry i is in the tree with root R": the sibling hashes up the path. For 1,000
+  entries, **10 hashes (320 bytes)**.
+- **consistency**: "the size-m tree is a prefix of the size-n tree": proves the log is append-only.
+  600 → 1,000 entries: **8 hashes**; a log rewritten at entry 123 fails.
+
+The check builds every proof for every $m \le n \le 64$ (2,080 of each) with RFC 9162's
+verification algorithms, rejects forged and misplaced leaves and 404 of 404 rewritten histories,
+and compares roots with a direct recursive implementation. The prefixes matter: without them a
+2-leaf "tree" whose leaves are the concatenated child hashes has the **same root** as the real
+4-leaf tree (`second_preimage_demo`), so an attacker proves inclusion of an entry that was never
+logged.
+
+![Merkle proof size vs log size, compared with a hash chain](images/merkle_proofs.png)
+
+**What to look at:** left, inclusion proofs sit exactly on $\lceil \log_2 n \rceil$ and
+consistency proofs at most one hash above: 17 and 18 hashes at ~90,000 entries. Right, to audit
+one entry of a 10-billion-entry log a chain verifier re-hashes ~320 GB of hashes, a Merkle
+verifier fetches about 1 KB. That gap is what makes **Certificate Transparency** (case 18.5)
+possible: browsers and monitors check that a certificate is logged and that logs never rewrite
+history. The same structure underlies Sigstore's Rekor log, Google's Trillian, and
+key-transparency systems.
+
+**Operating it.** Log security events (logins, permission changes, key use, exports, admin
+actions) with actor, target, tenant, request ID and outcome, ship them off-host to an append-only
+store in another account, anchor the head, and never log secrets or full tokens.
+
+## 17. Privacy by design: minimise, expire, erase, localise
+
+- **Minimise.** Data you never collect can't leak. Store a hash or token instead of the raw
+  value when you only need equality (with a keyed HMAC, since phone numbers are guessable), and
+  keep PII in a few well-guarded stores referenced by ID.
+- **Retention.** Every dataset gets a TTL tied to its purpose, enforced by the system (object
+  lifecycle rules, partition drops), including logs, traces, analytics copies and backups.
+- **Erasure** (GDPR Article 17; requests generally answered within a month). The hard part is
+  the copies: caches, search indexes, warehouses, event logs and backups. Keep a data map of where
+  each field flows; delete through the primary store and propagate deletions as events; for
+  immutable stores, **crypto-shred** per-subject or per-tenant keys (section 12).
+- **Residency.** Some data must stay in a region: partition by home region and keep the data
+  plane regional, letting only non-personal metadata cross
+  ([`../architecture/`](../architecture/) section 11).
+- **Access.** Just-in-time, approved and logged (section 16); analysts get pseudonymised data.
+
+## 18. Case studies
+
+### 18.1 Google Zanzibar: one authorization system for every product
+
+- **Context** — authorization for Calendar, Cloud, Drive, Maps, Photos, YouTube and more; the
+  paper reports trillions of tuples, millions of checks/s, p95 under 10 ms and over 99.999%
+  availability across 3 years.
+- **Problem** — per-product ACL systems with inconsistent semantics, and correctness under
+  replication (the new-enemy problem) at global scale.
+- **What they did** — relation tuples and userset rewrites (section 8, `zanzibar.py`), Spanner
+  snapshot reads with **zookies** (section 9), distributed caching, the **Leopard** index.
+- **Trade-off / what it cost** — a tier-0 service on every request path; clients store zookies;
+  deep nesting needs a separate index.
+- **Lesson for your interviews** — "Sharing is a graph: tuples, rewrites, and checks at a
+  snapshot at least as fresh as the content's zookie."
+- **Source** — Pang et al., *Zanzibar: Google's Consistent, Global Authorization System*,
+  USENIX ATC 2019.
+
+### 18.2 Google BeyondCorp: no trusted network
+
+- **Context** — employee access to Google's internal applications.
+- **Problem** — a perimeter trusts everything inside it; one compromised machine reaches all.
+- **What they did** — device inventory and device certificates, an access proxy in front of
+  every internal app, per-request decisions from user, device state and context; users moved
+  gradually to an unprivileged network (section 6).
+- **Trade-off / what it cost** — years of migration; the proxy and policy engine become critical.
+- **Lesson for your interviews** — "Network location is not identity: authenticate and authorize
+  every request at every hop."
+- **Source** — Ward and Beyer, *BeyondCorp: A New Approach to Enterprise Security*, ;login:
+  (USENIX), December 2014, and the follow-up BeyondCorp papers.
+
+### 18.3 Breach: Capital One 2019, SSRF to the metadata service
+
+- **Context** — a bank running applications on AWS EC2 with data in S3.
+- **Problem** — per the public criminal complaint, a misconfigured web application firewall let
+  the attacker make the server fetch instance-role credentials from the EC2 metadata service and
+  copy S3 data on about 100 million people in the US and 6 million in Canada; the OCC later
+  fined the bank \$80 million.
+- **What they did** — AWS released **IMDSv2** (session tokens, hop limits) in November 2019, widely
+  seen as the answer to this attack class (section 15).
+- **Trade-off / what it cost** — IMDSv2 migrations across SDKs and containers; ongoing IAM work.
+- **Lesson for your interviews** — "Server-side URL fetches go through an egress proxy that blocks
+  internal and metadata addresses; instance roles get least privilege."
+- **Source** — US v. Thompson criminal complaint (2019); Capital One statements (July 2019); OCC
+  enforcement action (2020); AWS IMDSv2 announcement (November 2019).
+
+### 18.4 Breach: Equifax 2017, an unpatched framework and a blind monitor
+
+- **Context** — a credit bureau's dispute portal built on Apache Struts.
+- **Problem** — CVE-2017-5638 was fixed in March 2017; the portal stayed unpatched, attackers got
+  in from May and took data on about 147 million people. GAO and House Oversight reports describe
+  an asset inventory that missed Struts and an expired certificate that left a traffic-inspection
+  device blind to the exfiltration for months.
+- **What they did** — patched, replaced tooling and leadership; settled with US regulators for up
+  to about \$700 million (2019).
+- **Trade-off / what it cost** — skipped hygiene cost far more than the hygiene.
+- **Lesson for your interviews** — "Inventory and SBOMs find every copy of a vulnerable library in
+  hours, and monitoring alerts when it goes blind."
+- **Source** — US GAO-18-559 (2018); House Committee on Oversight report (December 2018).
+
+### 18.5 Certificate Transparency: Merkle logs for the web PKI
+
+- **Context** — hundreds of certificate authorities can each issue for any domain.
+- **Problem** — misissued certificates (the 2011 DigiNotar compromise) could be used silently.
+- **What they did** — public append-only **Merkle logs** (RFC 6962, 2013; RFC 9162, 2021): CAs
+  log certificates and get signed timestamps, Chrome requires them for certificates issued since
+  2018, monitors watch their domains and auditors check inclusion and consistency proofs
+  (section 16, `audit_log.py`). Logs helped expose Symantec's unauthorized google.com test
+  certificates in 2015.
+- **Trade-off / what it cost** — log operators to run; every certificate (and hostname) public.
+- **Lesson for your interviews** — "When a party must be trusted, make its actions auditable: an
+  append-only Merkle log with inclusion and consistency proofs."
+- **Source** — RFC 6962 (Laurie, Langley, Kasper, 2013); RFC 9162 (2021);
+  certificate.transparency.dev.
+
+### 18.6 Incident: Cloudbleed (Cloudflare, 2017)
+
+- **Context** — an edge proxy rewriting HTML for a large share of the web.
+- **Problem** — Project Zero's Tavis Ormandy found responses containing other customers' memory
+  (cookies, tokens): an HTML parser's end-of-buffer check missed a pointer that jumped past the
+  end, reachable once features using a new parser were enabled. Cloudflare estimated about 1 in
+  3.3 million requests leaked at peak; search engines had cached some pages.
+- **What they did** — killed the features globally within hours, fixed the parser, purged search
+  caches with the search engines, published a detailed report.
+- **Trade-off / what it cost** — in a shared multi-tenant process one memory-safety bug crosses
+  tenant boundaries.
+- **Lesson for your interviews** — "Multi-tenant hot paths need memory-safe code, per-feature
+  kill switches and a plan to rotate customer secrets."
+- **Source** — John Graham-Cumming, *Incident report on memory leak caused by Cloudflare parser
+  bug*, Cloudflare blog, February 2017.
+
+### 18.7 GitHub: token formats built for secret scanning
+
+- **Context** — credentials pushed to public repositories are found by attackers within minutes.
+- **Problem** — opaque 40-hex tokens look like any hash: scanners miss them or drown in noise.
+- **What they did** — in 2021, identifiable prefixes (`ghp_`, `gho_`, …) with a checksum, so
+  scanners find tokens with near-zero false positives; partner providers are notified when their
+  keys appear in public code; push protection blocks pushes containing secrets (section 13).
+- **Trade-off / what it cost** — a token-format migration for every integration.
+- **Lesson for your interviews** — "Design secrets to be detectable: prefix, checksum, and a
+  revocation endpoint a scanner can call."
+- **Source** — *Behind GitHub's new authentication token formats*, GitHub Blog, April 2021;
+  GitHub Docs, *About secret scanning*.
+
+### 18.8 Supply chain: the xz utils backdoor (2024)
+
+- **Context** — liblzma, present in most Linux distributions and loaded by some distributions'
+  sshd builds through libsystemd.
+- **Problem** — a contributor persona spent about two years earning maintainer trust, then
+  shipped 5.6.0 and 5.6.1 whose *release tarballs* (not the git repository) injected a backdoor
+  into sshd authentication (CVE-2024-3094).
+- **What they did** — Andres Freund noticed sshd logins using more CPU and taking about half a
+  second longer, traced it to liblzma and disclosed it in March 2024; distributions reverted,
+  mostly before stable releases shipped it.
+- **Trade-off / what it cost** — trust in signed, official artifacts.
+- **Lesson for your interviews** — "Build from source reproducibly with provenance, minimise
+  dependencies, and treat performance anomalies as security signals."
+- **Source** — Andres Freund, oss-security mailing list, March 29, 2024; CVE-2024-3094.
+
+## 19. Principal-level lens
+
+| Topic | Senior | Staff | Principal |
+|---|---|---|---|
+| Authentication | "hash with bcrypt, use JWT" | slow hash parameters, rehash path, short access + rotated refresh tokens, MFA | phishing-resistant MFA and passkeys as the roadmap; one identity provider and token format for every product; login capacity planned with the hash cost |
+| Authorization | role checks in handlers | per-object checks, RLS backstop, a policy library | a shared authorization service (Zanzibar-style) with consistency semantics, ownership, latency SLOs and a migration plan per product |
+| Secrets and keys | "store keys in KMS" | envelope encryption, rotation runbooks, secret scanning | key hierarchy designed for rotation and crypto-shredding; no long-lived credentials anywhere |
+| Blast radius | "we have a firewall" | mTLS, least-privilege roles, tenant scoping | zero trust, cells and per-tenant keys sized so the worst single compromise is bounded, with an estimate |
+| Operability | audit logging exists | tamper-evident, off-host logs; detections on failure ratios | incident playbooks for key compromise and mass session revocation, exercised |
+
+- **The question behind "how do you secure it?"** is "where are the trust boundaries and what is
+  the blast radius of each compromise?". Draw them, then name the control at each boundary.
+- **Security has a capacity cost.** 1,000 logins/s at 600k PBKDF2 iterations is ~375 cores; a
+  1-minute token TTL is 166,667 refreshes/s per 10 million sessions. Price controls, then choose.
+- **Design for revocation and rotation on day one.** Every credential answers "how do we rotate
+  it with zero downtime, how fast can we revoke it everywhere?"; retrofitting `kid`s and key
+  versions into a million clients takes years.
+- **Prefer mechanisms that fail safe when code forgets.** RLS, deny-by-default policies, egress
+  proxies and pinned algorithms hold when the next engineer forgets; code reviews don't.
+- **Consistency is a security property.** Stale authorization data is a vulnerability (the new
+  enemy, section 9); a revoked token valid for an hour is a policy choice: make it explicit.
+- **How it ages.** Hash parameters weaken yearly (store them with the hash); algorithms get
+  replaced (versioned formats, a post-quantum plan); central identity and authorization pay off
+  more as services multiply.
+- **Org.** Security is owned by platform teams that make the secure path the easy path (paved
+  roads, shared libraries, scanners in CI), not by review queues.
+
+## 20. Practical tips, debugging and common interview mistakes
+
+- **"Users get logged out randomly after a deploy."** Key rotation without a grace window, clock
+  skew beyond `nbf`/`exp` leeway, or refresh-token reuse detection firing on benign retries
+  (section 4).
+- **"Login p99 jumped and CPU is pegged."** A credential-stuffing wave hitting the slow hash:
+  check the failure ratio and unknown-user rate; rate-limit before hashing (section 14).
+- **"A customer saw another customer's data."** Look for a cache key without the tenant, a query
+  path without the tenant filter, a string-built predicate (section 10), or object IDs fetched
+  without an ownership check.
+- **"Permission removed but the user still has access."** A cached check, a long-lived token, or
+  a stale replica: which one tells you whether you need a TTL, a denylist or zookies.
+- **"Our scanner found a key in a public repo."** Revoke first, then rotate, then search logs for
+  use; deleting the commit is not revocation.
+
+Interview mistakes: "we'll use HTTPS" as the whole answer; JWTs with no revocation story;
+authorization only at the gateway; one database credential for everything; no abuse limits on
+public endpoints; SHA-256 passwords; no audit log, key rotation or tenant isolation.
+
+## 21. Interview check
+
+Answer each one out loud in under two minutes, then open the answer.
+
+1. Why salt password hashes, and why does a salt not need to be secret?
+   <details><summary>Answer</summary>
+
+   Equal passwords hash differently and precomputed tables die, so the attacker pays per (user,
+   word), not per word: 150 vs 9,724 hashes for 120 users in the check. Its job is uniqueness,
+   not secrecy (a pepper is the secret layer).
+
+   </details>
+
+2. Estimate how long one GPU needs to crack an 8-character random printable password hashed
+   with PBKDF2-HMAC-SHA256 at 600,000 iterations.
+   <details><summary>Answer</summary>
+
+   $10^{10}$ / (2 × 600,000) ≈ 8,300 guesses/s; $2^{51.6} \approx 3.3 \times 10^{15}$ expected
+   guesses → $4 \times 10^{11}$ s ≈ 12,600 years (13 with 1,000 GPUs). A breached password: ~1 min.
+
+   </details>
+
+3. Why Argon2id or scrypt over PBKDF2?
+   <details><summary>Answer</summary>
+
+   Memory hardness caps GPU parallelism by memory (24 GiB / 19 MiB ≈ 1,300 guesses) instead of
+   cores; PBKDF2 needs no memory. Use PBKDF2 where FIPS requires it.
+
+   </details>
+
+4. How do you raise the work factor for 100 million existing users?
+   <details><summary>Answer</summary>
+
+   Parameters stored with each hash; rehash on next login; wrap dormant rows offline
+   (`PBKDF2(old_hash)`); track rows per format and retire the old verifier at zero.
+
+   </details>
+
+5. Session cookie vs JWT: when each?
+   <details><summary>Answer</summary>
+
+   Session cookie: one backend, instant revocation. JWT: many services or organisations verify
+   without calling home. Hybrid: 5–15 minute JWTs plus a rotated server-side refresh token.
+
+   </details>
+
+6. A user is fired. How long can their 1-hour access token still be used, and what can you do?
+   <details><summary>Answer</summary>
+
+   Up to 60 minutes, 30 on average. Revoke the refresh family; check a denylist on sensitive
+   services (size ≈ revocations/s × TTL); or shorten the TTL and pay in refresh load.
+
+   </details>
+
+7. List what a JWT verifier must check, in order.
+   <details><summary>Answer</summary>
+
+   Key by `kid` from your own keyring; algorithm from the key, not the header; constant-time
+   signature check; then `iss`, `aud`, `exp`, `nbf` with small leeway; then scopes.
+
+   </details>
+
+8. Explain the RS256/HS256 key-confusion attack.
+   <details><summary>Answer</summary>
+
+   The attacker sets `alg: HS256` and HMACs the token with the server's public RSA key bytes; a
+   verifier that takes the algorithm from the header computes the same HMAC and accepts. Pin
+   the algorithm per key.
+
+   </details>
+
+9. What do refresh-token rotation and reuse detection buy, and what is the failure mode?
+   <details><summary>Answer</summary>
+
+   Single-use refresh tokens; a reused one revokes the family (thief access 168 h → 0.6 h mean
+   in the simulation). Failure modes: benign reuse after a lost response (allow a short grace),
+   and detection waits for the victim's next refresh (worst case 16 h).
+
+   </details>
+
+10. Access token vs ID token vs refresh token in OIDC?
+    <details><summary>Answer</summary>
+
+    ID token: for the client (`aud` = client), who logged in. Access token: for resource
+    servers, scoped. Refresh token: only to the authorization server.
+
+    </details>
+
+11. What does PKCE protect against?
+    <details><summary>Answer</summary>
+
+    A stolen authorization code: the client sends SHA-256(code_verifier) first and the verifier
+    at redemption, so the code alone is useless. Use it for every client.
+
+    </details>
+
+12. Why are passkeys phishing-resistant and TOTP codes not?
+    <details><summary>Answer</summary>
+
+    A TOTP code can be typed into a fake site and relayed; a WebAuthn signature covers the
+    challenge and the origin with a per-site key, so a look-alike domain gets nothing usable.
+
+    </details>
+
+13. How do services authenticate each other in a zero-trust network?
+    <details><summary>Answer</summary>
+
+    Attested workload identities as short-lived certificates, mTLS and identity-based policy on
+    every hop, end-user context in a signed token.
+
+    </details>
+
+14. RBAC, ABAC, ReBAC: pick one for Google Drive-style sharing and justify.
+    <details><summary>Answer</summary>
+
+    ReBAC: access follows nested, inherited relationships. RBAC explodes into per-object roles;
+    ABAC can't answer "who can see this file?" well.
+
+    </details>
+
+15. Walk through `check(doc#viewer, carol)` when carol is in a nested group of the folder's viewers.
+    <details><summary>Answer</summary>
+
+    viewer = this ∪ editor ∪ parent→viewer: no direct tuple, editor/owner fail, parent →
+    folder#viewer → `group:eng#member` → `group:sre#member` → carol. 6 dispatches.
+
+    </details>
+
+16. Why are denials expensive in Zanzibar, and what helps?
+    <details><summary>Answer</summary>
+
+    A deny must exhaust every path (1,096 dispatches at depth 6, fan-out 3). Cache by snapshot
+    for repeats; a Leopard index answers nested membership in one intersection; limit nesting.
+
+    </details>
+
+17. What is the new-enemy problem and how do zookies solve it?
+    <details><summary>Answer</summary>
+
+    A stale snapshot applies an old ACL to new content. Content is stored with a zookie from a
+    check after the ACL change; reads evaluate at a snapshot ≥ it (62.5% leaks → 0% at 200 ms
+    replica lag).
+
+    </details>
+
+18. Why is caching a cycle-cut "false" a bug?
+    <details><summary>Answer</summary>
+
+    A cut result is false only on the current path; cached, it denies legitimate users in other
+    contexts. Cache only untainted results.
+
+    </details>
+
+19. Multi-tenant SaaS on a shared Postgres: how do you prevent cross-tenant leaks?
+    <details><summary>Answer</summary>
+
+    Tenant from the token; RLS with a non-owner app role; predicates as trees or bound
+    parameters; tenant in every cache key, queue, prefix and log line; IDOR tests; per-tenant
+    keys; silo the largest tenants.
+
+    </details>
+
+20. Explain envelope encryption and why key rotation doesn't re-encrypt data.
+    <details><summary>Answer</summary>
+
+    A per-object DEK encrypts the data and is stored wrapped by a KEK in the KMS. Rotating the KEK
+    re-wraps keys (or nothing, when the KMS keeps old versions): 320 bytes for 5 tenant keys,
+    ciphertexts untouched.
+
+    </details>
+
+21. How do you honour a GDPR erasure request for data in backups and an immutable event log?
+    <details><summary>Answer</summary>
+
+    Crypto-shred: per-subject or per-tenant keys, delete the key, backups become noise. Mutable
+    stores: delete and propagate deletion events; backups expire within documented retention.
+
+    </details>
+
+22. Credential stuffing: why is per-account lockout useless, and what works?
+    <details><summary>Answer</summary>
+
+    One try per account never trips it (578 compromised either way), yet it lets attackers lock
+    users out. What works: breach checks, a failure-ratio alarm driving challenges for unknown
+    devices, MFA; per-IP limits only stop small botnets.
+
+    </details>
+
+23. A user-supplied webhook URL feature. What could go wrong?
+    <details><summary>Answer</summary>
+
+    SSRF to `169.254.169.254` or internal ports. Egress proxy blocking private ranges after DNS
+    resolution and on redirects; IMDSv2; least-privilege roles; timeouts and size limits.
+
+    </details>
+
+24. (Principal) Design tamper-evident audit logging for a payment platform.
+    <details><summary>Answer</summary>
+
+    Structured events (actor, action, target, tenant, request ID, outcome) via an outbox into an
+    append-only Merkle log in another team's account; signed, externally anchored tree heads;
+    an independent monitor checking consistency proofs; no secrets; log access itself audited.
+
+    </details>
+
+25. (Principal) A signing key for your access tokens has leaked. Walk through the response and
+    what you wish you had built earlier.
+    <details><summary>Answer</summary>
+
+    Mint a new key, make it the signer, remove the leaked `kid` from the keyring immediately
+    (forcing re-auth for its tokens: refresh tokens are server-side, so sessions survive), revoke
+    refresh families if the attacker may have them, search audit logs for tokens with the leaked
+    `kid` issued outside your issuer's records, and rotate downstream secrets. Wish list: keys in
+    an HSM/KMS so they can't leak, short TTLs, a rehearsed rotation runbook, per-service keys to
+    bound blast radius, and issuance logs to tell forged from genuine tokens.
+
+    </details>
+
+## 22. Exercises
+
+1. **Break the verifier.** In `tokens.verify`, delete the `header.get("alg") != key.alg` test.
+   Predict which check fails (and which forgery now passes), then run the check.
+2. **Break the cache.** In `Zanzibar._check`, cache results even when `tainted` is true. Which
+   check catches it, and why does it need cyclic random worlds to fail?
+3. **Break the AEAD.** In `envelope.open_`, decrypt before verifying and skip the tag check when
+   the ciphertext is shorter than 16 bytes. Which bit-flip counts change?
+4. **Pepper.** Add an optional pepper (HMAC of the password under a key held outside the user
+   store) to `passwords.py`; check that a stolen `rows` dict without the pepper cracks nothing.
+5. **Denylist.** Add a `jti` denylist to `tokens.verify` that expires entries at token `exp`; check
+   instant revocation and that its size stays ≤ revocations/s × TTL.
+6. **Benign reuse.** Give `RefreshTokenService` a 10-second reuse grace that returns the same
+   successor token; check that a lost response no longer revokes the family while a replay after
+   60 s still does.
+7. **Reverse index.** Implement `lookup_resources(user, relation, namespace)` ("which docs can
+   carol view?") and check it against `brute_force`.
+8. **Signed tree heads.** Sign `MerkleLog` roots with `ToyRSA` and write a `Monitor` that keeps the
+   last head and rejects any new head without a valid consistency proof; add a check with a forked
+   log.
+9. **Adaptive attacker.** Make the stuffing attacker throttle each IP below the per-IP limit and
+   rotate user agents; measure how many IPs it needs for the same throughput, and which defence
+   still detects it.
+10. **Design.** A one-page design doc (template in [`../principal/`](../principal/)) for
+    authorization in a document-collaboration product with 100 million users: data model,
+    consistency (zookies), caching, nesting limits, latency SLO, migration from per-service ACLs.
+11. **Design.** Key management for a multi-tenant SaaS storing 5 PB: key hierarchy, KMS quotas,
+    rotation schedule, BYOK, crypto-shredding on tenant deletion, and the incident plan for a
+    compromised tenant key.
+
+## 23. Resources
+
+- Pang et al., *Zanzibar: Google's Consistent, Global Authorization System*, USENIX ATC 2019.
+- Ward and Beyer, *BeyondCorp: A New Approach to Enterprise Security*, ;login: (USENIX), 2014.
+- OWASP, *Password Storage Cheat Sheet*, *Credential Stuffing Prevention Cheat Sheet*, *Server
+  Side Request Forgery Prevention Cheat Sheet*, *API Security Top 10* (2023), https://owasp.org.
+- NIST SP 800-63B, *Digital Identity Guidelines: Authentication and Lifecycle Management*;
+  NIST SP 800-38D (GCM); RFC 9106 (Argon2), RFC 7914 (scrypt), RFC 8018 (PBKDF2).
+- RFC 7519 (JWT), RFC 8725 (JWT BCP), RFC 7517 (JWK), RFC 6749 (OAuth 2.0), RFC 7636 (PKCE),
+  RFC 9700 (OAuth 2.0 Security BCP), RFC 8705 (mTLS-bound tokens), RFC 9449 (DPoP), OpenID
+  Connect Core 1.0, W3C Web Authentication.
+- RFC 6962 and RFC 9162 (Certificate Transparency); https://certificate.transparency.dev.
+- SPIFFE specifications, https://spiffe.io; SLSA, https://slsa.dev; Sigstore, https://sigstore.dev.
+- Adam Shostack, *Threat Modeling: Designing for Security* (Wiley, 2014).
+- Ross Anderson, *Security Engineering*, 3rd edition (Wiley, 2020).
+- Google, *Building Secure and Reliable Systems* (O'Reilly, 2020).
+- AWS, *AWS Key Management Service Developer Guide*: envelope encryption, key rotation,
+  encryption context.
+- Troy Hunt, Pwned Passwords k-anonymity range API documentation, https://haveibeenpwned.com/API/v3.

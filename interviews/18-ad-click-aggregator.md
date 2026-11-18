@@ -196,8 +196,13 @@ flowchart LR
 ```
 
 - **Click tracker:** stateless, validates the token, writes to Kafka with `acks=all` and an
-  idempotent producer, then redirects. If Kafka is unreachable it appends to a local durable spool
-  and redirects anyway; a sidecar drains the spool. The user is never blocked by the pipeline.
+  idempotent producer, then redirects. If Kafka is unreachable **or slow** it appends to a local
+  durable spool and redirects anyway; a sidecar drains the spool. The 50 ms budget forces the
+  "slow" case: acks=all waits on the slowest in-sync follower
+  ([`15-distributed-message-queue.md`](15-distributed-message-queue.md) section 6.2), so the
+  tracker gives the produce a ~20 ms deadline and spools on timeout. The timed-out produce may
+  still land, so the same click can arrive twice (log + spool): harmless, because both carry the
+  same `click_id` and the stream dedupes on it. The user is never blocked by the pipeline.
 - **Stream job** (Flink-like): dedup by `click_id`, real-time invalid-traffic rules, enrichment from
   a CDC-fed broadcast of ads → campaign → advertiser, keyed 1-minute tumbling windows in event time,
   checkpointed every 10 s, writing results through a transactional sink.

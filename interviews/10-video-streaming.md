@@ -5,7 +5,7 @@
 > **Prerequisite reading:** [`blob_storage`](../blob_storage/) sections 10, 13 and 15 (multipart uploads, tiers, CDN and video), [`networking`](../networking/) section 12 (CDNs and the origin shield), [`messaging`](../messaging/) section 3 (visibility timeouts and DLQs)
 
 The trap is spending 30 minutes on the upload path. Upload is a few hundred Gbit/s; delivery is
-a few hundred **Tbit/s**. This is a CDN problem with a transcoding factory behind it, and every
+100–200 **Tbit/s**. This is a CDN problem with a transcoding factory behind it, and every
 big decision is about bytes on the wire per watched hour and compute per uploaded hour. You
 design a YouTube-like user-generated service and say where Netflix differs.
 
@@ -74,7 +74,8 @@ uploaded every minute" (2019), so these are the right order of magnitude):
 
 **Request rates**
 
-- Starts: 60 ÷ 10 = 6 views/user/day → 6B ÷ 86,400 = **69k/s**, peak 3x ≈ **210k/s** (playback API).
+- Starts: 60 ÷ 10 = 6 views/user/day → 6B ÷ 86,400 = **69k/s**, peak 3x ≈ **210k/s** (playback API;
+  starts are spikier than bytes because a big publish or a match kick-off starts millions at once).
 - Segment GETs, 4 s segments: 900 per watched hour × 1B h = 9 × 10¹¹/day ÷ 86,400 = **10.4M/s**,
   ~21M/s at peak, all at the CDN.
 - QoE heartbeats every 30 s: 42M ÷ 30 = **1.4M events/s** (2.8M at peak).
@@ -85,7 +86,8 @@ uploaded every minute" (2019), so these are the right order of magnitude):
 - Originals: 720,000 × 3,600 s × 10 Mbit/s ÷ 8 = 2.6 × 10⁹ s × 1.25 MB/s = **3.2 PB/day**;
   ingest 3.2 × 10¹⁵ × 8 ÷ 86,400 ≈ **300 Gbit/s**, i.e. delivery is **~280x** ingest.
 - Ladder, H.264: 0.1 + 0.3 + 0.7 + 1.2 + 2.5 + 5 Mbit/s (144p…1080p) ≈ 10 Mbit/s; a second
-  codec (VP9/AV1) at ~0.6x ≈ 6 Mbit/s; total ≈ 16 Mbit/s = 1.6x the source.
+  codec (VP9/AV1) at ~0.6x ≈ 6 Mbit/s (published AV1-vs-H.264 savings range ~30–50% at equal
+  quality; section 11 uses a conservative 30%); total ≈ 16 Mbit/s = 1.6x the source.
 - Eager renditions: 1.6 × 3.2 = **5.2 PB/day**; total 8.4 PB/day ≈ **3.1 EB/year** logical,
   4.3 EB raw with RS(10,4) (1.4x), 9.2 EB with 3x replication.
 - Metadata: 4.3M × 365 = 1.6B videos/year × 2 KB ≈ **3.2 TB/year**: tiny.
@@ -143,7 +145,11 @@ GET /v1/videos/v_2fPq9a/playback?device=android_tv&codecs=av1,h264&drm=widevine
 URLs are ordered by the steering service (best edge first, a second CDN as fallback), signed with
 a short expiry, and carry the ladder version (`l7`): a re-encode gets new URLs instead of a purge.
 Segments are immutable: `/v/v_2fPq9a/l7/av1_1080p/seg_000184.m4s`,
-`Cache-Control: max-age=31536000, immutable`.
+`Cache-Control: max-age=31536000, immutable`. The edge **validates the token and strips it from
+the cache key** (token in a cookie, a path prefix the CDN is configured to ignore, or a query
+parameter excluded from the key): if every session's signature were part of the key, each viewer
+would get a private copy and the hit ratio would collapse to zero. A long movie outlives a short
+token, so the player refreshes it through the playback API (which re-checks `state`).
 
 **Others:** `PATCH /v1/videos/{id}` with `If-Match` ([`api_design`](../api_design/)),
 `POST /v1/events:batch` (beacons every 30 s). Token-bucket limits on uploads per channel and
@@ -157,7 +163,7 @@ playback per device ([`reliability`](../reliability/)); `403` private, `410` rem
 |---|---|---|
 | Video metadata, renditions | Sharded relational (Vitess/Spanner-style), key `video_id` | Small, transactional state machine, secondary indexes |
 | Transcode tasks | Orchestrator DB + work queue | Leases, retries, DAG state |
-| Watch progress | Wide-column KV, partition `user_id` | ~1M writes/s, single-partition reads |
+| Watch progress | Wide-column KV, partition `user_id`, clustering `video_id` | 84M streams ÷ 60 s ≈ 1.4M writes/s at peak, single-partition reads |
 | Originals, segments, manifests | Object store, erasure coded | Exabytes, immutable |
 | Beacons, view events | Log → stream processor → counters | 1.4M events/s, replay, exactly-once |
 
@@ -201,8 +207,8 @@ objects      orig/{video_id}/source                      cold tier, RS-coded, 2 
 | Playback: video + renditions | 210k/s, mostly cache hits | `video_id` | Metadata cache → SQL shard |
 | Segment fetch | 21M/s | immutable URL | CDN → shield → object store |
 | Channel page | ~10k/s | `(channel_id, published_at)` | Secondary index |
-| Resume position read / write | 210k/s / ~1M/s coalesced | `user_id#video_id` | Wide-column |
-| Task claim/complete | ~50k/s | `(video_id, task_id)` | Orchestrator DB + queue |
+| Resume position read / write | 210k/s / 1.4M/s (one write per stream per 60 s) | `user_id#video_id` | Wide-column |
+| Task claim/complete | 50 videos/s × ~65 tasks × ~3 ops (claim, extend, complete) ≈ 10k/s, ~30k/s peak | `(video_id, task_id)` | Orchestrator DB + queue |
 
 Sharding by `video_id` keeps a video and its renditions together (publish is one transaction).
 A viral video is a hot *read* key, absorbed by the metadata cache and the CDN.
@@ -302,8 +308,14 @@ sequenceDiagram
 Warm connection, 40 ms RTT: playback API 1 RTT + 30 ms = 70 ms; playlists 2 RTT = 80 ms; init +
 first 480p segment (4 s × 1.2 Mbit/s = 0.6 MB) at 10 Mbit/s = 480 ms + 1 RTT; decoder ~100 ms;
 total ≈ 0.8 s. A cold connection adds DNS + TCP + TLS 1.3 ≈ 3 RTT = 120 ms
-(`networking/request_timeline.py`). Start at a low rung and prefetch the playback response when a
-thumbnail scrolls into view.
+(`networking/request_timeline.py`). Now check the **p95**, which is what the SLO constrains: a
+p95 mobile viewer has ~3 Mbit/s and ~100 ms RTT, so the same 0.6 MB segment takes 1.6 s, plus
+API 130 ms + playlists 200 ms + cold handshake 300 ms + segment RTT 100 ms + decode 100 ms ≈
+**2.4 s: the budget is blown**, and no server optimization fixes it, because the dominant term is first-segment bytes ÷
+client throughput. The fixes are on that term: start at a rung chosen per network (360p at
+0.7 Mbit/s is 0.35 MB, 0.9 s on that link), a shorter first segment (2 s), and prefetching the
+playback response and first segment when a thumbnail scrolls into view (hides API + playlists).
+With 360p and prefetch the p95 drops to ~1.3 s.
 
 ---
 
@@ -323,7 +335,9 @@ crash restarts from zero.
 | Per-title / per-shot | Analyse complexity, pick ladder per title or shot | Fewer bits at equal quality | Extra analysis compute | Popular content |
 
 **Choice:** split-and-stitch with a prioritized DAG; per-title only for videos that become popular.
-The 1-hour video becomes 60 chunks × 6 rungs = 360 tasks of ~100 core-s each: ~1–2 min wall time.
+The 1-hour video becomes 60 chunks × 6 rungs = 360 tasks of ~100 core-s each on average: ~1–2 min
+wall time. The rungs are not equal: 1080p is ~55% of the ladder's pixels (~330 core-s per chunk),
+so the 1080p tasks are the critical path; give them 4 threads or 30 s chunks.
 
 - **Aligned keyframes.** A closed GOP at every 4 s boundary in *every* rung, so players switch
   rungs between segments and chunks concatenate cleanly.
@@ -518,6 +532,14 @@ per-title encoding for the head and encoding hardware fleet-wide.
   bytes per ISP, place your own caches where traffic concentrates, keep a second CDN forever.
 - **Do not build** a codec, a DRM system or P2P delivery for VOD; do build orchestration, ladder
   policy and steering, because they encode your cost model.
+- **Start time is a client-throughput problem, not a server-latency problem.** At the p95 link
+  (~3 Mbit/s) the first segment's bytes are ~1.6 s of a ~2.4 s start (section 5); shaving 20 ms off
+  the playback API is invisible, while choosing the start rung per (ISP, device) or shortening the
+  first segment moves p95 by ~1 s. A principal names the dominant term before optimizing.
+- **The CDN is a control loop, not a box.** QoE beacons → per-(ISP, CDN) scores → steering weights
+  → manifests is a feedback system with a delay of minutes: it can oscillate (all traffic flips to
+  the "better" CDN, which then degrades) and needs damping, caps per CDN and commit-aware cost
+  terms. Ownership follows: one team owns steering policy end to end, including the contracts.
 
 ---
 

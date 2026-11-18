@@ -348,10 +348,12 @@ cheaply reject "one-hit wonders" (keys requested once, a large share of keys in 
 **ARC** (Megiddo & Modha, FAST 2003) keeps two LRU lists of resident keys, `T1` (seen once
 recently) and `T2` (seen at least twice), plus two **ghost** lists `B1`, `B2` of recently evicted
 keys (keys only). The target size `p` of `T1` adapts: a hit in ghost `B1` means T1 was too
-small (`p` grows), a hit in `B2` means T2 was too small (`p` shrinks). A scan only ever enters `T1`; the frequently used keys sit in `T2` and survive. The check
+small (`p` grows), a hit in `B2` means T2 was too small (`p` shrinks). A scan only ever enters
+`T1`; the frequently used keys sit in `T2` and survive. The check
 verifies ARC's invariants on 24,000 random accesses ($|T_1|+|T_2| \le c$, $|T_1|+|B_1| \le c$,
 total $\le 2c$, $0 \le p \le c$). ARC was patented by IBM, which historically kept it out of some
-open-source projects; ZFS's ARC is the best-known deployment.
+open-source projects (PostgreSQL 8.0 shipped ARC, swapped it for 2Q in 8.0.2 over the patent,
+and moved to a CLOCK sweep in 8.1 to cut lock contention); ZFS's ARC is the best-known deployment.
 
 **W-TinyLFU** (Einziger, Friedman & Manes, ACM TOS 2017; the policy inside Java's Caffeine
 library) splits the cache into a 1% **window LRU** and a 99% **main segmented LRU** (20%
@@ -377,11 +379,16 @@ events: it never undercounts (0 of 2,361 keys), and every key is within the $\fr
 error bound (100.0%; the bound is 212 counts for $w = 256$).
 
 **S3-FIFO** (Yang et al., SOSP 2023) uses only FIFO queues: small S (10%), main M (90%) and a
-ghost G (keys only). New keys enter S; keys hit while in S move to M on eviction, the rest become
-ghosts; a miss found in G goes straight to M; M re-inserts keys whose 2-bit counter is positive.
-The insight is **quick demotion**: most newcomers are one-hit wonders, so evict them early; and a
-hit only bumps a counter, so reads need no lock. Part 3 of `cache_visual.py` shows an 8-key scan
-dying in S while keys 1–3 survive in M; an LRU of the same size loses all three.
+ghost G (keys only, as many as M holds). Every key has a 2-bit counter (capped at 3) that a hit
+bumps. New keys enter S; when S needs room its oldest key moves to M if it was **hit twice** while
+in S, otherwise it is evicted and remembered in G; a miss found in G goes straight to M; M is a
+FIFO that re-inserts a key whose counter is positive, decrementing it (*lazy promotion*). The
+insight is **quick demotion**: most newcomers are one-hit wonders, so evict them early; and a hit
+only bumps a counter, so reads need no lock. `S3FIFO(promote_hits=2)` follows the authors'
+description; `promote_hits=1` is the more permissive variant some write-ups describe, and on these
+traces it differs by under a point except on the loop, where it scores 75.1% instead of 82.1%.
+Part 3 of `cache_visual.py` shows an 8-key scan dying in S while keys 1–3, each used three times,
+survive in M; an LRU of the same size loses all three.
 
 **Belady's MIN** (1966) evicts the key used farthest in the future. No real cache can run it,
 but it is the **ceiling**: the check proves it optimal by exhaustive search on 200 small traces
@@ -393,13 +400,13 @@ warm second half; the full tables have seven sizes per $\alpha$):
 
 | Workload, cache size | FIFO | LRU | CLOCK | LFU | ARC | W-TinyLFU | S3-FIFO | Belady |
 |---|---|---|---|---|---|---|---|---|
-| Zipf 0.8, C = 100 (1%) | 13.3% | 15.5% | 16.5% | 26.1% | 26.3% | 27.3% | 27.1% | 36.9% |
-| Zipf 1.0, C = 100 (1%) | 34.4% | 39.1% | 40.5% | 49.9% | 49.6% | 50.5% | 50.6% | 58.3% |
-| Zipf 1.2, C = 100 (1%) | 60.4% | 65.6% | 66.8% | 73.2% | 72.3% | 72.9% | 72.8% | 78.0% |
+| Zipf 0.8, C = 100 (1%) | 13.3% | 15.5% | 16.5% | 26.1% | 26.3% | 27.3% | 27.2% | 36.9% |
+| Zipf 1.0, C = 100 (1%) | 34.4% | 39.1% | 40.5% | 49.9% | 49.6% | 50.5% | 50.8% | 58.3% |
+| Zipf 1.2, C = 100 (1%) | 60.4% | 65.6% | 66.8% | 73.2% | 72.3% | 72.9% | 72.9% | 78.0% |
 | Zipf 1.0, C = 2,000 (20%) | 72.5% | 76.6% | 77.4% | 79.9% | 79.3% | 80.5% | 79.8% | 87.8% |
-| Scan-polluted Zipf 1.0, C = 500 | 34.5% | 36.2% | 36.4% | 44.5% | 44.8% | 44.5% | 45.1% | 50.0% |
-| Loop over 1,100 keys, C = 1,000 | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 86.5% | 75.1% | 90.9% |
-| Shifting hot set (4 phases), C = 500 | 54.0% | 58.5% | 59.5% | 45.4% | 63.0% | 60.7% | 62.7% | 73.1% |
+| Scan-polluted Zipf 1.0, C = 500 | 34.5% | 36.2% | 36.4% | 44.5% | 44.8% | 44.5% | 44.8% | 50.0% |
+| Loop over 1,100 keys, C = 1,000 | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 86.5% | 82.1% | 90.9% |
+| Shifting hot set (4 phases), C = 500 | 54.0% | 58.5% | 59.5% | 45.4% | 63.0% | 60.7% | 62.1% | 73.1% |
 
 ![Hit ratio vs cache size](images/hit_ratio_curves.png)
 
@@ -418,7 +425,8 @@ the gap looks small; in miss terms (what the database sees) 76.6% → 80.5% is 2
 requests) costs LRU ~8 points against the scan-resistant policies. The loop of 1,100 keys in a
 1,000-entry cache is LRU's worst case: each key is evicted just before it is needed, so every
 recency-based policy (and ARC and in-cache LFU) scores exactly 0%, while W-TinyLFU's admission
-filter keeps most of the loop resident (86.5%, Belady 90.9%). Right, hit ratio per 1,500 requests
+filter keeps most of the loop resident (86.5%, Belady 90.9%), and S3-FIFO's ghost queue sends
+returning loop keys straight to M (82.1%). Right, hit ratio per 1,500 requests
 on the shifting-hot-set trace: at every phase change (dotted) all policies dip, but LFU (brown)
 never recovers, because the previous phases' winners hold counts the new hot keys can't beat;
 it ends ~25 points below the others. ARC and S3-FIFO adapt fastest here; W-TinyLFU recovers once
@@ -586,7 +594,9 @@ behind can re-cache an overwritten value after the delete arrived: fill from the
 recently written keys or reject older versions; Facebook uses "remote markers" for keys written
 in a non-master region; see [`../replication/`](../replication/)); *many copies* (an L1 on 500
 servers is 500 copies: keep its TTL at the staleness you accept, 1–10 s, even if you also
-broadcast invalidations); *derived values* (a cached feed page or count depends on many rows:
+broadcast invalidations, e.g. Redis 6+ client-side caching with `CLIENT TRACKING`, which pushes
+an invalidation message to every client that read a key; a dropped connection must flush the
+L1); *derived values* (a cached feed page or count depends on many rows:
 tag entries with their inputs, use versioned keys, or accept TTL staleness explicitly).
 
 **When not to cache at all:** values that must be linearizable (an account balance you check
@@ -899,7 +909,7 @@ you should reproduce on a whiteboard.
 - **Lesson for your interviews:** "Replicate the cache across failure domains if a cold cache would
   overload the database; put the long tail on flash."
 - **Source:** Netflix Technology Blog, *Announcing EVCache: Distributed in-memory datastore for
-  Cloud* (2013) and *Evolution of Application Data Caching: From RAM to SSD* (2016).
+  Cloud* (2013) and *Evolution of Application Data Caching: From RAM to SSD* (2018).
 
 ### Instagram: thundering herds and promise caching
 
@@ -940,6 +950,7 @@ you should reproduce on a whiteboard.
   source of truth unthrottled; treat errors as 'unknown', not 'invalid', and rate-limit repairs."
 - **Source:** Robert Johnson, *More Details on Today's Outage*, Facebook Engineering,
   September 23, 2010.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 1](../case_studies/postmortems.md#1-facebook-a-cache-repair-loop-overloaded-its-own-database-2010-09-23): timeline, contributing factors and every fix.
 
 ## 14. Principal-level lens
 
@@ -961,6 +972,11 @@ you should reproduce on a whiteboard.
   per-tenant quotas, namespaces and eviction isolation.
 - **Prefer mechanisms that fail safe** (stale-while-revalidate, TTLs, rejecting late fills), and
   **make staleness a product decision**: "max staleness per data class", signed off.
+- **Caches create metastable failures.** A system that is stable *with* a warm cache can be
+  unable to recover once it empties: misses overload the database, slow fills time out and are
+  retried, so the cache never refills even after the trigger is gone (Facebook 2010, section 13).
+  Recovery needs an external action (shed load, block traffic, warm the cache); design those
+  levers in advance ([`../reliability/`](../reliability/)).
 
 ## 15. Practical tips, debugging and common interview mistakes
 
@@ -1034,7 +1050,7 @@ Answer each one out loud in under two minutes, then open the answer.
 8. How do ARC, W-TinyLFU and S3-FIFO resist scans?
    <details><summary>Answer</summary>
 
-   ARC: scans only enter T1; repeated keys live in T2. W-TinyLFU: newcomers pass a 1% window and enter main only if the count-min sketch rates them above the victim. S3-FIFO: newcomers sit in a 10% FIFO and leave unless hit again. All three ~45% vs LRU 36% on the scan-polluted trace.
+   ARC: scans only enter T1; repeated keys live in T2. W-TinyLFU: newcomers pass a 1% window and enter main only if the count-min sketch rates them above the victim. S3-FIFO: newcomers sit in a 10% FIFO and leave (as ghosts) unless hit twice there. All three ~45% vs LRU 36% on the scan-polluted trace.
 
    </details>
 
@@ -1167,12 +1183,16 @@ Answer each one out loud in under two minutes, then open the answer.
 ## 17. Exercises
 
 1. **Break LRU.** In `LRU.access` (`policies.py`) delete the two lines that relink a node on a
-   hit. Predict which checks fail. (LRU becomes FIFO: the naive-reference and inclusion checks
-   fail.)
+   hit. Predict which checks fail. (LRU becomes FIFO: the naive-reference, list-order, inclusion
+   and Mattson checks fail, and even the Belady's-anomaly control fails because "LRU" now shows
+   the anomaly too: 9 → 10 misses.)
 2. **Break the lease.** In `races.py` `writer_steps`, remove `w.lease = None` from `delete`.
    Predict the stale count for `lease` with 1 reader + 1 writer, then run the check (1 of 10 again).
 3. **Break XFetch.** In `stampede.py` replace `-e.delta * beta * math.log(1.0 - rng.random())` with
    the constant `e.delta * beta`. What happens to calls per refresh and lead time? Which checks fail?
+   (Every request in the last $\delta\beta$ = 0.2 s triggers: the lead collapses to 0.2 s and calls
+   per refresh jump to ~100, a stampede moved 0.2 s earlier; both XFetch checks fail. The
+   randomness *is* the mechanism.)
 4. **Add 2Q** (Johnson & Shasha, VLDB 1994): A1in FIFO, A1out ghosts, Am LRU. Add it to the
    invariant and scan-resistance checks; it should beat LRU by > 3 points on `scan_polluted`.
 5. **Add a doorkeeper to W-TinyLFU**: a Bloom filter that absorbs each key's first occurrence.

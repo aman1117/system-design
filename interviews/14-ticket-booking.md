@@ -126,12 +126,14 @@ keeps almost no state.
 ```http
 GET /v1/onsales/os_77/queue/status
 200 Cache-Control: public, max-age=2
-{"serving": 0.0206, "preopen_count": 1950000, "admit_rate_per_s": 28, "remaining_estimate": 12850,
+{"serving": 0.0103, "preopen_count": 1950000, "admit_rate_per_s": 28, "remaining_estimate": 12850,
  "state": "SELLING"}
 ```
 
 The client computes its own position (`(number - serving) x preopen_count` for a pre-open draw,
-`number - serving` after) and wait (`position / admit_rate`).
+`number - serving` after) and wait (`position / admit_rate`). In the example, 0.0103 x 1.95M ≈
+20,000 admitted so far (~12 minutes at 28/s), ~16,000 orders, 40,000 seats gone: consistent with
+the ~12,850 unsold-or-held seats reported.
 2M clients polling every 15 s cost the origin one request per CDN node per 2 s.
 
 **Admission** (exchange a queue token whose number is ≤ `serving` for an access token):
@@ -353,7 +355,10 @@ COMMIT;
   sorted `seat_id` order (or `SELECT ... ORDER BY seat_id FOR UPDATE` first), the cycle
   [`twopl.py`](../databases/twopl.py) detects otherwise.
 - **Lazy expiry:** an expired hold counts as available in the predicate itself, so a slow sweeper
-  never blocks sales; the sweeper only tidies rows and publishes seat-map changes.
+  never blocks sales; the sweeper only tidies rows and publishes seat-map changes. The `holds` row
+  needs the same treatment: the transaction first runs `UPDATE holds SET status = 'EXPIRED' WHERE
+  event_id = :event AND user_id = :user AND status = 'ACTIVE' AND expires_at < now()`, otherwise
+  the `one_active_hold` index would lock a fan out until the sweeper catches up.
 
 **The TTL is an economic parameter.** Seats locked by abandoned holds at steady state:
 
@@ -415,7 +420,12 @@ INSERT INTO orders (..., hold_id) ...;                                -- UNIQUE(
 ```
 
 Every PSP call carries an idempotency key derived from the order id, so a retried authorize or
-capture is the same operation ([`idempotency.py`](../api_design/idempotency.py)). If the conversion
+capture is the same operation ([`idempotency.py`](../api_design/idempotency.py)). **The extension
+must touch the seat rows, not just the hold row:** the lazy-expiry predicate of 6.2 reads
+`seats.hold_expires`, so "hold → `PAYING`, expiry + 5 min" is one transaction that also runs
+`UPDATE seats SET hold_expires = now() + interval '5 minutes' WHERE hold_id = :hold AND status =
+'HELD' AND hold_expires > now()` and requires it to match every seat; extending only `holds` would
+let another fan's hold reclaim seats mid-payment. If the conversion
 matches fewer rows than seats, void the authorization: the fan sees "your hold expired", no money
 moved. The order's state machine and the outbox ([`messaging/outbox.py`](../messaging/outbox.py))
 trigger ticket issuance and email exactly once from the committed state. Multi-step payments,
@@ -527,6 +537,11 @@ Principal-only insights:
   control on latency. Autoscaling is the wrong tool for a spike that lasts seconds.
 - **Isolate the blast radius.** A mega onsale gets its own cell so a famous tour cannot take down every
   other event's checkout, which is how flash sales become company-wide incidents.
+- **Randomization moves the bot incentive from speed to identity count.** Once arriving at T−1 s
+  stops helping, the winning strategy becomes holding 10,000 accounts and taking 10,000 draws. The
+  random pre-queue is only fair when paired with something scarce per human: verified
+  registration, a payment-instrument fingerprint unique per event, phone or device attestation.
+  Say what the attacker will do next after your mechanism works.
 - **Hold TTL and per-account limits are business parameters with measurable cost.** Seat-minutes locked
   by abandoned holds and bot-held inventory are what the business feels; instrument them.
 
@@ -643,11 +658,13 @@ Principal-only insights:
 ## 15. Real-world references
 
 - **Ticketmaster, "Taylor Swift | The Eras Tour Onsale Explained"** (Ticketmaster business blog,
-  November 2022): the Verified Fan presale drew far more traffic than planned; Ticketmaster reported
-  roughly 14 million users and bots and about 3.5 billion system requests, around four times its
-  previous peak, and slowed or postponed parts of the sale. It is the reference case for demand ≫
-  supply and for registration-based admission. The episode led to a US Senate Judiciary Committee
-  hearing in January 2023.
+  November 2022): over 3.5 million people pre-registered for Verified Fan; about 1.5 million were
+  sent codes, sized from history (~40% of invitees buy, ~3 tickets each: the conversion arithmetic
+  of section 2); bots and fans without codes still drove 3.5 billion total system requests, 4x the
+  previous peak; Ticketmaster slowed or postponed parts of the sale and estimated ~15% of site
+  interactions had issues. The lesson: registration sized admission correctly, but uninvited
+  traffic must be rejected cheaply at the edge, not by the origin. The episode led to a US Senate
+  Judiciary Committee hearing in January 2023.
 - **AWS, "Virtual Waiting Room on AWS"** (AWS Solutions, 2021): an open-source reference
   implementation of a waiting room with serving counters, signed tokens and edge-cached status, the
   pattern in section 6.1.

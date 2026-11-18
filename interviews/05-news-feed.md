@@ -200,6 +200,7 @@ the same edge twice is a no-op) and `DELETE /v1/me/following/{user_id}`.
 **Delete:** `DELETE /v1/posts/{id}` → 204; filtering at hydration hides it at once (section 6.4).
 Internally, the fan-out and timeline services speak gRPC (`Timeline.Append(user_ids, entry)`,
 `Timeline.Get(user_id, max_post_id, limit)`) with deadlines.
+
 **Rate limits and errors:** per-user token buckets ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py))
 on posting (e.g. 50 posts/hour) and following (e.g. 400 follows/day) stop spam accounts from
 weaponizing fan-out; 429 with `Retry-After`. Errors use a machine-readable `code`
@@ -236,12 +237,13 @@ fan-out). Partitioned by the first id. A celebrity's follower list is **split in
 Tables: `following(follower_id → followee_id)`, `followers((followee_id, chunk_no) →
 follower_id)`, `follower_counts(user_id → count, is_push_eligible)`. A graph-aware cache
 (TAO-style write-through, [`caching`](../caching/)) fronts both.
+
 **Timeline cache** (Redis or Memcached-style KV, not durable, rebuildable):
 
 | Key | Value | Notes |
 |---|---|---|
 | `tl:{user_id}` | packed array of (post_id, author_id, flags), newest first, ≤ 800 | 16 B/entry; delta-varint post ids shrink it further (they are time-ordered) |
-| `recent:{author_id}` | last 100 post ids of a **pull-mode** author | very hot, replicated, in-process L1 |
+| `recent:{author_id}` | last 100 post ids of every author who posted in the last ~30 days | ≤ 800 B each, ~100–200 GB in total; for **pull-mode** authors very hot: replicated, in-process L1 |
 | `fs:{user_id}:{session}` | ranked list of ~500 post ids for one feed session | TTL 30 min |
 | `post:{post_id}` | serialized post | hydration cache, look-aside with leases |
 
@@ -276,7 +278,7 @@ flowchart LR
     K --> FO["Fan-out workers"]
     FO --> GR["Graph service<br/>followers, chunks"]
     FO -->|"push: append ids"| TL[("Timeline cache<br/>ids only, 800 per user")]
-    FO -->|"pull authors only"| RC[("Recent posts<br/>per celebrity")]
+    FO -->|"every author"| RC[("Recent posts<br/>per author")]
     K --> SI["Search indexer,<br/>notifications, ranking features"]
     FS --> TL
     FS --> RC
@@ -291,10 +293,12 @@ flowchart LR
 **Write path.** The post service inserts the post and an outbox row in one transaction, then
 returns 201. A CDC relay (log tailing, [`messaging/outbox.py`](../messaging/outbox.py)) publishes
 `PostCreated` to Kafka keyed by `author_id`, so one author's events stay ordered. Fan-out
-workers look up the author's follower count: below the threshold they page through follower
-chunks and append `(post_id, author_id)` to each follower's timeline; above it they only append
-to `recent:{author}`. The same event feeds the search indexer, notifications and feature
-pipelines: one log, many independent consumer groups ([`messaging`](../messaging/)).
+workers first append the post to `recent:{author}` (kept for every recently active author:
+timeline rebuilds, follow backfills and the pull merge all read it), then look up the author's
+follower count: below the threshold they page through follower chunks and append
+`(post_id, author_id)` to each follower's timeline; above it they stop there. The same event
+feeds the search indexer, notifications and feature pipelines: one log, many independent
+consumer groups ([`messaging`](../messaging/)).
 
 ```mermaid
 sequenceDiagram
@@ -312,6 +316,7 @@ sequenceDiagram
     R->>DB: tail binlog
     R->>K: PostCreated keyed by author_id
     K->>F: consume, partition of author
+    F->>T: append post_id to recent list of author
     F->>G: follower count and chunk list
     alt push author, below threshold
         loop each chunk of 10k followers, in parallel
@@ -319,7 +324,7 @@ sequenceDiagram
             F->>T: pipelined append post_id to tl of each follower
         end
     else pull author, above threshold
-        F->>T: append post_id to recent list of author
+        F->>F: no per-follower writes, readers merge the recent list
     end
     F->>K: commit offset after all chunks done
 ```
@@ -438,6 +443,14 @@ That is ~200 lookups, ~20 ms when parallelized. Two dangers:
    Replicate the cache (2 copies, read from the survivor), rate-limit rebuilds per shard, and
    serve a degraded "recent posts from your top 50 followees" while rebuilding
    ([`reliability`](../reliability/) load shedding).
+2. **The rebuild-vs-append race.** A rebuild reads followees' recent posts at time $t_0$ and
+   writes the merged list at $t_1$; a fan-out append that lands in between is overwritten and
+   that post never appears (a fan-out worker will not retry an append that succeeded). The same
+   stale-set race as [`caching/races.py`](../caching/races.py), with a timeline instead of a
+   value. Fix: the rebuild **merges** into whatever is there (union by `post_id`, keep the newest
+   800) in one server-side script, or writes conditionally on a per-timeline version that every
+   append bumps; and coalesce concurrent rebuilds of one user (several devices opening the app)
+   into one with a per-user singleflight lock.
 
 ### 6.3 Ranking and pagination that does not shuffle under the user
 
@@ -502,6 +515,7 @@ merges `recent:{self}` (or the last post id from the client) so their post appea
 | 10x ranking | Ranker becomes the largest compute line | Cache rankings for 1–5 min per user, distill the heavy model, smaller candidate sets |
 | **100x** | Single-region graph store and posts DB | Multi-region, users and posts homed by region (below) |
 | Events (World Cup) | 25x posting bursts, fan-out lag | Kafka absorbs the burst; prioritize authors with the most *active* followers; temporarily raise the pull share |
+
 **Multi-region.** Each user has a home region. Posts are written in the author's home region and
 replicated asynchronously (Kafka mirroring of `post-events`); each region runs its own fan-out
 into timelines **for users homed there**, so a post is fanned out once per region, not once per

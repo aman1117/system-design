@@ -189,8 +189,9 @@ Measure Latency").
 mergeable over any range, in a few KB per series. Keeping every latency is out (10k req/s is 864
 million values a day per host). You need a small, cheap, **mergeable** summary, accurate in the tail.
 
-**Fixed buckets (Prometheus).** Count into buckets with fixed bounds (client defaults `.005, .01,
-.025, .05, .1, .25, .5, 1, 2.5, 5, 10` s). `histogram_quantile()` finds the bucket holding rank
+**Fixed buckets (Prometheus).** Count into buckets with fixed bounds (the Go client's
+`DefBuckets`: `.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10` s; the Python client adds `.075`,
+`.75` and `7.5`). `histogram_quantile()` finds the bucket holding rank
 $q \cdot n$ and interpolates linearly (`FixedBucketHistogram.quantile`):
 `lower + (upper - lower) * (rank - below) / in_bucket`. The error is bounded by **your bucket
 width**, not by a percentage. On 100,000 lognormal latencies (median 50 ms):
@@ -289,8 +290,8 @@ $10^7 \times 8{,}640 \times 16 = 1.4$ TB a day, mostly queried in the last hours
 alerts that need millisecond answers. You want recent data in RAM. Facebook's Gorilla (VLDB 2015)
 made that possible by compressing points to ~1.37 bytes on average.
 
-**Timestamps: delta-of-delta.** With a fixed scrape interval $D = (t_n - t_{n-1}) - (t_{n-1} -
-t_{n-2})$ is almost always 0 (`gorilla._write_dod`):
+**Timestamps: delta-of-delta.** With a fixed scrape interval
+$D = (t_n - t_{n-1}) - (t_{n-1} - t_{n-2})$ is almost always 0 (`gorilla._write_dod`):
 
 | $D$ (s) | 0 | $[-63, 64]$ | $[-255, 256]$ | $[-2047, 2048]$ | else |
 |---|---|---|---|---|---|
@@ -351,6 +352,20 @@ flowchart TD
     Index --> Big
 ```
 
+**Scaling past one node.** One Prometheus server holds a few million active series; beyond that
+the standard moves are: (1) **functional and hash sharding** of scrape targets across servers
+(each owns a subset of series), (2) **HA pairs** that scrape the same targets independently,
+deduplicated at query time (cheaper than replicating writes, and monitoring tolerates the small
+gaps), (3) **remote write** of samples to a horizontally scaled store (Thanos, Cortex/Mimir, M3)
+that shards series by hash of the label set, replicates them (typically 3x, quorum writes),
+keeps long-term blocks in object storage and runs a query tier that fans out and merges
+([`../partitioning/`](../partitioning/), [`../blob_storage/`](../blob_storage/)), and (4)
+**hierarchical aggregation** (recording rules or a streaming aggregator that drops `instance`
+before the global tier), the design of Google's Monarch: regional zones keep the raw data near
+its sources, global queries push down to them. Alerting rules should evaluate as close to the
+data as possible (per region) so a global-tier outage does not silence every page. The full
+design lives in [`../interviews/16-metrics-monitoring.md`](../interviews/16-metrics-monitoring.md).
+
 **When not to use it:** irregular, per-request data has no fixed interval; store it as events in a
 columnar store (section 8).
 
@@ -391,8 +406,9 @@ check sees 1.6% error on the total, up to 9.2% on a busy endpoint where one even
 
 **Retention and hygiene.** Make log levels switchable at runtime; keep hot, indexed retention short
 and archive to object storage ([`../blob_storage/`](../blob_storage/)); scrub secrets and PII at the
-source *and* in the collector. **When not to use events:** the 20 numbers behind alerts and SLOs
-are cheaper and exact as metrics.
+source *and* in the collector, and keep security audit logs as a separate, tamper-evident stream
+with its own retention ([`../security/`](../security/) sections 16–17). **When not to use
+events:** the 20 numbers behind alerts and SLOs are cheaper and exact as metrics.
 
 ## 9. Distributed tracing
 
@@ -419,6 +435,7 @@ sequenceDiagram
     participant U as User
     participant F as frontend
     participant A as auth
+    participant C as catalog and cart
     participant R as recommendations
     participant P as pricing
     participant D as postgres
@@ -430,7 +447,8 @@ sequenceDiagram
         F->>R: traceparent 00-trace-spanF-01
         R-->>F: 200 after 42.9 ms
     and
-        F->>D: catalog and cart calls, off the critical path
+        F->>C: traceparent 00-trace-spanF-01
+        C-->>F: done after 12.2 ms, off the critical path
     end
     F->>P: traceparent 00-trace-spanF-01
     P->>D: traceparent 00-trace-spanP-01
@@ -443,7 +461,10 @@ In `trace_visual.py` every downstream header carries the *caller's* span id as i
 so a collector rebuilds the tree from spans arriving in any order (the check: on 3,000 checkouts,
 one root, one trace id, every parent present). Our spans are timed by the caller, send → response
 (OpenTelemetry's `CLIENT` kind), so they include both network legs; a `SERVER` span times only the
-callee. Real systems record both: the gap is network plus queueing.
+callee. Real systems record both: the gap is network plus queueing. They also come from
+different clocks: a callee's span can appear to start before its caller sent the request
+(milliseconds of skew are normal), so trace UIs and critical-path tools shift child spans to fit
+inside the caller's client span rather than trusting raw cross-host timestamps.
 
 **The critical path** is the chain of work that determined end-to-end latency; speeding up anything
 off it changes nothing. `tracing.critical_path` finds it from timestamps alone:
@@ -473,7 +494,10 @@ follows the wrong branch (exercise 3).
 latency 34% (61.5 → 40.4 ms), halving catalog's 0%. Right, over 4,000 traces: recommendations owns
 59% of critical-path time, postgres 18%, pricing 10%, cart and redis 0%. Per-service latency
 dashboards would have flagged postgres and cart as "slow" too; aggregated critical paths tell you
-what to optimize. Collectors also derive per-edge RED metrics and service maps from spans.
+what to optimize (Uber's CRISP does exactly this over millions of Jaeger traces). Collectors also
+derive per-edge RED metrics and service maps from spans, and **exemplars** (OpenMetrics) attach a
+trace id to individual histogram observations, so the p99 spike on a dashboard links straight to a
+slow trace (exercise 7).
 
 **When not to use tracing:** a monolith or a batch pipeline gains little over logs with a request
 id. And every hop must propagate: one proxy that drops the header splits the tree; queues carry the
@@ -569,8 +593,8 @@ for a 720-hour period:
 | page | 6 h | 30 min | 5% | $0.05 \times 720 / 6 = \mathbf{6}$ | 0.6% |
 | ticket | 3 days | 6 h | 10% | $0.10 \times 720 / 72 = \mathbf{1}$ | 0.1% |
 
-A rule fires when the error ratio over the long **and** the short window both exceed $B(1 -
-\text{SLO})$ (`slo.evaluate`). The long window gives significance; the short one (1/12 of it) makes
+A rule fires when the error ratio over the long **and** the short window both exceed
+$B(1 - \text{SLO})$ (`slo.evaluate`). The long window gives significance; the short one (1/12 of it) makes
 the alert stop within minutes of the fix.
 
 **Detection time.** After a step to error ratio $e$ with flat traffic, the long window reaches the
@@ -583,8 +607,8 @@ t_{\text{detect}} = \frac{B (1 - \text{SLO})\, w}{e}
 ```
 
 So **a burn-rate page always fires after the same budget is spent**, whatever the severity: 2% for
-the 1-hour rule, 5% for the 6-hour rule. A total outage fires the 1-hour rule after $14.4 \times
-0.001 \times 60 = 0.86$ minutes; 2% errors after 43.2 minutes; 1% never (below 1.44%: the 6-hour
+the 1-hour rule, 5% for the 6-hour rule. A total outage fires the 1-hour rule after
+$14.4 \times 0.001 \times 60 = 0.86$ minutes; 2% errors after 43.2 minutes; 1% never (below 1.44%: the 6-hour
 rule's job, after 216 minutes). The check confirms the simulation fires at $\lceil t \rceil$: 1, 9
 and 29 minutes for 100%, 10% and 3% errors (formula 0.86, 8.64, 28.8), with 2.0–2.3% spent.
 
@@ -830,7 +854,10 @@ chapter "Alerting on SLOs", O'Reilly, 2018.
 the metrics pipeline outgrew its earlier Graphite-based setup.
 
 **What they did.** Jaeger, a Dapper/Zipkin-style tracing system (section 9), open-sourced in 2017
-and later a graduated CNCF project; Uber used it for critical-path and dependency analysis.
+and a graduated CNCF project since 2019. Uber later published CRISP, which computes the critical
+path of every trace (section 9, `tracing.critical_path`) and aggregates millions of them per
+endpoint across its roughly 40,000 endpoints, to find which downstream calls actually set
+end-to-end latency.
 M3, a metrics platform (M3DB storage, aggregation tier, Prometheus-compatible query), open-sourced
 in 2018; its storage compresses with a Gorilla-derived scheme (section 7) and it downsamples for
 long retention.
@@ -841,7 +868,8 @@ long retention.
 own SLOs, capacity planning and cardinality controls."
 
 **Source.** Uber Engineering blog: *Evolving Distributed Tracing at Uber Engineering* (2017) and
-*M3: Uber's Open Source, Large-scale Metrics Platform for Prometheus* (2018).
+*M3: Uber's Open Source, Large-scale Metrics Platform for Prometheus* (2018); Zhang et al.,
+*CRISP: Critical Path Analysis of Large-Scale Microservice Architectures*, USENIX ATC 2022.
 
 ### Facebook Scuba and Honeycomb: wide events
 
@@ -891,6 +919,8 @@ system they report on; alarm on resource limits (threads, file descriptors) befo
 
 **Source.** AWS, *Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1)
 Region*, November 2020.
+
+**Full analysis:** [`case_studies/postmortems.md`, incident 12](../case_studies/postmortems.md#12-aws-kinesis-adding-capacity-crossed-a-thread-limit-2020-11-25): timeline, contributing factors and every fix.
 
 ## 17. Principal-level lens
 
@@ -1009,8 +1039,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
    $\gamma = \frac{1+\alpha}{1-\alpha}$, bucket $\lceil \log_\gamma x \rceil$, estimate
    $\frac{2\gamma^k}{\gamma+1}$: the relative error at both bucket edges is
-   $\frac{\gamma-1}{\gamma+1} = \alpha$, for any quantile. Buckets: $\ln(3.6 \times 10^9)/\ln\gamma
-   \approx 22/0.02 = 1{,}101$. Merge = add counts, identical to the sketch of the union.
+   $\frac{\gamma-1}{\gamma+1} = \alpha$, for any quantile. Buckets:
+   $\ln(3.6 \times 10^9)/\ln\gamma \approx 22/0.02 = 1{,}101$. Merge = add counts, identical to the sketch of the union.
 
    </details>
 
@@ -1121,8 +1151,8 @@ Answer each one out loud in under two minutes, then open the answer.
     constant?
     <details><summary>Answer</summary>
 
-    $t = B(1-\text{SLO})w/e = 14.4 \times 0.001 \times 60 = 0.86$ min. Spent $= e t / ((1-\text{SLO})
-    \cdot \text{period}) = Bw/\text{period} = 2\%$ for any $e$ above the threshold. Below 1.44% it never
+    $t = B(1-\text{SLO})w/e = 14.4 \times 0.001 \times 60 = 0.86$ min. Spent
+    $= e t / ((1-\text{SLO}) \cdot \text{period}) = Bw/\text{period} = 2\%$ for any $e$ above the threshold. Below 1.44% it never
     fires; the 6 h 6x rule covers that.
 
     </details>

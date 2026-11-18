@@ -599,7 +599,7 @@ Event pipeline  reserved_3y      $1,766    $29,030         $0         $0    $41,
 
 **What to look at:** three different dominant lines. The URL shortener is compute-bound (72%),
 so a 3-year commitment cuts its bill by 43% (\$3.8k → \$2.2k). The photo service is 73% CDN
-egress (10M users × 100 views × 200 KB = 6 PB/month); committing on compute saves 2%, while
+egress (10M users × 100 views/day × 30 days × 200 KB = 6 PB/month); committing on compute saves 2%, while
 shrinking images by 30% would save ~\$40k. The event pipeline is 55% **cross-AZ transfer**:
 200 MB/s replicated to two other zones and read by two consumer groups crosses zone boundaries
 $2/3 + 2 + 2 \times 2/3 = 4$ times per byte, ~2 PB a month at \$0.02/GB. Rack-aware consumers that
@@ -813,13 +813,15 @@ Practise answering each in under 90 seconds with the trade-off sentence; the int
 - **What they did:** Google's informal design docs share a shape: context and scope, goals and
   non-goals, the design, **alternatives considered**, cross-cutting concerns (security, privacy,
   observability), with short "mini" docs for small changes. Uber's RFC process, as described by
-  Gergely Orosz, applied the idea at thousands of engineers and hit the next problem, too many
-  RFCs to read, which pushed it toward templates and more targeted review. Maps to section 12.
+  Gergely Orosz, sent every plan to all engineers for comment and scaled from tens to a couple of
+  thousand engineers by evolving: one email to everyone became per-domain mailing lists, and the
+  questions reviewers kept asking became per-domain templates (SLAs, dependencies, rollout,
+  security). Maps to section 12.
 - **Trade-off / what it cost:** time to write and review; docs go stale after implementation.
 - **Lesson for your interviews:** "I'd write a short doc whose key sections are the non-goals
   and the alternatives we rejected."
 - **Source:** Malte Ubl, "Design Docs at Google" (industrialempathy.com, 2020); Gergely Orosz,
-  "Scaling Engineering Teams via RFCs: Writing Things Down" (The Pragmatic Engineer blog).
+  "Scaling Engineering Teams via RFCs: Writing Things Down" (The Pragmatic Engineer blog, 2018).
 
 ### Netflix: context, not control
 - **Context:** a company that pushes technical decisions to teams and individuals.
@@ -879,6 +881,7 @@ Practise answering each in under 90 seconds with the trade-off sentence; the int
   recovery time is a design requirement; cells bound it."
 - **Source:** AWS, "Summary of the Amazon S3 Service Disruption in the Northern Virginia
   (US-EAST-1) Region" (2017).
+- **Full analysis:** [`case_studies/postmortems.md`, incident 7](../case_studies/postmortems.md#7-aws-s3-a-mistyped-command-forced-a-cold-restart-2017-02-28): timeline, contributing factors and every fix.
 
 ### Knight Capital (2012): a deployment risk nobody registered
 - **Context:** a US market maker deploying new order-routing code to eight servers.
@@ -894,6 +897,7 @@ Practise answering each in under 90 seconds with the trade-off sentence; the int
   be safe in that state, and there must be a kill switch."
 - **Source:** U.S. Securities and Exchange Commission, order in the matter of Knight Capital
   Americas LLC (2013).
+- **Full analysis:** [`case_studies/postmortems.md`, incident 3](../case_studies/postmortems.md#3-knight-capital-a-partial-deploy-woke-up-dead-code-2012-08-01): timeline, contributing factors and every fix.
 
 ## 18. Principal-level lens
 

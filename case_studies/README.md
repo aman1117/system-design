@@ -237,14 +237,14 @@ From [`security/`](../security/):
 
 | Case study | Lesson for your interviews |
 |---|---|
-| [18.1 Google Zanzibar: one authorization system for every product](../security/README.md#181-google-zanzibar-one-authorization-system-for-every-product) | — "Sharing permissions are a graph; I store relationships as tuples, evaluate at a snapshot at least as fresh as the content's zookie, and cache by snapshot." |
-| [18.2 Google BeyondCorp: no trusted network](../security/README.md#182-google-beyondcorp-no-trusted-network) | — "Network location is not identity: every request carries user and workload identity and is authorized at every hop." |
-| [18.3 Breach: Capital One 2019, SSRF to the metadata service](../security/README.md#183-breach-capital-one-2019-ssrf-to-the-metadata-service) | — "Any server-side URL fetch goes through an egress proxy that blocks internal and metadata addresses, and instance roles get least privilege." |
-| [18.4 Breach: Equifax 2017, an unpatched framework and a blind monitor](../security/README.md#184-breach-equifax-2017-an-unpatched-framework-and-a-blind-monitor) | — "Asset inventory and SBOMs so we can find every copy of a vulnerable library within hours, and security monitoring that alerts when it goes blind." |
-| [18.5 Certificate Transparency: Merkle logs for the web PKI](../security/README.md#185-certificate-transparency-merkle-logs-for-the-web-pki) | — "When a party must be trusted, make its actions publicly auditable: an append-only Merkle log with inclusion and consistency proofs." |
-| [18.6 Incident: Cloudbleed (Cloudflare, 2017)](../security/README.md#186-incident-cloudbleed-cloudflare-2017) | — "Shared multi-tenant processes need memory-safe code paths, per-feature kill switches and a plan to rotate customer secrets." |
-| [18.7 GitHub: token formats built for secret scanning](../security/README.md#187-github-token-formats-built-for-secret-scanning) | — "Design secrets to be detectable: a prefix, a checksum, and a revocation endpoint a scanner can call." |
-| [18.8 Supply chain: the xz utils backdoor (2024)](../security/README.md#188-supply-chain-the-xz-utils-backdoor-2024) | — "Reproducible builds from source, provenance attestations, minimal dependencies, and performance anomalies treated as security signals." |
+| [18.1 Google Zanzibar: one authorization system for every product](../security/README.md#181-google-zanzibar-one-authorization-system-for-every-product) | — "Sharing is a graph: tuples, rewrites, and checks at a snapshot at least as fresh as the content's zookie." |
+| [18.2 Google BeyondCorp: no trusted network](../security/README.md#182-google-beyondcorp-no-trusted-network) | — "Network location is not identity: authenticate and authorize every request at every hop." |
+| [18.3 Breach: Capital One 2019, SSRF to the metadata service](../security/README.md#183-breach-capital-one-2019-ssrf-to-the-metadata-service) | — "Server-side URL fetches go through an egress proxy that blocks internal and metadata addresses; instance roles get least privilege." |
+| [18.4 Breach: Equifax 2017, an unpatched framework and a blind monitor](../security/README.md#184-breach-equifax-2017-an-unpatched-framework-and-a-blind-monitor) | — "Inventory and SBOMs find every copy of a vulnerable library in hours, and monitoring alerts when it goes blind." |
+| [18.5 Certificate Transparency: Merkle logs for the web PKI](../security/README.md#185-certificate-transparency-merkle-logs-for-the-web-pki) | — "When a party must be trusted, make its actions auditable: an append-only Merkle log with inclusion and consistency proofs." |
+| [18.6 Incident: Cloudbleed (Cloudflare, 2017)](../security/README.md#186-incident-cloudbleed-cloudflare-2017) | — "Multi-tenant hot paths need memory-safe code, per-feature kill switches and a plan to rotate customer secrets." |
+| [18.7 GitHub: token formats built for secret scanning](../security/README.md#187-github-token-formats-built-for-secret-scanning) | — "Design secrets to be detectable: prefix, checksum, and a revocation endpoint a scanner can call." |
+| [18.8 Supply chain: the xz utils backdoor (2024)](../security/README.md#188-supply-chain-the-xz-utils-backdoor-2024) | — "Build from source reproducibly with provenance, minimise dependencies, and treat performance anomalies as security signals." |
 
 ## Probabilistic data structures
 
@@ -280,13 +280,13 @@ From [`blob_storage/`](../blob_storage/):
 
 | Case study | Lesson for your interviews |
 |---|---|
-| [Amazon S3: eleven nines, strong consistency, verified storage nodes](../blob_storage/README.md#amazon-s3-eleven-nines-strong-consistency-verified-storage-nodes) | "Durability is a model plus operational discipline; |
-| [Facebook Haystack and f4: replicate hot photos, erasure-code warm ones](../blob_storage/README.md#facebook-haystack-and-f4-replicate-hot-photos-erasure-code-warm-ones) | "Segment by temperature: replicate hot data, erasure-code warm |
+| [Amazon S3: eleven nines, strong consistency, verified storage nodes](../blob_storage/README.md#amazon-s3-eleven-nines-strong-consistency-verified-storage-nodes) | "Durability is a model plus operational discipline; consistency is a property of the metadata service, because the bytes are immutable." |
+| [Facebook Haystack and f4: replicate hot photos, erasure-code warm ones](../blob_storage/README.md#facebook-haystack-and-f4-replicate-hot-photos-erasure-code-warm-ones) | "Segment by temperature: replicate hot data, erasure-code warm and cold data, move data between tiers in the background." |
 | [Microsoft Azure Storage: Local Reconstruction Codes](../blob_storage/README.md#microsoft-azure-storage-local-reconstruction-codes) | "Optimize the common failure: most repairs are single-fragment." |
-| [Dropbox Magic Pocket: an in-house, content-addressed block store](../blob_storage/README.md#dropbox-magic-pocket-an-in-house-content-addressed-block-store) | "Content addressing turns sync into a set difference of hashes; |
-| [Backblaze: 17+3 Reed-Solomon across Storage Pods, and public drive stats](../blob_storage/README.md#backblaze-173-reed-solomon-across-storage-pods-and-public-drive-stats) | "Wide codes minimize overhead and pay in repair bandwidth: good |
-| [Google GFS and Colossus: a single metadata master and its successor](../blob_storage/README.md#google-gfs-and-colossus-a-single-metadata-master-and-its-successor) | "Keep metadata off the data path, and expect metadata to become |
-| [Outage: Amazon S3 us-east-1, 28 February 2017](../blob_storage/README.md#outage-amazon-s3-us-east-1-28-february-2017) | "Protect the metadata plane: cells, rate-limited destructive |
+| [Dropbox Magic Pocket: an in-house, content-addressed block store](../blob_storage/README.md#dropbox-magic-pocket-an-in-house-content-addressed-block-store) | "Content addressing turns sync into a set difference of hashes; build-vs-buy for storage flips at very large scale." |
+| [Backblaze: 17+3 Reed-Solomon across Storage Pods, and public drive stats](../blob_storage/README.md#backblaze-173-reed-solomon-across-storage-pods-and-public-drive-stats) | "Wide codes minimize overhead and pay in repair bandwidth: good for cold data." |
+| [Google GFS and Colossus: a single metadata master and its successor](../blob_storage/README.md#google-gfs-and-colossus-a-single-metadata-master-and-its-successor) | "Keep metadata off the data path, and expect metadata to become the bottleneck before bytes do." |
+| [Outage: Amazon S3 us-east-1, 28 February 2017](../blob_storage/README.md#outage-amazon-s3-us-east-1-28-february-2017) | "Protect the metadata plane: cells, rate-limited destructive tooling, rehearsed cold restarts." |
 
 ## Architecture
 

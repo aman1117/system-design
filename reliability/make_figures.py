@@ -229,7 +229,8 @@ def fig_breaker():
     axes[0].set_ylabel("calls sent / s")
     axes[0].set_title("Calls to the dependency (50 req/s, 1 s timeout; breaker: 50% of last 20, "
                       "open 5 s, 3 probes)")
-    axes[0].legend(fontsize=8, loc="upper right")
+    axes[0].set_ylim(-3, 85)
+    axes[0].legend(fontsize=8, loc="upper center", ncol=3)
     axes[1].plot(t, off["busy"], color="#d62728", label="no breaker")
     axes[1].plot(t, on["busy"], color="#2ca02c", label="with breaker")
     axes[1].set_ylabel("caller thread-seconds / s")
@@ -310,7 +311,7 @@ def fig_hedging():
     axes[1].set_title("Earlier hedge: shorter tail, more load")
     h1, l1 = axes[1].get_legend_handles_labels()
     h2, l2 = twin.get_legend_handles_labels()
-    axes[1].legend(h1 + h2, l1 + l2, fontsize=8, loc="upper left")
+    axes[1].legend(h1 + h2, l1 + l2, fontsize=8, loc="upper center")
     save(fig, "hedged_requests.png")
 
 

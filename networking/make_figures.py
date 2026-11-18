@@ -36,6 +36,7 @@ from ws_fanout import (ConnServerSpec, fanout_experiment, reconnect_storm,  # no
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMG = os.path.join(HERE, "images")
 LOAD_AWARE = {"least outstanding", "P2C", "peak EWMA", "CH bounded loads"}
+N_LB = 20_000  # requests in the load-balancer simulation
 
 
 def save(fig, name: str) -> None:
@@ -92,8 +93,9 @@ def fig_lb(results, healthy) -> None:
     share = [100 * r["share"][-1] for r in results]
     colors = ["#1f77b4" if n in LOAD_AWARE else "#d62728" for n in names]
     a2.barh(names, share, color=colors)
-    a2.axvline(100 * 40 / 1320, color="k", ls="--", lw=1)
-    a2.text(100 * 40 / 1320 + 0.2, -0.6, "slow backend's\ncapacity share", fontsize=8)
+    rate = N_LB / (results[0]["last_arrival"] / 1000)  # mean arrivals/s, bursts included
+    a2.axvline(100 * 40 / rate, color="k", ls="--", lw=1)
+    a2.text(100 * 40 / rate + 0.2, -0.6, "slow backend's\ncapacity share", fontsize=8)
     a2.set_xlabel("% of requests sent to the slow backend")
     a2.set_title("Traffic share of the slow backend")
     save(fig, "lb_slow_queue.png")
@@ -288,7 +290,7 @@ def fig_storm() -> None:
 def main() -> None:
     os.makedirs(IMG, exist_ok=True)
     print("Simulating load balancers...")
-    results, healthy = run_all()
+    results, healthy = run_all(N_LB)
     fig_lb(results, healthy)
     fig_balls()
     fig_bounded()

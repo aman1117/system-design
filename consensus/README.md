@@ -308,8 +308,11 @@ election (200 trials per row, 5 servers, one-way delay 1–5 ms):
 **What to look at:** left, a fixed 150 ms minimum with growing spread. No spread (blue): most trials
 never elect a leader within 10 s; 1 ms is still terrible; 5 ms brings the median to 300 ms; from
 25 ms on almost every election finishes in one round just after 150 ms. The Raft paper's Figure 16
-has the same shape on real servers. Right: shrinking the whole range speeds failover (12–24 ms:
-median 23 ms) until the timeout nears the round trip and split votes return (38% need another term
+(extended version; "time to detect and replace a crashed leader") has the same shape on real
+servers: with 150–150 ms elections "consistently took longer than 10 seconds", 5 ms of spread gave a
+median of 287 ms (here: 300 ms), and 50 ms of spread a worst case of 513 ms over 1,000 trials.
+Right: shrinking the whole range speeds failover (12–24 ms: median 23 ms) until the timeout nears
+the round trip and split votes return (38% need another term
 at 12–24 ms, 3% at 150–300 ms).
 
 ![Split votes vs timeout spread](images/split_votes.png)
@@ -529,6 +532,12 @@ and a restarted server waits that long before voting (`_on_request_vote`, `resta
 bounded *drift*, not synchronized clocks: 200 ppm over 1,000 ms is 0.2 ms. A paused VM or a
 clock *jump* breaks them, which is why etcd keeps ReadIndex as its default. In the fuzz, a third
 of the seeds use ReadIndex and a third leases: zero violations.
+
+**Beyond the leader.** *Quorum leases* (Moraru, Andersen & Kaminsky, SoCC 2014) give read leases
+on an object to a chosen subset of replicas, so a reader near any of them reads locally; the price
+is that every write to that object must reach all current lease holders before it commits. That is
+the general shape of fast local reads: whoever reads locally must be on the write path, or must
+wait out a lease.
 
 **When not to use it.** Most reads tolerate bounded staleness (dashboards, caches, UIs): serve them
 from followers or caches and keep linearizable reads for uniqueness checks and "did it commit".
@@ -806,7 +815,8 @@ containing true time (GPS and atomic clocks; the paper reports uncertainty $\var
 between about 1 and 7 ms). A transaction takes timestamp $s \ge$ `TT.now().latest` and **waits until
 `TT.now().earliest` $> s$** before acknowledging, so any later transaction gets a larger timestamp:
 timestamp order equals real-time order (external consistency), for about $2\varepsilon$ per
-commit. CockroachDB instead uses hybrid logical clocks, a maximum clock offset and read restarts
+commit (overlapped with the Paxos round trips, so the visible cost is often smaller). CockroachDB
+instead uses hybrid logical clocks, a maximum clock offset and read restarts
 (case study in section 16).
 
 **Calvin** (Thomson et al., SIGMOD 2012): agree on the *order of transaction inputs* first, then
@@ -927,11 +937,14 @@ desired state in etcd while containers run without it.
   degraded the API for **6 h 33 min** (success rate dipping to about 75%).
 - **What they did:** made automatic promotion less eager and fixed the rebuild defect. In this
   module's terms: an asymmetric partition breaks "everyone sees the same network", the case PreVote
-  and CheckQuorum (section 5) soften.
+  and CheckQuorum (section 5) soften. Cloudflare's own postscript concedes the fault is better
+  called an **omission** fault than a Byzantine one: nobody lied, some messages were lost, and
+  crash-tolerant protocols can be hardened against that without BFT.
 - **Trade-off / what it cost:** auto-remediation tuned for clean failures amplified a messy one.
 - **Lesson for your interviews:** "Test partial partitions, and don't fail over on one signal from
   the consensus layer."
 - **Source:** Cloudflare blog, "A Byzantine failure in the real world", November 2020.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 11](../case_studies/postmortems.md#11-cloudflare-a-half-failed-switch-etcd-and-an-eager-failover-2020-11-02): timeline, contributing factors and every fix.
 
 ### Outage: Roblox, October 2021, 73 hours on one Consul cluster
 
@@ -940,13 +953,18 @@ desired state in etcd while containers run without it.
 - **Problem:** after enabling Consul's new streaming feature, very high read/write load caused heavy
   contention, and BoltDB (which stores Consul's Raft log) hit a pathological performance issue.
   Services could not discover each other or get secrets: **73 hours** down (Oct 28–31, 2021).
-- **What they did:** disabled streaming, fixed the BoltDB issue, removed monitoring's dependency on
-  Consul, and split workloads across clusters and sites.
-- **Trade-off / what it cost:** one consensus cluster was a shared single point of failure; faster
-  hardware did not help because one leader serializes every write (section 10).
+- **What they did:** disabled streaming; compacted the BoltDB log store (4.2 GB file, 489 MB of
+  live data and a 7.8 MB freelist rewritten on every Raft append) and planned the move to bbolt;
+  removed telemetry's circular dependency on Consul; split critical services onto dedicated Consul
+  clusters and started building a second data center and multiple availability zones.
+- **Trade-off / what it cost:** one consensus cluster was a shared single point of failure. Bigger
+  machines did not help (128-core NUMA servers made the lock contention worse): a consensus leader's
+  write path is serial, so its slowest step (here BoltDB's freelist write) sets everyone's latency
+  (section 10).
 - **Lesson for your interviews:** "A consensus cluster's blast radius is everything that depends on
   it: isolate workloads and keep observability off it."
 - **Source:** Roblox, "Roblox Return to Service 10/28-10/31 2021", January 2022.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 16](../case_studies/postmortems.md#16-roblox-73-hours-on-one-consul-cluster-2021-10-28): timeline, contributing factors and every fix.
 
 ### MongoDB and Jepsen: when replication is not quite consensus
 
@@ -979,8 +997,9 @@ desired state in etcd while containers run without it.
 - **How it ages.** A coordination cluster sized for 50 services meets 500 in three years; plan the
   split before the leader's fsync latency is everyone's p99.
 - **Cost at scale.** Consensus on the data path multiplies storage and cross-zone traffic by the
-  replication factor; 1 GB/s replicated to 2 remote replicas is about 5 PB/month of transfer, tens
-  of thousands of dollars at \$0.01–0.02/GB.
+  replication factor; 1 GB/s replicated to 2 remote replicas is
+  $1 \times 2 \times 2.6\text{M s} \approx 5.2$ PB/month of transfer, roughly \$50–100k per month at
+  \$0.01–0.02/GB.
 - **Migration.** Move ownership first: leases from the new store, the resource accepting the higher
   of two fencing epochs, then retire the old store.
 - **Build vs buy.** Your own Raft is a multi-year commitment (membership, snapshots, disk faults,

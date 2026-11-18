@@ -267,8 +267,8 @@ flowchart LR
     BF3 -- maybe --> D3["read SSTable 3 block"]
 ```
 
-With 10 SSTables and 1% filters, a lookup for a missing key costs on average $10 \times 0.01 =
-0.1$ disk reads instead of 10. That 100× saving is why Bigtable, Cassandra, HBase, LevelDB and
+With 10 SSTables and 1% filters, a lookup for a missing key costs on average
+$10 \times 0.01 = 0.1$ disk reads instead of 10. That 100× saving is why Bigtable, Cassandra, HBase, LevelDB and
 RocksDB all support a Bloom filter per SSTable (case study 13.1).
 
 **Trade-offs.** A query costs up to $k$ random memory accesses; you cannot delete, enumerate

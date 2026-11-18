@@ -20,7 +20,7 @@ mechanism, and that figure. Skip the rest until you need it.
 
 | File | What it is |
 |------|------------|
-| `README.md` | This page: 80 papers mapped to the code that implements them, books, further reading, and the implementation log. |
+| `README.md` | This page: 85 papers and RFCs mapped to the code that implements them, books, further reading, and the implementation log. |
 
 ---
 
@@ -95,7 +95,7 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Eisenbud et al. (2016), *Maglev: A Fast and Reliable Software Network Load Balancer*, NSDI | Lookup-table population from per-backend permutations (prime table size): near-perfect balance, small disruption when a backend leaves. | ✅ `partitioning/hashing.py` (`Maglev`), `networking/lb.py` (`maglev_table`) |
 | [ ] | Mirrokni, Thorup & Zadimoghaddam (2018), *Consistent Hashing with Bounded Loads*, SODA | Cap every node at $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$ and let keys walk on; verify max/mean $\le 1+\varepsilon$ and measure the extra movement. | ✅ `networking/lb.py` (`BoundedLoadHash`); 🛠 `partitioning/` exercise 4 (on the ring) |
 | [ ] | DeCandia et al. (2007), *Dynamo: Amazon's Highly Available Key-value Store*, SOSP | The system-architecture section: preference lists on a ring, N/R/W, vector-clock siblings, sloppy quorum + hinted handoff, read repair, Merkle-tree anti-entropy. Then the same-coordinator lost update and its fix. | ✅ `replication/leaderless.py` (`Cluster`), `replication/merkle.py`; 🛠 `replication/` exercise 4 |
-| [ ] | Lakshman & Malik (2010), *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS Operating Systems Review | Failure detection: an accrual detector that outputs a suspicion level $\Phi$ from heartbeat inter-arrival times instead of a boolean; measure detection time vs false suspicions as the threshold moves. | 🛠 your addition to `replication/` (next to `leaderless.py`) |
+| [ ] | Lakshman & Malik (2010), *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS Operating Systems Review | Failure detection: the $\Phi$ accrual detector Cassandra adopted (introduced by Hayashibara et al., SRDS 2004) outputs a suspicion level from heartbeat inter-arrival times instead of a boolean; measure detection time vs false suspicions as the threshold moves. | 🛠 your addition to `replication/` (next to `leaderless.py`) |
 | [ ] | Bailis, Venkataraman, Franklin, Hellerstein & Stoica (2012), *Probabilistically Bounded Staleness for Practical Partial Quorums*, VLDB | The WARS model: the probability that a read $t$ ms after a commit sees it, for each N, R, W; simulation vs closed form. | ✅ `replication/leaderless.py` (`pbs_consistency`, `pbs_no_propagation_closed_form`) |
 | [ ] | Shapiro, Preguiça, Baquero & Zawirski (2011), *Conflict-free Replicated Data Types*, SSS | State-based CRDTs: merge is commutative, associative and idempotent. G-Counter, PN-Counter, LWW and MV registers, OR-Set; convergence under random gossip; a non-idempotent merge as the negative control. | ✅ `replication/crdt.py` |
 
@@ -137,6 +137,15 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Sigelman et al. (2010), *Dapper, a Large-Scale Distributed Systems Tracing Infrastructure*, Google Technical Report | Trace and span IDs propagated in request headers, spans reassembled into a tree, sampling; then the critical path and tail-based sampling. | ✅ `observability/tracing.py` (`execute`, `critical_path`, `head_sample`, `tail_sample`) |
 | [ ] | Pelkonen et al. (2015), *Gorilla: A Fast, Scalable, In-Memory Time Series Database*, VLDB | Delta-of-delta timestamps and XOR-encoded floats; compare bytes per point with the paper's average of 1.37 and decode bit-exactly. | ✅ `observability/gorilla.py` (`encode`, `decode`, `bits_per_point`) |
 | [ ] | Masson, Rim & Lee (2019), *DDSketch: A Fast and Fully-Mergeable Quantile Sketch with Relative-Error Guarantees*, VLDB | Log-spaced buckets with relative error $\le \alpha$, exact merges, bucket collapsing; compare with fixed-bucket histograms and the average-of-percentiles mistake. | ✅ `observability/sketches.py` (`DDSketch`, `average_of_quantiles`) |
+| [ ] | Zhang, Ramanathan, Raj, Parwal, Sherwood & Chabbi (2022), *CRISP: Critical Path Analysis of Large-Scale Microservice Architectures*, USENIX ATC | Critical path of one trace: walk back from the root's end, follow the child that finished last, then the latest child that ended before it started; segment lengths sum to the root's duration and match a brute-force longest path. Then CRISP's real contribution: aggregate critical-path time per operation over many traces and rank what to optimize. | ✅ `observability/tracing.py` (`critical_path`, `longest_path_bruteforce`); 🛠 your addition to `observability/` (aggregate critical-path share per service over `simulate_traces`, compared with ranking by mean span duration) |
+
+### Security
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Pang et al. (2019), *Zanzibar: Google's Consistent, Global Authorization System*, USENIX ATC | Relation tuples, userset rewrites (union, intersection, exclusion, tuple-to-userset), Check and Expand at a snapshot, and zookies against the new-enemy problem; check Check against a brute-force least fixpoint and show stale snapshots without zookies admitting a removed user. | ✅ `security/zanzibar.py` (`Zanzibar.check`, `expand`, `brute_force`, `LeopardIndex`, `new_enemy_simulation`); 🛠 `security/` exercise 7 (reverse index) |
+| [ ] | Ward & Beyer (2014), *BeyondCorp: A New Approach to Enterprise Security*, ;login: (USENIX) | Reading: access decided per request from user identity, device inventory and device state, never from network location; read it with `security/` section 6 and case study 18.2. Then make it testable: a policy function behind an access proxy, with a check that no request is admitted on network location alone. | 🛠 your addition to `security/` (an access-proxy policy check) |
+| [ ] | Laurie, Langley & Kasper (2013), *Certificate Transparency*, RFC 6962; Laurie, Messeri & Stradling (2021), *Certificate Transparency Version 2.0*, RFC 9162 | Merkle Tree Hash with domain separation (0x00 leaves, 0x01 nodes), audit (inclusion) and consistency proofs, verified with RFC 9162's algorithms for every $m \le n$; dropping domain separation as the negative control (second preimage). | ✅ `security/audit_log.py` (`MerkleLog.inclusion_proof`, `consistency_proof`, `verify_inclusion`, `verify_consistency`, `second_preimage_demo`); 🛠 `security/` exercise 8 (signed tree heads and a monitor) |
 
 ### Probabilistic structures
 
@@ -181,8 +190,8 @@ What "verify" means here, from strongest to weakest:
 | [ ] | Bornholt et al. (2021), *Using Lightweight Formal Methods to Validate a Key-Value Storage Node in Amazon S3*, SOSP | The method, not the store: executable reference models, property-based tests over random operation sequences, crash-consistency checks at every crash point. Compare with how this repo checks its engines. | ✅ `storage_engines/storage_check.py` (engines vs `dict`, simulated power cuts) |
 | [ ] | Verma et al. (2015), *Large-scale Cluster Management at Google with Borg*, EuroSys | Cells, priorities and quota, bin-packing; the cell-compaction method (the smallest cell a workload still fits in) to compare scheduling policies. | 🛠 your addition to `principal/capacity.py` |
 
-That is 80 papers in 77 rows: 65 rows point to a ✅ implementation to re-derive and compare,
-26 to a 🛠 job (14 rows have both). Every 🛠 row ends with a check you write, including its
+That is 85 papers and RFCs in 81 rows: 68 rows point to a ✅ implementation to re-derive and
+compare, 30 to a 🛠 job (17 rows have both). Every 🛠 row ends with a check you write, including its
 negative control.
 
 ### A suggested order
@@ -197,7 +206,7 @@ can keep for a year. The first twelve weeks:
 | 3–4 | Bayer & McCreight, O'Neil, Bigtable, Berenson, Cahill / Ports | How one node stores bytes and isolates transactions. |
 | 5–6 | Karger, Dynamo, Bailis, Shapiro, Ongaro & Ousterhout, Chubby | How many nodes split, copy and agree. |
 | 7–8 | Kafka, MapReduce, Chandy & Lamport, Dataflow, Carbone | Logs and streams. |
-| 9–10 | Memcache, TinyLFU, Tail at Scale, Metastable failures, Dapper, Gorilla | Staying fast and up, and seeing inside. |
+| 9–10 | Memcache, TinyLFU, Tail at Scale, Metastable failures, Dapper, Gorilla, CRISP, Zanzibar, Certificate Transparency | Staying fast and up, seeing inside, and controlling who may do what (with a tamper-evident record of it). |
 | 11–12 | Bloom, HyperLogLog, Count-Min, Reed & Solomon, f4, Aurora, DynamoDB | Building blocks and the production systems that combine them. |
 
 ---

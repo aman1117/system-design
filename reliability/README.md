@@ -500,7 +500,9 @@ window. Not a bug: with $b = 100$ and $r = 100$/s its promise is $b + r \cdot 1\
 Right tool. The fixed window admits exactly 2x on the boundary attack (100 in the last ms of a
 window, 100 in the first ms of the next), the check's negative control. The sliding counter holds
 the attack to 1.00x and disagrees with the exact log on 4.1% of this deliberately bursty trace;
-Cloudflare reported a much smaller error on real, smoother traffic.
+on real traffic Cloudflare measured 0.003% of 400 million requests (from 270,000 sources) wrongly
+allowed or limited, with the estimated rate off by 6% on average (*How we built rate limiting
+capable of scaling to millions of domains*, Cloudflare blog, 2017).
 
 **Tell the client:** 429 with `Retry-After`, ideally `RateLimit-Limit/Remaining/Reset` headers
 (an IETF draft). **When not to:** a per-tenant limit is not capacity protection (10,000 tenants
@@ -639,8 +641,9 @@ reversible.
 
 **Canary arithmetic.** Errors normally 0.1%; a bad build makes it 0.2%. A canary on 1% of
 10,000 req/s sees 60,000 requests in 10 minutes: 60 errors expected if good, 120 if bad. The
-difference, 60, against Poisson noise $\sqrt{60 + 120} \approx 13.4$ is ~4.5 σ: clear. At 10 req/s
-the same signal takes 100 minutes, so low-traffic services need longer bakes or synthetic load.
+difference, 60, against Poisson noise $\sqrt{60 + 120} \approx 13.4$ is ~4.5 σ: clear. If the
+canary sees only 10 req/s (a 10x smaller service), the same signal takes 100 minutes, so
+low-traffic services need longer bakes or synthetic load.
 Configuration is code: push it through the same waves (the Facebook case study is one command
 that reached everything at once). Keep changes backward compatible so rollback always works
 (expand/contract, [`../architecture/`](../architecture/)); roll back first, debug second.
@@ -793,9 +796,10 @@ dependency they reveal (see [`../observability/`](../observability/) for inciden
   threads of the API tier and take everything down; and failures in the cloud were frequent.
 - **What they did** — Hystrix (open-sourced 2012): a timeout, a circuit breaker, a per-dependency
   thread-pool bulkhead and a fallback around every remote call (sections 4, 5, 12). Chaos Monkey
-  (2011, part of the "Simian Army") terminated production instances at random so that every team
-  built for instance failure. Later Netflix put Hystrix into maintenance mode (2018) and moved
-  towards adaptive concurrency limits that react to measured latency.
+  (in use by 2010, described in the 2011 "Simian Army" post) terminated production instances at
+  random so that every team built for instance failure. Later Netflix put Hystrix into
+  maintenance mode (2018) and moved towards adaptive concurrency limits that react to measured
+  latency.
 - **Trade-off / what it cost** — thread hand-offs and per-dependency tuning; static thresholds
   that needed constant re-tuning (the reason for the move to adaptive limits).
 - **Lesson for your interviews** — "Isolate every dependency, assume it fails, and prove it by
@@ -838,6 +842,7 @@ dependency they reveal (see [`../observability/`](../observability/) for inciden
   it. Back-off logic that is not exercised under real congestion is back-off logic you don't have."
 - **Source** — *Summary of the AWS Service Event in the Northern Virginia (US-EAST-1) Region*,
   AWS, December 2021.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 17](../case_studies/postmortems.md#17-aws-network-congestion-sustained-by-retries-2021-12-07): timeline, contributing factors and every fix.
 
 ### Facebook, October 4, 2021: health checks that withdrew everything
 
@@ -857,6 +862,7 @@ dependency they reveal (see [`../observability/`](../observability/) for inciden
   100% of capacity; and recovery from total failure needs its own load management."
 - **Source** — Santosh Janardhan, *More details about the October 4 outage*, Engineering at Meta,
   October 2021.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 15](../case_studies/postmortems.md#15-facebook-backbone-down-dns-withdrawn-doors-locked-2021-10-04): timeline, contributing factors and every fix.
 
 ### Metastable failures (HotOS 2021)
 

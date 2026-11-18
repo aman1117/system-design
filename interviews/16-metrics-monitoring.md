@@ -307,6 +307,11 @@ tested capacity. Replication makes the ring cost 3x RAM (2.4 TB); in exchange, l
 Shuffle sharding per tenant (each tenant's series land on a subset of, say, 12 ingesters) bounds
 the blast radius of one tenant's cardinality explosion: with 60 ingesters and shards of 12 the
 chance two tenants share their exact shard is negligible ([`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py)).
+Shuffle sharding also fixes the **read** side of hashing by series: without it every query for the
+last 2 h fans out to all 60 ingesters, and if each is slow 1% of the time, $1 - 0.99^{60} = 45\%$ of
+queries wait for a straggler; a tenant's shard of 12 makes it $1 - 0.99^{12} = 11\%$, and hedging
+the slowest replica (any 2 of 3 hold each series) removes most of the rest
+([`estimation`](../estimation/) section 9).
 
 **Choice:** series-hash ring with RF 3, zone-aware (one replica per AZ), quorum 2, shuffle sharding
 per tenant. Move to a log in front of ingesters when ingest bursts or ingester restarts (WAL replay

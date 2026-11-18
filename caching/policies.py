@@ -430,21 +430,25 @@ class WTinyLFU(Cache):
 # ---------------------------------------------------------------------------------------------
 
 class S3FIFO(Cache):
-    """Three FIFO queues: small S (10%), main M (90%) and ghost G (keys only).
+    """Three FIFO queues: small S (10%), main M (90%) and ghost G (keys only, as many as M).
 
-    New keys go to S. When S is full its oldest key leaves: to M if it was hit while in S,
-    otherwise to G (as a ghost: key without data). A miss on a ghost goes straight to M.
-    M is a FIFO with "lazy promotion": a key with freq > 0 at the head is re-inserted with
-    freq - 1 instead of being evicted (CLOCK-like). Most one-hit wonders die in S after a
-    short stay ("quick demotion"); no list is reordered on a hit, only a counter is bumped.
+    New keys go to S with a 2-bit counter at 0; every hit bumps it (capped at 3), no list is
+    reordered. When S needs room its oldest key leaves: to M if it was hit at least
+    `promote_hits` times while in S (the paper's rule is 2, "hit twice while in S"), otherwise
+    to G as a ghost (key without data). A miss on a ghost goes straight to M. M is a FIFO with
+    "lazy promotion": a key with counter > 0 at the head is re-inserted with counter - 1 instead
+    of being evicted (CLOCK-like). Most one-hit wonders die in S after a short stay ("quick
+    demotion"). `promote_hits=1` is the more permissive variant some descriptions use.
     """
 
     name = "S3-FIFO"
 
-    def __init__(self, capacity, small_frac: float = 0.1):
+    def __init__(self, capacity, small_frac: float = 0.1, promote_hits: int = 2):
         super().__init__(capacity)
+        assert 1 <= promote_hits <= 3, "the 2-bit counter saturates at 3"
         self.small_cap = max(1, int(capacity * small_frac))
         self.main_cap = capacity - self.small_cap
+        self.promote_hits = promote_hits
         self.small, self.main, self.ghost = deque(), deque(), OrderedDict()
         self.freq = {}
 
@@ -473,7 +477,7 @@ class S3FIFO(Cache):
     def _evict_small(self):
         while self.small:
             key = self.small.popleft()
-            if self.freq[key] > 0:
+            if self.freq[key] >= self.promote_hits:
                 self.main.append(key)
                 self.index[key] = "M"
                 self.freq[key] = 0

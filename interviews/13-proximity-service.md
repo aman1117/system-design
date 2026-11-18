@@ -71,9 +71,9 @@ Assumptions: 100M DAU; 5 searches per user per day; 3 detail views per search; 2
 
 - Source of truth: ~1 KB per place (name, address, hours, categories, attributes) ×
   200M = **200 GB**: one PostgreSQL primary with replicas, for now.
-- Compact geo index: ~100 B per place (id, coordinates, cell id, category bits, rating,
-  price, a 672-bit open-hours bitmap) × 200M = **20 GB**: fits in one server's RAM, as
-  [`search_geo`](../search_geo/) section 14 computes.
+- Compact geo index: ~30 B of fields (id, float32 coordinates, cell id, category bits, rating,
+  price) plus a 672-bit (84 B) open-hours bitmap ≈ 100–120 B per place × 200M ≈ **20–24 GB**:
+  fits in one server's RAM, as [`search_geo`](../search_geo/) section 14 computes.
 - General-purpose search index (text fields, doc values, BKD geo points): ~500 B of searchable
   source per place, ~1.5x on disk → ~**150 GB per copy**.
 - Photos: 10 per place × ~200 KB including derived sizes = 2 MB × 200M = **400 TB**.
@@ -172,7 +172,7 @@ an old update can never overwrite a newer one):
 | Owner edit | 23/s | Postgres primary | `place_id`, `If-Match` version |
 | Rating aggregate update | 116/s | Postgres `place_stats` → CDC | `place_id` |
 | Index update | ~140/s | CDC → Kafka → indexer | Kafka key `place_id` (per-place order) |
-| Photo read | ~90k/s images | CDN → object storage | `/{place_id}/{size}/{n}.webp` |
+| Photo read | ~87k/s avg, ~260k/s peak images | CDN → object storage | `/{place_id}/{size}/{n}.webp` |
 
 ## 5. High-level design
 
@@ -227,7 +227,7 @@ sequenceDiagram
     S->>S: exact distance from user, full score, keep 20
     S->>H: multi-get 20 summaries
     H-->>S: names, thumbnails
-    S-->>U: 20 results, radius 600 m, page token
+    S-->>U: 20 results, search_radius_m 1200, page token
 ```
 
 ```mermaid
@@ -455,7 +455,7 @@ times higher).
 | **Photo delivery** | 225 TB/day details + ~75 TB/day list thumbnails = 300 TB/day × 30 = 9 PB × ~\$0.02/GB | **~180,000** |
 | **Total** | | **~\$213,000** |
 
-The geo search tier is ~10% of the bill; **image bytes are ~85%.** The levers are image
+The geo search tier is ~10% of the bill; **image storage and delivery are ~89%.** The levers are image
 formats (WebP/AVIF often cut bytes substantially versus JPEG), serving the right size per
 device, lazy-loading below-the-fold photos, and longer client caching. Shaving 30% of image
 bytes saves more than the entire search tier costs.
@@ -480,6 +480,11 @@ bytes saves more than the entire search tier costs.
 - **Time is the hidden dimension.** "Open now" across time zones, DST and holidays is a
   precomputation problem, done at write time.
 - **The bill is pictures.** The geo index is a rounding error next to image delivery.
+- **Ranking is a feedback loop with a business owner.** Popularity → impressions → clicks →
+  popularity starves new places (the Bayesian prior pins a 0-review place at $m = 3.8$ forever if
+  it never gets shown). Reserve a small exploration budget per result page, measure it, and own
+  the policy questions that ride on the same score (sponsored results, fairness to new
+  businesses, regulator scrutiny of self-preferencing) explicitly, not as weights someone tuned.
 - **What not to build:** a custom spatial index before a general engine stops meeting latency
   or cost; adopt a cell system once and share it across teams.
 

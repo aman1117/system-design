@@ -232,18 +232,28 @@ def fig_gossip():
 
 
 def fig_lww():
+    """Each point averages 40 independent draws of the five clock offsets: the loss depends
+    strongly on which offsets you happen to draw, so one draw would misstate the typical case."""
     skews = [0, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]
+    seeds = range(40)
+    n_nodes = 5
     fig, ax = plt.subplots(figsize=(10, 4.6))
     for gap in (1.0, 10.0, 100.0, 1000.0):
-        ys = [lww_lost_writes(s, gap, 20000, seed=5) for s in skews]
-        ax.plot([max(s, 0.2) for s in skews], ys, marker="o",
-                label=f"one write every {gap:g} ms on average")
+        ys = [sum(lww_lost_writes(s, gap, 4000, seed=sd) for sd in seeds) / len(seeds)
+              for s in skews]
+        line, = ax.plot([max(s, 0.2) for s in skews], ys, marker="o",
+                        label=f"one write every {gap:g} ms on average")
+        small = [s for s in skews if 0 < s <= 0.5 * gap]
+        ax.plot(small, [(1 - 1 / n_nodes) * s / (6 * gap) for s in small], "--",
+                color=line.get_color(), alpha=0.7)
+    ax.plot([], [], "k--", alpha=0.7, label="(1 - 1/n) s / (6 G), valid for s << G")
     ax.set_xscale("log")
     ax.set_xlabel("clock skew between nodes (ms, spread of offsets; 0 plotted at 0.2)")
     ax.set_ylabel("fraction of writes silently discarded")
-    ax.set_title("Last-writer-wins with wall-clock timestamps: 5 nodes, causally ordered writes")
+    ax.set_title("Last-writer-wins with wall-clock timestamps: 5 nodes, causally ordered writes "
+                 "(mean of 40 offset draws)", fontsize=10)
     ax.grid(alpha=0.3, which="both")
-    ax.legend()
+    ax.legend(fontsize=9)
     save(fig, "lww_skew.png")
 
 

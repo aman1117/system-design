@@ -283,8 +283,9 @@ offline for 2-15 s.
 sit on the dashed diagonal. The dense band is the normal delay; the scattered dots far above are
 stragglers. The red line is a 2 s watermark (section 9): dots left of it at a given processing
 time arrived after the watermark had declared their time complete. Right, delays on a log scale:
-**p50 = 195 ms, p99 = 10,189 ms**, a 50x gap, and the tail is what every completeness decision is
-about. **1,341 of 3,000 events (45%)** arrive after an event with a newer timestamp:
+**p50 = 195 ms, p99 = 10,189 ms** (interpolated percentiles; `stream.py` prints 10,486 ms with a
+nearest-rank index on the same 3,000 delays), a 50x gap, and the tail is what every completeness
+decision is about. **1,341 of 3,000 events (45%)** arrive after an event with a newer timestamp:
 out-of-order is the normal case.
 
 `processing_time_windows()` buckets by arrival: **38 of 38** five-second windows get the wrong
@@ -400,7 +401,8 @@ combinations of $D$, $L$ and window type: the side output matches **event for ev
 \text{open windows per key} \approx \frac{D + L}{\text{slide}} + \frac{\text{size}}{\text{slide}} \quad\Rightarrow\quad 3 \times (20.5 + 1) \approx 64
 ```
 
-With 10 million keys at 32 bytes per window, that is 20 MB vs 660 MB of state.
+With 10 million keys at 32 bytes per window, that is $10^7 \times 2 \times 32$ B = 640 MB at
+$L = 0$ vs $10^7 \times 22 \times 32$ B ≈ 7 GB at $L$ = 20 s.
 
 | Accumulation mode | Each firing carries | Sink must | Use for |
 |---|---|---|---|
@@ -645,6 +647,17 @@ for the present and batch mode for backfills and reconciliation.
 bounded state with known error and they **merge** across windows and partitions: count-min,
 HyperLogLog, Space-Saving, t-digest/DDSketch (in [`../probabilistic/`](../probabilistic/)).
 
+**Serving the results.** A stream job's output is only as useful as the store that answers
+queries on it. Pre-aggregated, keyed results (a count per ad per minute) go to a KV store with
+idempotent upserts by (key, window). Ad-hoc slicing ("clicks by country and device for this
+campaign, last 6 h") goes to a **real-time OLAP** store (Apache Druid, Apache Pinot, ClickHouse)
+that ingests straight from the log, indexes columns and answers in tens to hundreds of ms; Uber's
+case below uses Pinot. The trade-off: pre-aggregate in the stream (cheap queries, fixed
+dimensions, the job must change for every new question) vs aggregate at query time (flexible,
+but every query scans raw rows). Late and corrected results need a store that supports upserts
+or segment replacement; an append-only store double-counts every late firing in accumulating mode
+(section 10), so use discarding mode with an additive store or upserts.
+
 | Engine | Model | Strengths | Watch out for |
 |---|---|---|---|
 | Apache Flink | true streaming, checkpoints, RocksDB state | event time, large state, low latency, SQL | operating state and upgrades |
@@ -739,7 +752,8 @@ HyperLogLog, Space-Saving, t-digest/DDSketch (in [`../probabilistic/`](../probab
 - **Context:** Alibaba's real-time GMV dashboards, recommendations and risk control during the
   11.11 shopping festival, one of the largest traffic peaks of any commerce platform.
 - **Problem:** exact real-time aggregates and very large keyed state at peaks that Alibaba has
-  publicly described as on the order of billions of records per second.
+  publicly described as on the order of billions of records per second (about 2.5 billion/s on
+  Double 11 2019 and 4 billion/s in 2020, per Alibaba Cloud's blog posts).
 - **What they did:** standardised on Apache Flink (an internal fork, Blink, later merged back
   upstream), with RocksDB state and incremental checkpoints (sections 11-12); Alibaba acquired
   Flink's original company, data Artisans, in 2019.
@@ -747,13 +761,14 @@ HyperLogLog, Space-Saving, t-digest/DDSketch (in [`../probabilistic/`](../probab
   scheduling, SQL) to make it operable at that scale.
 - **Lesson for your interviews:** "Large keyed state with incremental checkpoints is what lets
   exactly-once streaming survive extreme peaks; plan headroom for catch-up."
-- **Source:** Alibaba and Apache Flink community talks and blog posts (Flink Forward, 2017-2020).
+- **Source:** Alibaba and Apache Flink community talks and blog posts (Flink Forward, 2017-2020);
+  Alibaba Cloud blog, "See the Impressive Technologies behind This Year's Double 11", 2019.
 
 ### Netflix Keystone: a self-serve streaming platform
 
 - **Context:** Netflix routes operational and product events from its services to analytics,
-  search and monitoring systems; publicly described volumes are on the order of trillions of
-  events per day.
+  search and monitoring systems; the 2018 post describes trillions of events and petabytes of
+  data a day (talks from the same year cite about 3 trillion events and 12 PB a day).
 - **Problem:** hundreds of teams needed routing, filtering and simple transformations without
   operating Kafka and Flink themselves.
 - **What they did:** Keystone: Kafka for transport plus Flink-based routing and processing jobs
@@ -783,6 +798,7 @@ HyperLogLog, Space-Saving, t-digest/DDSketch (in [`../probabilistic/`](../probab
   staged recovery."
 - **Source:** AWS, "Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1)
   Region", November 2020.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 12](../case_studies/postmortems.md#12-aws-kinesis-adding-capacity-crossed-a-thread-limit-2020-11-25): timeline, contributing factors and every fix.
 
 ## 18. Principal-level lens
 
@@ -799,9 +815,11 @@ HyperLogLog, Space-Saving, t-digest/DDSketch (in [`../probabilistic/`](../probab
   numbers that are fast *and* billable?". The principal answer separates a low-latency preview
   path (approximate, at-least-once is fine) from the billing path (exactly-once or batch
   reconciliation), instead of forcing one system to be both.
-- **Headroom is the hidden cost.** Recovery time is dominated by $\lambda \cdot \text{backlog} / (C - \lambda)$
-  (section 12). At 70% utilisation catch-up is 2.3x faster than at 85%. Budget 30-50% headroom
-  for any stream job with a recovery SLO, and say so in the cost estimate.
+- **Headroom is the hidden cost.** Catch-up after an outage takes
+  $\lambda T_{\text{down}} / (C - \lambda)$ (section 12), i.e. $T_{\text{down}} \cdot \rho/(1-\rho)$
+  at utilisation $\rho$: 2.3x the outage at 70% utilisation, 5.7x at 85%, so the same outage
+  clears 2.4x faster at 70%. Budget 30-50% headroom for any stream job with a recovery SLO, and say
+  so in the cost estimate.
 - **Logic changes are the real failure mode.** Machines fail rarely; deployments change logic
   weekly. A change to a windowing or keying rule needs a state migration or a replay. Design
   for replay from day one: long log retention or tiered storage, versioned output tables, a
@@ -1092,7 +1110,10 @@ Answer each one out loud in under two minutes, then open the answer.
 3. **Break the snapshot.** In `Job._source` (`checkpoint.py`), save `self.offsets[p] + 1` instead
    of `self.offsets[p]` as the checkpoint offset. Predict what happens on replay (one record per
    partition per checkpoint is never re-read) and confirm that both "exactly-once after crashes"
-   checks fail in 15/15 runs. Separately, make `Job._sink` publish rows at pre-commit time instead
+   checks fail in 15/15 runs. Expect the check to take a few minutes instead of 3 s: `Job.run`
+   stops only when the last checkpoint's offsets equal the log lengths, which `+ 1` makes
+   impossible, so every run checkpoints until `max_steps` (the no-crash case reports ~18,000
+   checkpoints). Separately, make `Job._sink` publish rows at pre-commit time instead
    of staging them, and explain why that changes nothing in this topology (who acks last?) but
    would duplicate output with several parallel sink instances.
 4. **Idle partitions.** Add per-source watermarks to `interval_join` with an idleness timeout:

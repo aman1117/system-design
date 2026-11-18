@@ -27,7 +27,7 @@ server or not) is a product and privacy decision you must surface in the first f
 | Question | Why it matters |
 |---|---|
 | 1:1 only, or groups? Maximum group size? | Groups of 100 fan out on write; channels of 100,000 (Slack, Discord) must fan out on read |
-| Is history stored on the server (Messenger, Slack, Discord) or only until delivered (WhatsApp)? | ~1,000x difference in storage, and it decides whether server-side search is possible |
+| Is history stored on the server (Messenger, Slack, Discord) or only until delivered (WhatsApp)? | Petabytes vs tens of gigabytes of text (section 2), and it decides whether server-side search is possible |
 | End-to-end encrypted? | The server then routes ciphertext: no server search, no content moderation, client-side fan-out per device |
 | Multi-device? | Each device needs its own cursor and its own copy (or keys) |
 | Presence, typing, read receipts? | These are most of the traffic; they need different (lossy) guarantees |
@@ -138,9 +138,9 @@ register an APNs/FCM token for offline wake-ups.
 **Sync on (re)connect:** the device presents its cursors; the server replays what it missed.
 
 ```json
-{ "type": "sync", "device_id": "d_3", "inbox_cursor": 99812, "resume_token": "rt_..." }
+{ "type": "sync", "device_id": "d_3", "inbox_cursor": "1790012345670000640", "resume_token": "rt_..." }
 { "type": "sync_result", "updates": [ { "conv_id": "cv_8812", "seq": 1041 }, { "conv_id": "cv_8812", "seq": 1042 } ],
-  "inbox_cursor": 99814, "more": false }
+  "inbox_cursor": "1790012345678901248", "more": false }
 ```
 
 **Ephemeral:** `{"type":"typing","conv_id":"cv_8812"}` (rate-limited to 1 per 3 s, never stored),
@@ -174,6 +174,7 @@ CREATE TABLE messages (
   conv_id    bigint,
   bucket     int,          -- seq >> 14
   seq        bigint,       -- per-conversation, gap-free, assigned by the owner
+  owner_epoch bigint static, -- fence: the epoch of the owner allowed to write (section 6.2)
   msg_id     bigint,       -- Snowflake: global uniqueness, time
   sender_id  bigint,
   client_msg_id uuid,      -- dedupe of retries
@@ -191,7 +192,9 @@ CREATE TABLE members      (conv_id bigint, user_id bigint, role text, joined_seq
 CREATE TABLE user_convs   (user_id bigint, conv_id bigint, last_read_seq bigint,
   last_delivered_seq bigint, muted boolean, PRIMARY KEY (user_id, conv_id));
 
--- per-user totally ordered update log (Messenger "Iris"-style), small conversations only
+-- per-user update log (Messenger "Iris"-style), small conversations only. inbox_seq is the
+-- message's Snowflake msg_id: time-ordered without a per-user sequencer, but only k-sorted, so a
+-- sync reads from (cursor - a few seconds) and the device dedupes by (conv_id, seq)
 CREATE TABLE user_inbox   (user_id bigint, inbox_seq bigint, conv_id bigint, seq bigint,
   kind text, PRIMARY KEY (user_id, inbox_seq)) WITH default_time_to_live = 2592000;
 ```
@@ -293,14 +296,14 @@ sequenceDiagram
     participant MS as Message store
     participant SR as Session registry
     D->>G: connect with resume token, jittered backoff
-    G->>CS: sync u_bob device d_3 cursor 99812
-    CS->>IB: read inbox_seq greater than 99812, limit 500
+    G->>CS: sync u_bob device d_3 with its inbox cursor
+    CS->>IB: read inbox_seq from cursor minus 5 s, limit 500
     IB-->>CS: pointers conv and seq
     CS->>MS: multi-get messages by conv and seq
     MS-->>CS: messages
     CS-->>D: batch of updates, more false
     D->>D: dedupe, detect gaps, render
-    D->>CS: ack inbox cursor 99814
+    D->>CS: ack new inbox cursor, the newest msg_id applied
     CS->>SR: register device d_3 on gateway G, TTL 90 s
 ```
 
@@ -354,14 +357,27 @@ milliseconds; neither gives a total order.
 owner for `cv_8812` holds a lease with epoch 7. On each send it: (1) checks a small LRU of recent
 `client_msg_id → seq` (a retry replays the original ack, the idempotency-key pattern from
 [`api_design/idempotency.py`](../api_design/idempotency.py)); (2) assigns `seq = last_seq + 1`;
-(3) writes the message with a conditional on `owner_epoch ≤ 7` (a stale owner from epoch 6, e.g.
-after a GC pause, is rejected instead of writing a duplicate seq 1042); (4) acks. A new owner
-starts by reading `last_seq` from the store (the highest persisted seq), so seqs stay gap-free.
+(3) writes the message with a conditional on the partition's `owner_epoch ≤ 7` (a stale owner
+from epoch 6, e.g. after a GC pause, is rejected instead of writing a different message as seq
+1042); (4) acks. A new owner bumps `owner_epoch` once, then reads `last_seq` from the store (the
+highest persisted seq). A seq whose write times out is retried with the **same** seq (or filled
+with a no-op placeholder before moving on), never skipped, so seqs stay gap-free and a client's
+gap really means a missed message.
+
+**What the fence costs.** The conditional must be enforced by the store, not by the owner's
+clock. In a leader-per-partition store (DynamoDB-style conditional put, a Raft-replicated KV) it
+is one ordinary conditional write. In Cassandra it is a lightweight transaction on the static
+`owner_epoch` column: Paxos, ~4 round trips, a few ms in-region and several times the write
+cost of a plain quorum write, though uncontended because only the owner writes. If that is too
+expensive at 463 k msgs/s, the common compromise is lease timing: the old owner stops acking a
+safety margin before its lease ends and the new owner waits out the old lease plus the
+clock-drift bound, accepting that a pause longer than the margin can still double-assign a seq
+(detectable: two `msg_id`s for one seq). Say which one you chose and why.
 
 **Throughput:** one owner process can assign hundreds of thousands of seqs/s in memory, so even
 the busiest conversation (a 100 k-member channel at ~100 msgs/s) is far from the limit; the
-store write (~2–5 ms quorum) is the latency. Ordering is only per conversation, which is what
-users perceive; there is no cross-conversation order to maintain.
+store write (~2–5 ms quorum, more with an LWT fence) is the latency. Ordering is only per
+conversation, which is what users perceive; there is no cross-conversation order to maintain.
 
 ### 6.3 Delivery guarantees, offline users and multi-device sync
 
@@ -376,9 +392,12 @@ idempotency" in [`messaging`](../messaging/).
 | **Server-side history** | Messages kept indefinitely; any device syncs from the server | Seamless multi-device, search, compliance export | Petabytes of storage; a breach exposes history | Slack, Discord, Messenger historically |
 | Hybrid with retention | Server history for N days or per workspace policy | Cost and compliance knobs | Policy complexity | Enterprise chat |
 
-**Per-user inbox log vs per-conversation cursors.** With a per-user, totally ordered inbox
+**Per-user inbox log vs per-conversation cursors.** With a per-user, ordered inbox
 (Messenger's Iris was described as "a totally ordered queue of messaging updates" with
 per-destination pointers), a device needs **one cursor** for everything: sync is one range read.
+A strictly total per-user order would need a per-user sequencer; keying the inbox by the
+message's time-ordered `msg_id` avoids it, at the price of reading a few seconds before the
+cursor and deduping (section 4).
 It costs one pointer write per recipient (bounded for small groups). For large channels,
 writing 100 k pointers per message is the fan-out-on-write problem again, so devices instead keep
 per-channel `last_seen_seq` and fetch on open (fan-out on read). **Choice:** inbox log for 1:1
@@ -386,8 +405,9 @@ and groups below ~1,000 members, per-conversation cursors above.
 
 **Receipts** are monotone: "read up to 1042" never goes backwards, so store them as max-registers
 (`last_read_seq = max(old, new)`), a CRDT that merges correctly under duplicates and reordering
-([`replication/crdt.py`](../replication/crdt.py)). A group "read by all" indicator is
-`min(last_read_seq)` over members, computed on demand for groups and not shown for big channels.
+(the same pointwise-max merge as `GCounter` in [`replication/crdt.py`](../replication/crdt.py)).
+A group "read by all" indicator is `min(last_read_seq)` over members, computed on demand for
+groups and not shown for big channels.
 
 **Offline.** No session in the registry → publish to Kafka → the push service sends an
 APNs/FCM notification ([`07-notification-system.md`](07-notification-system.md)), collapsed per

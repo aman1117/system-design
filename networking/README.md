@@ -109,11 +109,13 @@ edge near the user that talks to the origin over warm connections (paid once, no
 ![Connection setup latency](images/setup_latency.png)
 
 **What to look at:** left, time to the last byte of a 50 KB response (three slow-start rounds)
-versus RTT. Every line is straight, and the slope *is* the number of round trips: 6 for
+plus 20 ms of server time, versus RTT. Every line is straight, and the slope *is* the number of
+round trips: 6 for
 HTTP/1.1 + TLS 1.2 (1 TCP + 2 TLS + 1 request + 2 extra slow-start rounds), 5 for HTTP/2 +
 TLS 1.3, 4 for QUIC or TLS 0-RTT (the dashed green line lies exactly on the red QUIC line), 3
 for QUIC 0-RTT or a warm connection (also overlapping). At RTT 300 ms the gap between the worst
-and best protocol is 1,820 − 920 = 900 ms. Right, the cold 670 ms request at RTT 100 ms broken
+and best protocol is 1,820 − 920 = 900 ms (6 × 300 + 20 vs 3 × 300 + 20). Right, the cold
+670 ms request at RTT 100 ms broken
 down: the server's 30 ms (green) is the thinnest slice.
 
 ## 2. DNS: names, caching and TTLs
@@ -243,7 +245,9 @@ open about **6 parallel connections per host** instead, each with its own handsh
 start.
 
 **HTTP/2** (RFC 7540, 2015; RFC 9113): many concurrent **streams** multiplexed over one TCP
-connection as interleaved binary frames, with header compression (HPACK) and priorities.
+connection as interleaved binary frames, with header compression (HPACK) and stream
+priorities (RFC 7540's priority tree was deprecated by RFC 9113 because few servers implemented it
+well; RFC 9218's simpler `Priority` header replaced it).
 Application-level HOL blocking is gone, and one connection means one handshake and one shared,
 well-grown congestion window. But TCP still delivers one ordered byte stream: **a lost packet
 stalls every stream behind it until the retransmission arrives (TCP-level HOL blocking)**.
@@ -382,12 +386,15 @@ and `pick` runs two random choices on `cost = ewma × (outstanding + 1)`.
 
 **The experiment (`lb_sim.py`).** Ten backends: eight with 4 workers, one with 8 (weight 2), and
 one with 4 workers that is **silently 5x slower** (100 ms mean service instead of 20 ms: a gray
-failure that passes health checks). Nominal capacity
-$8 \times \frac{4}{20} + \frac{8}{20} + \frac{4}{20} = 2.2$ requests/ms; offered load 60% = 1,320 req/s,
-with 2x bursts for 100 ms of every second; every algorithm sees the same 20,000 arrivals and
-per-request work. Predict first: the slow backend can serve
-$4 / 100\text{ ms} = 40$ req/s. Round robin sends it $1{,}320 / 10 = 132$ req/s: utilization
-$\rho = 3.3$, so its queue grows by ~92 requests every second for as long as traffic lasts
+failure that passes health checks). Nominal capacity, counting the slow backend at its nominal
+20 ms as a balancer configured with static weights does, is
+$8 \times \frac{4}{20} + \frac{8}{20} + \frac{4}{20} = 2.2$ requests/ms; offered load 60% = 1,320
+req/s (65% of the *real* capacity of 2.04 requests/ms), with 2x bursts for 100 ms of every second
+(so the mean arrival rate is 1.1 × 1,320 ≈ 1,450 req/s);
+every algorithm sees the same 20,000 arrivals (~13.8 s of traffic) and per-request work. Predict
+first: the slow backend can serve $4 / 100\text{ ms} = 40$ req/s. Round robin sends it
+$1{,}450 / 10 = 145$ req/s: utilization $\rho \approx 3.6$, so its queue grows by ~105 requests
+every second for as long as traffic lasts (~1,400 after 13.8 s)
 ([`../estimation/`](../estimation/): an M/M/c queue with $\rho > 1$ has no steady state).
 
 | Algorithm | p50 (ms) | p99 (ms) | p99.9 (ms) | share to slow backend |
@@ -420,8 +427,9 @@ round robin and random it climbs steadily to ~1,400 while traffic lasts and then
 the end of the arrival period (430 → 841 in the check's shorter run). Under load-aware
 algorithms it oscillates between 1 and ~15 for the whole run. Right, the share of traffic each
 algorithm sends to the slow backend; the dashed line is the share it can actually absorb
-(40 / 1,320 = 3.0%). Load-blind algorithms sit at ~10% (its 1/N share); load-aware ones settle
-below 3%, which is *exactly* the stability condition $\lambda_{\text{slow}} < \mu_{\text{slow}}$.
+(40 / 1,450 = 2.8%). Load-blind algorithms sit at ~10% (its 1/N share); load-aware ones settle
+at or below the line (bounded loads, which only caps the queue, sits right on it), which is
+*exactly* the stability condition $\lambda_{\text{slow}} < \mu_{\text{slow}}$.
 
 Weighted round robin did not help because weights encode *nominal* capacity, not *current*
 health. **Default to a load-aware algorithm**; hash only when you need affinity, and then bound
@@ -561,7 +569,7 @@ balance and a flat array lookup. It is load-blind (34 s p99 in section 7): use i
 | Scheme | Lookup | Balance | Keys moved on change | Use |
 |---|---|---|---|---|
 | mod-N | O(1) | perfect | ~all | never for stateful backends |
-| ring + vnodes | O(log V) | ± a few % with ~100 vnodes | minimal | caches, partitioned stores |
+| ring + vnodes | O(log V) | std/mean ≈ $1/\sqrt{V}$ per backend: ~10% with 100 vnodes | minimal | caches, partitioned stores |
 | rendezvous (HRW) | O(N) | good | minimal | small N, weights |
 | jump hash | O(log N) | perfect | minimal, but only append/remove-last | numbered shards |
 | Maglev | O(1) | ±1 entry | small, not minimal | L4 packet forwarding |
@@ -634,6 +642,16 @@ ECMP + consistent hashing (Maglev) keeps each flow on one machine.
 
 **Edge to origin.** The PoP that terminated the user's TLS 20 ms away forwards to the origin over
 pre-warmed connections: the user pays handshake RTTs to the edge, not to the origin.
+
+**Locality inside a region: zone-aware routing.** A balancer that spreads evenly over three
+availability zones sends two thirds of calls across zones: ~1 ms instead of ~0.2 ms per hop
+([`../estimation/`](../estimation/) latency table) and, on AWS, data-transfer charges of
+\$0.01/GB in each direction between zones. A chatty internal service moving 1 PB/month across
+zones pays ~\$20,000/month for the privilege. Zone-aware (locality-weighted) routing (Envoy's
+zone-aware routing, Kubernetes topology-aware routing) prefers same-zone backends and spills over
+only when the local zone lacks healthy capacity, which requires capacity per zone to track demand
+per zone. The trap: a zone that loses half its backends but keeps its share of clients overloads
+unless spillover kicks in on load, not just on health.
 
 ## 12. CDNs: edge caching, cache keys, TTLs, invalidation and the origin shield
 
@@ -944,6 +962,7 @@ when it is down (static stability).
   would remove everything, and recovery tooling must not depend on the system it recovers."
 - **Source.** Santosh Janardhan, *More details about the October 4 outage*, Engineering at Meta,
   October 5, 2021.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 15](../case_studies/postmortems.md#15-facebook-backbone-down-dns-withdrawn-doors-locked-2021-10-04): timeline, contributing factors and every fix.
 
 ## 17. Principal-level lens
 
@@ -1072,7 +1091,7 @@ Answer each one out loud in under two minutes, then open the answer.
    and weighted RR, and what fixes it?
    <details><summary>Answer</summary>
 
-   It still gets 1/10 of traffic: 132 req/s against 40 req/s of capacity ($\rho$ = 3.3), so its
+   It still gets 1/10 of traffic: ~145 req/s against 40 req/s of capacity ($\rho \approx 3.6$), so its
    queue grows without bound; p99 goes from 96 ms to ~31 s while p50 barely moves. Weights are
    static and do not help (28.5 s). Load-aware algorithms keep p99 at 124–194 ms.
 

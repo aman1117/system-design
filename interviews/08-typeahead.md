@@ -115,7 +115,10 @@ GET /v1/suggest?q=system%20d&locale=en-US&limit=10&seq=14
   keystroke; echo `seq` so a late reply for `sys` never overwrites the reply for `syst`;
   cache per prefix (backspace is free); merge the user's own matching history locally.
 - **Caching:** the response is global per `(locale, prefix)`, so it carries
-  `Cache-Control: public, max-age=300` (the trending freshness). Personal data never enters it.
+  `Cache-Control: public, max-age=60`. Sixty seconds, not five minutes, because cached copies
+  count against the 5-minute block and trend SLAs: a blocked phrase is gone after ≤ 1 min of
+  push plus ≤ 1 min of cache, and a trend is visible after ~2 min of pipeline plus ≤ 1 min.
+  Backspace still hits the cache. Personal data never enters it.
 - **Errors:** overload or timeout returns `200` with an empty list (the box just shows
   nothing); a prefix over 100 chars is `400`; abusive clients get `429` from a per-IP and
   per-session token bucket ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)),
@@ -209,10 +212,12 @@ sequenceDiagram
 
 ### 6.1 The serving structure: cache the top-k at every node
 
-[`search_geo/trie.py`](../search_geo/trie.py) measures the naive trie on a 300,000-query Zipf
-log (a 48,172-node trie): an uncached `suggest` visits all 48,172 nodes for the empty prefix,
-~3,700 for one letter, ~750 for two, ~65 for three. **The prefixes typed first and most often
-cost the most.** At 100M queries a one-letter subtree holds millions of nodes.
+[`search_geo/make_figures.py`](../search_geo/make_figures.py) measures the naive trie of
+[`search_geo/trie.py`](../search_geo/trie.py) on a 300,000-query Zipf log (a 48,172-node trie;
+the figure in [`search_geo`](../search_geo/README.md) section 9): an uncached `suggest` visits
+all 48,172 nodes for the empty prefix, ~3,700 for one letter, ~750 for two, ~65 for three.
+**The prefixes typed first and most often cost the most.** At 100M queries a one-letter subtree
+holds millions of nodes.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
@@ -536,7 +541,7 @@ Serving is ~70% and scales with requests, so the levers are **requests per searc
    <details><summary>Answer</summary>
 
    Nothing special: every server holds the full index, so the load balancer spreads the hot
-   prefix across the fleet, and browsers cache the response for 5 minutes. A hot key only hurts
+   prefix across the fleet, and browsers cache the response for a minute. A hot key only hurts
    when one shard owns it, which is a reason to stay replicated as long as possible.
 
    </details>

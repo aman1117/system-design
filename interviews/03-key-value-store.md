@@ -40,8 +40,9 @@ and what 100 storage nodes cost. You built every mechanism already: the Dynamo-s
 | Multi-tenant? Multi-region? | Quotas and isolation; cross-region quorums cost 70+ ms per write |
 
 **Functional:** `get`, `put`, `delete` with values up to 1 MB; per-request consistency `ONE`,
-`QUORUM`, `ALL`; optional conditional put on opted-in tables; TTL; sorted query within one
-partition key; many tables owned by many teams.
+`QUORUM`, `ALL` (plus `ANY` for writes that must never fail: hinted copies count); optional
+conditional put on opted-in tables; TTL; sorted query within one partition key; many tables
+owned by many teams.
 
 **Non-functional:**
 
@@ -119,7 +120,7 @@ service KV {
   rpc Delete(DeleteRequest) returns (DeleteResponse);
   rpc Query(QueryRequest) returns (stream QueryResponse);  // one partition key, sort-key range
 }
-enum Consistency { ONE = 0; QUORUM = 1; ALL = 2; }
+enum Consistency { ONE = 0; QUORUM = 1; ALL = 2; ANY = 3; }  // ANY: writes only, hints count toward W
 message Key { bytes partition_key = 1; bytes sort_key = 2; }
 message GetResponse {
   repeated Sibling values = 1;   // more than one only for unreconciled concurrent writes
@@ -397,7 +398,7 @@ engine for CAS tables behind the same API, made possible by the opaque context.
 |---|---|---|---|
 | Node crash | Phi accrual in seconds | Route around; hints; rebuild after 10 min | None at `QUORUM` |
 | AZ loss | Many suspicions + AZ health | 2 replicas remain; rate-limited catch-up on return | None at `QUORUM`; `ALL` fails |
-| Partition isolates client with 1 replica | Timeouts | Sloppy quorum on fallback nodes | Writes succeed; stale reads until heal |
+| Partition isolates client with 1 replica | Timeouts | `QUORUM` fails fast (hints do not count toward W, section 5); tables that opt into `ANY` accept the write as hints on fallback nodes | `QUORUM` writes from that side fail until heal (retry elsewhere); `ANY` writes succeed but are invisible to reads until handoff |
 | Silent disk corruption | Block CRC, scrubbing | Treat as missing; repair from peers | None |
 | Clock jumps ahead | HLC drift vs peers | Cap future timestamps; alert | Without a cap, LWW lets the skewed node win |
 | Tombstone purged before repair | Repair age per partition | Block purge if repair overdue | Resurrected deletes |
@@ -482,8 +483,12 @@ reads; TTLs and archiving cold tables.
 - **Recovery traffic is the next outage.** When an AZ returns, hints, read repair and anti-entropy
   all hit the disks serving production. Without a recovery bandwidth budget a 30-minute AZ event
   becomes a multi-hour brownout.
-- **The bill is storage-bound.** Levers are fill, compression, TTLs and commitments, not faster code.
-- **Conflict policy is a product decision.** Force it at table creation.
+- **The bill is storage-bound.** Nodes are bought for disk (73 for storage vs 44 for ops), so the
+  levers are fill (60% → 70% saves ~14 of 96 nodes), compression, TTLs and commitments (~48% off
+  the bill), not faster code; and fill trades directly against AZ-rebuild headroom.
+- **Conflict policy is a product decision.** LWW silently drops concurrent writes, siblings push
+  merging into every client, CRDTs constrain the data type; the platform cannot know which loss
+  is harmless, so force the owner to choose at table creation and make it hard to change later.
 
 ---
 

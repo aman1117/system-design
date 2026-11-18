@@ -76,9 +76,11 @@ outage, not for traffic spikes.
 L = \lambda W = 6{,}000 \text{ pages/s} \times 1 \text{ s} = 6{,}000 \text{ connections in flight}
 ```
 
-A slow tail (timeouts at 30 s) can double that. An async fetcher holds ~2,000 connections, so
-connections are not the bottleneck either; CPU for parsing (~10 ms/page → 60 vCPU) is
-modest. **~16 fetcher machines.**
+A slow tail (timeouts at 30 s) can double that to ~12,000. An async fetcher holds ~2,000
+connections, so connections need only 6 machines; double that for catch-up after an outage
+(section 2's 1.5x capacity plus slack) and survive a zone loss ($6 \times 2 \times 1.5 = 18$):
+**~18 fetcher machines**. Parsing (~10 ms of CPU per page → 60 vCPU at 6,000 pages/s) runs on a
+separate, modest parser pool.
 
 **Links and dedup checks**
 
@@ -309,8 +311,9 @@ duplicates need similarity.
 
 **SimHash** ([`probabilistic/minhash.py`](../probabilistic/minhash.py), `simhash`): one
 64-bit fingerprint per page; near-duplicates differ in few bits (Google used Hamming distance
-≤ 3; the module measures near-duplicates at most 7 bits apart, 97% within 3, unrelated text
-~12.6 bits). The problem is the lookup: "is any of 10B fingerprints within 3 bits of this one?"
+≤ 3; the module measures near-duplicates at most 7 bits apart, 97% within 3, and unrelated
+documents ~12.6 bits apart, not 32, because pages share common words, so keep the threshold
+tight). The problem is the lookup: "is any of 10B fingerprints within 3 bits of this one?"
 
 **Pigeonhole tables.** Split the 64 bits into blocks; if two fingerprints differ in at most 3
 bits, those bits touch at most 3 blocks, so the remaining blocks are identical. Keep copies of
@@ -326,9 +329,9 @@ match on its key:
 **Choice: the 4-table layout**, one 80 GB table per 128 GB machine. Each probe scans
 $152{,}000 \times 8 \text{ B} \approx 1.2 \text{ MB}$ of contiguous memory; at 3,860 pages/s
 that is ~4.7 GB/s per machine, well within memory bandwidth, for ~\$2,900/month instead of
-~\$13,000 for 1.6 TB of RAM. Sequential scans are cheap; RAM is not. Manku et al. (WWW 2007)
-analyse this tables-versus-probes trade-off. A near-duplicate is stored but marked
-`duplicate_of`, not indexed separately, and its outlinks get lower priority.
+~\$14,600 for the 20 machines that 1.6 TB of tables needs. Sequential scans are cheap; RAM is
+not. Manku et al. (WWW 2007) analyse this tables-versus-probes trade-off. A near-duplicate is
+stored but marked `duplicate_of`, not indexed separately, and its outlinks get lower priority.
 
 ### 6.4 Recrawl policy: freshness is a budget allocation problem
 
@@ -445,7 +448,7 @@ Approximate on-demand list prices; reserved or spot capacity cuts compute 30–6
 
 | Component | Arithmetic | \$/month |
 |---|---|---|
-| Fetchers | 16 × \$0.68/h (16 vCPU) × 730 | ~7,900 |
+| Fetchers | 18 × \$0.68/h (16 vCPU) × 730 | ~8,900 |
 | Parsers and dedup workers | 8 × \$0.68/h × 730 | ~4,000 |
 | Frontier shards | 32 × \$0.34/h (4 vCPU, ~1 TB NVMe) × 730 | ~7,900 |
 | URL table | 50B × 150 B = 7.5 TB × 3 replicas = 22.5 TB → 24 nodes × \$0.69/h × 730 | ~12,100 |
@@ -453,7 +456,7 @@ Approximate on-demand list prices; reserved or spot capacity cuts compute 30–6
 | Kafka (events and links, ~25 MB/s) | small cluster | ~3,000 |
 | Page store | 500 TB × \$0.023/GB-month | ~11,500 |
 | Link-graph batch (weekly) | cluster hours | ~5,000 |
-| **Total** | | **~\$54,000** |
+| **Total** | | **~\$55,000** |
 
 Two traps that would dominate if missed: **per-object PUT fees** (~\$50k/month, section 6.5)
 and **managed NAT processing** (~\$0.045/GB list) if fetchers sit in private subnets: at

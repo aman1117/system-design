@@ -8,8 +8,9 @@ Hotel booking looks like ticket booking with dates, and that is the trap. The si
 [`14-ticket-booking.md`](14-ticket-booking.md) is about one hot moment (a flash sale, seat holds, a
 waiting room). This one is about four steady, subtle things: inventory that is a *vector of nights*
 decremented atomically, overbooking that is a deliberate business policy and must be enforced
-exactly, a search path ~100,000 times busier than the booking path that must be served from a stale
-copy, and money moving through a payment provider that does not take part in your transactions.
+exactly, a search path that runs 500 times per booking and would read about a million times more
+inventory cells than the booking path writes, so it must be served from a stale copy, and money
+moving through a payment provider that does not take part in your transactions.
 
 ## 0. The 45-minute plan
 
@@ -102,7 +103,8 @@ charges/day ≈ 12/s.
 
 **So what.** (1) The write path is ~1,000 row updates/s: a relational database with real transactions,
 sharded by property, is easy; spend the design effort on **correctness**, not throughput. (2) The read
-path is ~100,000x larger and must be served from a **derived, slightly stale** availability index in
+path is 500x more requests and, in cells touched (1.05B/s vs ~1,000 row updates/s), about a million
+times larger; it must be served from a **derived, slightly stale** availability index in
 memory, with a live re-check at offer and booking time bridging the two worlds. (3) Money moves through
 a PSP outside your transactions: idempotency, a saga and reconciliation, not 2PC.
 
@@ -328,8 +330,10 @@ COMMIT;
 Why it is correct: each row's predicate is evaluated under that row's lock against the latest committed
 value (the "one atomic statement" fix from [`databases`](../databases/) section 10), and the `CHECK`
 constraint is a second, independent guard: even a buggy code path that forgets the predicate cannot
-commit an oversell. Two multi-night bookings over overlapping nights scan the same primary-key index in
-ascending date order, so they lock in the same order and queue instead of deadlocking. Contention is
+commit an oversell. Two multi-night bookings over overlapping nights normally scan the same primary-key
+index in ascending date order, so they lock in the same order and queue instead of deadlocking; the
+order is a property of the plan, not a guarantee (a bitmap or parallel scan locks in another order), so
+still treat a deadlock error (`40P01` in PostgreSQL) as retryable with the same idempotency key. Contention is
 negligible: 116 bookings/s spread over 10M room types; even New Year's Eve in one city is a few
 bookings/s per hot row.
 
@@ -342,8 +346,8 @@ compensation) costs $W = 1{,}000$. Accept one more booking beyond $b$ if its exp
 p\big[(1 - q_b) R - q_b W\big] > 0 \iff q_b = P(\text{shows among } b \ge 100) < \frac{R}{R + W} = \frac{1}{6}
 ```
 
-Exact binomial tails: $q_{101} = 0.036$, $q_{102} = 0.110$, $q_{103} = 0.237$. So accept the 102nd and
-103rd bookings and stop: **limit = 103 (3% overbooking)**. Expected profit rises from 19,000 to 19,397
+Exact binomial tails: $q_{100} = 0.006$, $q_{101} = 0.036$, $q_{102} = 0.110$, $q_{103} = 0.237$. So the
+101st, 102nd and 103rd bookings each pass the test, the 104th fails: **limit = 103 (3% overbooking)**. Expected profit rises from 19,000 to 19,397
 per night (+2.1%) at a cost of 0.144 expected walks per night. With $W = 400$ the threshold is 1/3 and
 the limit becomes 104. The system's job is to enforce whatever limit the hotel sets *exactly*, publish
 `reserved` vs `total` to the hotel, and support the walk process (status `WALKED`, relocation booking)
@@ -528,6 +532,12 @@ Principal-only insights:
   `WALKED` and `UNKNOWN` from day one.
 - **Money dwarfs machines.** The highest-leverage engineering in this product is payment routing and
   retry correctness, not shaving search servers.
+- **Holds are inventory you are not selling.** By Little's law, abandoned holds lock
+  (attempt rate x abandonment x hold time) rooms: a hotel getting 10 booking attempts/hour on New
+  Year's Eve with 30% abandoned at a 15-minute expiry has 10 x 0.3 x 0.25 h = 0.75 rooms invisibly
+  blocked at any moment, over a third of the inventory when 2 rooms are left. Release holds on explicit
+  abandon signals (3-D Secure failure, closed checkout), shorten them as payment completes faster,
+  and watch "held" on hot nights as closely as "reserved".
 
 ## 13. Common mistakes and red flags
 

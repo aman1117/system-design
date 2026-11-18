@@ -28,11 +28,11 @@ this README against a simulation.
 
 | File | What it teaches |
 |------|-----------------|
-| `estimate.py` | Units and formatters (`human_bytes`, `human_time`, `human_bits`) with their inverse `parse_quantity`; the classic and 2020s latency tables; `min_rtt_ms` (light in fiber); rules of thumb with their error; `servers_needed` (utilization target, zone loss, N+2); `Calc`, a recorded estimate, and three worked examples (`twitter_like`, `chat_app`, `video_site`). |
+| `estimate.py` | Units and formatters (`human_bytes`, `human_time`, `human_bits`) with their inverse `parse_quantity`; the classic and 2020s latency tables; `min_rtt_ms` (light in fiber); rules of thumb with their error; `servers_needed` (utilization target, zone loss, N+2); `usl`/`usl_peak` (Amdahl and the Universal Scalability Law); `Calc`, a recorded estimate, and three worked examples (`twitter_like`, `chat_app`, `video_site`). |
 | `queue_sim.py` | `Dist` (exponential, deterministic, Erlang, hyperexponential, lognormal with a chosen cv); closed forms `mm1`, `erlang_c`, `mmc_wq`, `mg1_wq` (Pollaczek-Khinchine), `kingman_wq` and the inverse `max_load_for_slo`; two simulators: `fcfs_waits` (Lindley's recursion) and `event_sim` (event heap, FIFO/LIFO, integrates n(t) for Little's law). |
 | `tail.py` | `Leaf` (lognormal body + rare slow mode), `p_any_slow`, `fanout_quantile`, `fanout_sim`, `hedged_sim` (independent copies), `cluster_sim` (20 FCFS servers, hedging with an optional budget), and the naive p99 estimators used as negative controls. |
 | `availability.py` | The nines (`downtime`), `series`/`parallel`/`k_of_n`, block diagrams evaluated by formula (`availability`) and over all 2^n states (`brute_force`), `steady_state`, durability (`mttdl_exact`, `mttdl_approx`, `simulate_mttdl`) and correlated loss (`p_loss_random` vs `p_loss_copysets`). |
-| `estimation_check.py` | 30 checks in ~10 s: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
+| `estimation_check.py` | 31 checks in ~10 s: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
 | `queue_visual.py` | Terminal walkthrough: an M/M/1 queue event by event, a Gantt chart, Little's law checked on that run, the hockey stick, pooling. |
 | `make_figures.py` → `images/` | Draws the eight figures in this README from the code above (~50 s). |
 
@@ -848,11 +848,11 @@ of a 1,000-node cluster (10 nodes) dies at once.
 **What to look at:** left, annual loss probability of a replica group vs MTTR: each extra
 replica shifts the curve down by roughly MTTF/MTTR (3–5.5 orders of magnitude here), and each
 10× faster repair gains $r-1$ decades. Right, the chance that 10 or 20 simultaneous node
-failures destroy some chunk: random placement (solid) saturates at 1 beyond ~10^6 chunks,
-copysets (dashed) stay flat at 2.4e-4 and 2.3e-3. The trade-off: copysets lose data far less
-often, but lose a whole group at once and repair from fewer peers. The check verifies both
-formulas by simulation (5 of 30 nodes failing: 0.109 vs 0.116 and 0.510 vs 0.523 random,
-0.023 vs 0.025 copysets).
+failures destroy some chunk: random placement (solid) saturates at 1 beyond ~10^6 (20 failures)
+to ~10^7 (10 failures) chunks, copysets (dashed) stay flat at 2.4e-4 and 2.3e-3. The trade-off:
+copysets lose data far less often, but lose a whole group at once and repair from fewer peers.
+The check verifies both formulas by simulation (5 of 30 nodes failing: 0.109 vs 0.116 and 0.510
+vs 0.523 random, 0.023 vs 0.025 copysets).
 
 **"Eleven nines" of durability** (Amazon S3's public design target) means ~10^-11 annual loss
 per object: with 10 million objects, one loss every 10,000 years *under the model*. Getting there
@@ -880,6 +880,27 @@ human or a bug deleting every replica at once. Replication faithfully replicates
 The Twitter-like example: 69.4k peak read QPS ÷ (2,000 QPS × 0.6) = 58 servers; 3 zones →
 3 × ⌈58/2⌉ = 87; N+2 → **89**. 58 servers of work, 89 bought: the ~53% overhead is the price of
 surviving a zone outage at peak, and a good answer says which failure each spare covers.
+
+**Scaling is not linear: Amdahl and the Universal Scalability Law.** `servers_needed` assumes
+per-server capacity is constant as you add servers. It is not when servers share something: a
+lock, a leader, a hot partition (*contention*, fraction $\sigma$), or must talk to each other
+pairwise: cache coherence, gossip, cross-shard queries, all-to-all fan-out (*coherence*, cost
+$\kappa$ per pair). Gunther's USL gives the relative throughput of $n$ nodes:
+
+```math
+X(n) = \frac{n}{1 + \sigma(n-1) + \kappa\, n(n-1)},
+\qquad
+n^{*} = \sqrt{\frac{1-\sigma}{\kappa}}
+```
+
+With $\kappa = 0$ it is Amdahl's law, capped at $1/\sigma$. With $\kappa > 0$ throughput
+*peaks* at $n^*$ and then falls. `estimate.py` prints $\sigma = 0.05$, $\kappa = 0.001$:
+8 nodes give 5.7×, 32 give 9.0× (the peak, $n^* = 30.8$), 64 give **7.8×** and 128 give 5.4×
+one node (Amdahl alone would still give 15.4× and 17.4×); the check confirms $n^*$ against a
+brute-force argmax. Fit $\sigma, \kappa$ to throughput measured at 1, 2, 4, 8 nodes before
+promising linear scaling, and remove the coherence term (partition so nodes don't talk to each
+other) rather than adding nodes past the peak. The Kinesis outage (case study 13.6) is a
+coherence term that nobody had estimated.
 
 **Load testing done right:**
 
@@ -1005,6 +1026,7 @@ databases, stateful services, GPU fleets.
   ($O(N)$ per host is $O(N^2)$ in total), and ask what happens when you *add* capacity.
 - **Source:** AWS, "Summary of the Amazon Kinesis Event in the Northern Virginia (US-EAST-1)
   Region", November 2020.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 12](../case_studies/postmortems.md#12-aws-kinesis-adding-capacity-crossed-a-thread-limit-2020-11-25): timeline, contributing factors and every fix.
 
 ### 13.7 AWS us-east-1, December 2021: congestion kept alive by retries (postmortem)
 
@@ -1022,6 +1044,7 @@ databases, stateful services, GPU fleets.
   monitoring off the failure path.
 - **Source:** AWS, "Summary of the AWS Service Event in the Northern Virginia (US-EAST-1)
   Region", December 2021.
+- **Full analysis:** [`case_studies/postmortems.md`, incident 17](../case_studies/postmortems.md#17-aws-network-congestion-sustained-by-retries-2021-12-07): timeline, contributing factors and every fix.
 
 ## 14. Principal-level lens
 
@@ -1039,12 +1062,13 @@ databases, stateful services, GPU fleets.
   premium for surviving a zone loss at peak; say which services need it and which can degrade
   instead (serve stale, shed low-priority traffic).
 - **Utilization targets age.** A service fine at 60% runs at 86% after two quarters of 20%
-  growth (60% × 1.2²), and its mean latency roughly triples (2.5× → 7.1× the service time).
+  growth (60% × 1.2²), and its mean latency roughly triples (2.5× → 7.4× the service time).
   Tie capacity reviews to the knee, not to the calendar.
 - **Big pools are cheaper but share fate** (section 7). The org version: one platform cluster
   runs hotter and cheaper than ten team-owned ones, with a bigger blast radius.
 - **Every nine has a price.** 99.9% → 99.99% means automatic failover, multi-zone state and
-  on-call changes; check that 3.9 fewer hours a year are worth it and that dependencies allow it.
+  on-call changes; check that 7.9 fewer hours a year (8.76 h → 53 min) are worth it and that
+  dependencies allow it.
 - **Cost math.** At an assumed \$0.05/GB, example 3's 104 Tb/s of egress is ~1.1 EB/day ≈
   \$56 M/day at list price: that is why video companies build CDNs and peer with ISPs. The
   estimate *is* the business case.
@@ -1257,6 +1281,18 @@ Answer each one out loud in under two minutes, then open the answer.
     vs buy; alert on utilization vs the knee.
 
     </details>
+26. (Staff) You doubled a cluster from 32 to 64 nodes and throughput *fell*. What happened and what do you do?
+    <details><summary>Answer</summary>
+
+    A coherence cost: some work grows with pairs of nodes (gossip, cache invalidation to every
+    peer, cross-shard fan-out, per-peer connections or threads). The USL
+    $X(n) = n / (1 + \sigma(n-1) + \kappa n(n-1))$ peaks at $n^* = \sqrt{(1-\sigma)/\kappa}$; with
+    $\sigma = 0.05$, $\kappa = 0.001$ that is ~31 nodes, and 64 nodes give 7.8× one node vs 9.0×
+    at 32. Fit $\sigma, \kappa$ from measurements at a few sizes, then remove the pairwise term
+    (partition, cells, hierarchical fan-out) instead of adding nodes; shrinking back is the
+    short-term mitigation.
+
+    </details>
 
 ## 17. Exercises
 
@@ -1299,6 +1335,7 @@ Answer each one out loud in under two minutes, then open the answer.
   Action*, Cambridge University Press, 2013.
 - Beyer, Jones, Petoff and Murphy (eds.), *Site Reliability Engineering*, O'Reilly, 2016
   ([sre.google/books](https://sre.google/books/)).
+- Neil J. Gunther, *Guerrilla Capacity Planning*, Springer, 2007 (the Universal Scalability Law).
 - Brendan Gregg, *Systems Performance*, 2nd ed., Addison-Wesley, 2020.
 - Jeff Dean, "Designs, Lessons and Advice from Building Large Distributed Systems", LADIS
   keynote, 2009.

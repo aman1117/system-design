@@ -376,15 +376,15 @@ match the company's products and commonly reported experiences; any problem can 
 | 16 | [Metrics and monitoring](16-metrics-monitoring.md) | ★★★ | Infra, platforms | observability, storage_engines, stream_processing | Ingestion with cardinality control, compressed time series, alerting that works while things fail |
 | 17 | [Payment system](17-payment-system.md) | ★★★ | Fintech, e-commerce | databases, architecture, api_design | Exactly-once money movement over unreliable providers: idempotency, double-entry ledger, reconciliation |
 | 18 | [Ad click aggregator](18-ad-click-aggregator.md) | ★★★ | Ads, data platforms | stream_processing, probabilistic, messaging | Exactly-once counts in event-time windows with late and duplicate events |
-| 19 | [Job scheduler](19-job-scheduler.md) | ★★☆ | Infra, platforms | consensus, messaging, reliability | Safe execution when workers die mid-run: leases and fencing tokens |
+| 19 | [Job scheduler](19-job-scheduler.md) | ★★★ | Infra, platforms | consensus, messaging, reliability | Safe execution when workers die mid-run: leases and fencing tokens |
 | 20 | [Collaborative editor](20-collaborative-editor.md) | ★★★ | Productivity, consumer product | replication, networking | Converging concurrent edits (OT vs CRDT) with local-first latency |
-| 21 | [Leaderboard](21-leaderboard.md) | ★☆☆ | Gaming, consumer product | caching, partitioning, databases | "What is my rank?" when one sorted set no longer fits one node |
+| 21 | [Leaderboard](21-leaderboard.md) | ★★☆ | Gaming, consumer product | caching, partitioning, databases | "What is my rank?" when one sorted set no longer fits one node |
 | 22 | [Search engine](22-search-engine.md) | ★★★ | Generalist, search | search_geo, partitioning, stream_processing | Index freshness vs query latency; the scatter-gather tail |
 | 23 | [Stock exchange](23-stock-exchange.md) | ★★★ | Fintech, trading | consensus, messaging, reliability | Deterministic, totally ordered matching at microsecond latency that survives failures |
 | 24 | [LLM serving platform](24-llm-serving-platform.md) | ★★★ | AI labs, cloud platforms | reliability, networking, caching, observability | GPU utilization vs latency: continuous batching, KV-cache memory, per-tenant admission |
 | 25 | [Distributed cache](25-distributed-cache.md) | ★★☆ | Infra, generalist | caching, partitioning, replication | Hot keys and rebalancing without stampedes; a stated consistency bound |
-| 26 | [Hotel reservation](26-hotel-reservation.md) | ★★☆ | Marketplaces, e-commerce | databases, consensus, api_design | Inventory per (hotel, room type, night) without double booking; a deliberate overbooking policy |
-| 27 | [Instagram](27-instagram.md) | ★★☆ | Consumer product | blob_storage, caching, messaging | Media pipeline and storage tiers plus feed generation, priced end to end |
+| 26 | [Hotel reservation](26-hotel-reservation.md) | ★★★ | Marketplaces, e-commerce | databases, consensus, api_design | Inventory per (hotel, room type, night) without double booking; a deliberate overbooking policy |
+| 27 | [Instagram](27-instagram.md) | ★★★ | Consumer product | blob_storage, caching, messaging | Media pipeline and storage tiers plus feed generation, priced end to end |
 | 28 | [CI/CD platform](28-ci-cd-platform.md) | ★★★ | Platforms, infra, AI labs | messaging, architecture, blob_storage | Multi-tenant scheduling of untrusted workloads: isolation, fairness, artifact caching, secrets |
 
 **If you only have time for eight**, do 01, 02, 05, 06, 14, 15, 17 and 24: between them they
@@ -403,7 +403,7 @@ failure mode, and you recognise it in minute three of an unfamiliar prompt.
 | **Hot keys and celebrities** | Local L1 caches, key replication, salted/split writes, request coalescing; the catch is merging the pieces | 01, 05, 13, 14, 21, 25, 27 | [`partitioning`](../partitioning/) |
 | **Idempotency keys** | Store key → result; replay duplicates; reject the same key with a different payload; TTL | 01, 07, 14, 17, 26 | [`api_design`](../api_design/) |
 | **Exactly-once effects** | At-least-once delivery + idempotent consumer (dedupe table, upserts, transactional offsets); never "exactly-once delivery" | 07, 15, 17, 18, 19, 23 | [`messaging`](../messaging/) |
-| **Outbox and CDC** | Event row in the same transaction as the state change; a relay or CDC publishes it (no dual write) | 05, 11, 17, 22, 26 | [`messaging`](../messaging/), [`architecture`](../architecture/) |
+| **Outbox and CDC** | Event row in the same transaction as the state change; a relay or CDC publishes it (no dual write) | 05, 07, 11, 17, 22, 26 | [`messaging`](../messaging/), [`architecture`](../architecture/) |
 | **Geo-indexing** | Geohash/S2/H3 cells or quadtrees sized to the radius; always search neighbor cells | 12, 13, 27 | [`search_geo`](../search_geo/) |
 | **Counters at scale** | Sharded counters, local aggregation then flush, CRDT counters; HLL/count-min when approximate is acceptable | 02, 05, 18, 21, 27 | [`probabilistic`](../probabilistic/), [`replication`](../replication/) |
 | **Ordered delivery** | Order only where needed (per key, per conversation) with sequence numbers; global order needs a single sequencer | 06, 11, 15, 20, 23 | [`messaging`](../messaging/), [`consensus`](../consensus/) |
@@ -411,8 +411,8 @@ failure mode, and you recognise it in minute three of an unfamiliar prompt.
 | **Write-heavy ingestion** | Append-only logs, LSM-trees, batching, partitioned writes, downsampling | 03, 09, 15, 16, 18 | [`storage_engines`](../storage_engines/) |
 | **Precompute vs compute on read** | Materialized views, top-k per prefix, precomputed timelines; the catch is freshness and backfills | 05, 08, 21, 22 | [`stream_processing`](../stream_processing/) |
 | **Contended inventory** | Conditional updates or row locks, holds with expiry, a waiting room in front of the hot item | 14, 17, 26 | [`databases`](../databases/) |
-| **Sagas and workflows** | Orchestrated steps with compensations on a durable workflow engine; every step idempotent | 07, 17, 19, 26, 28 | [`architecture`](../architecture/) |
-| **Leases and fencing** | Time-bound leases from a consensus service; storage rejects stale fencing tokens | 03, 15, 19, 23, 28 | [`consensus`](../consensus/) |
+| **Sagas and workflows** | Orchestrated steps with compensations on a durable workflow engine; every step idempotent | 17, 19, 26, 28 | [`architecture`](../architecture/) |
+| **Leases and fencing** | Time-bound leases from a consensus service; storage rejects stale fencing tokens | 03, 04, 06, 15, 19, 23, 28 | [`consensus`](../consensus/) |
 | **Consistent hashing** | Ring with virtual nodes, rendezvous or jump hash; ~1/N of keys move on resize | 03, 15, 22, 25 | [`partitioning`](../partitioning/) |
 | **Event time and watermarks** | Event-time windows, watermarks, allowed lateness, batch reconciliation for the stragglers | 08, 12, 16, 18 | [`stream_processing`](../stream_processing/) |
 | **Connection gateways** | Connection servers + a user → gateway registry + pub/sub; plan for reconnect storms | 06, 12, 20, 24 | [`networking`](../networking/) |
