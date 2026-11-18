@@ -51,6 +51,7 @@ Work through these in order. Each module's README starts with its prerequisites.
 
 - [ ] Reliability: timeouts, retries with jitter, rate limiting, load shedding, cells: [`reliability/`](reliability/)
 - [ ] Observability: percentiles and sketches, tracing, SLOs, burn-rate alerts: [`observability/`](observability/)
+- [ ] Security: authentication, tokens, Zanzibar-style authorization, envelope encryption, tenant isolation, abuse: [`security/`](security/)
 
 ### Part 5: Building blocks
 
@@ -71,7 +72,7 @@ estimation ──> networking ──> api_design
      └──> storage_engines ──> databases ──> caching ──> partitioning ──> replication ──> consensus
                                                                                             │
      ┌──────────────────────────────────────────────────────────────────────────────────────┘
-     └──> messaging ──> stream_processing ──> reliability ──> observability
+     └──> messaging ──> stream_processing ──> reliability ──> observability ──> security
                                                                  │
      ┌───────────────────────────────────────────────────────────┘
      ├──> probabilistic · search_geo · blob_storage     (any order)
@@ -136,7 +137,7 @@ About 8–10 hours a week. Each module takes 4–6 sessions: read, run, break, a
 | 6 | `messaging` | 07 notifications, 15 message queue |
 | 7 | `stream_processing` | 18 ad click aggregator, 08 typeahead |
 | 8 | `reliability` | 02 rate limiter, 14 ticket booking |
-| 9 | `observability` | 16 metrics and monitoring |
+| 9 | `observability`, `security` | 16 metrics and monitoring |
 | 10 | `probabilistic`, `search_geo` | 09 web crawler, 13 proximity, 22 search |
 | 11 | `blob_storage` | 10 video streaming, 11 file sync, 27 Instagram |
 | 12 | `architecture` | 17 payments, 28 CI/CD platform |

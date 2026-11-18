@@ -1,0 +1,667 @@
+# Design Ticketmaster: booking with flash sales
+
+> **Asked at:** Ticketmaster/Live Nation, StubHub, SeatGeek, Amazon, Microsoft, Google, Meta, Shopify, Stripe · **Difficulty:** ★★★ · **Time:** 45–60 min
+> **Concepts:** [`databases`](../databases/) (write skew, conditional updates, `FOR UPDATE`, `SKIP LOCKED`), [`reliability`](../reliability/) (admission control, load shedding, rate limits), [`caching`](../caching/) (CDN, stampedes, hot keys), [`partitioning`](../partitioning/) (hot rows), [`api_design`](../api_design/) (idempotency), [`architecture`](../architecture/) (sagas, holds, cells), [`estimation`](../estimation/) (Little's law)
+> **Prerequisite reading:** sections 5 and 10 of [`databases`](../databases/) with [`anomalies.py`](../databases/anomalies.py) and [`contention.py`](../databases/contention.py), section 6 of [`reliability`](../reliability/) (overload), [`api_design/idempotency.py`](../api_design/idempotency.py), [`architecture/saga.py`](../architecture/saga.py)
+
+This problem is about one moment: 2 million people press "buy" for 50,000 seats at 10:00:00. Storage
+is trivial and steady-state traffic is boring. The interviewer wants to see you protect a small,
+correct core (the seat inventory) from an enormous, partly hostile crowd, decide who gets in and in
+what order, and guarantee that no seat is ever sold twice. Multi-night inventory, overbooking and
+availability search are the subject of the sibling problem
+[`26-hotel-reservation.md`](26-hotel-reservation.md); here everything is about the flash sale.
+
+## 0. The 45-minute plan
+
+| Minutes | What you do | What the interviewer wants to see |
+|---|---|---|
+| 0–5 | Clarify: reserved seats vs general admission, onsale size, fairness, hold time, bots | You find the flash sale is the problem |
+| 5–10 | Estimates with and without a waiting room | Demand is 40x supply; the DB needs hundreds of writes/s, the edge hundreds of thousands of requests/s |
+| 10–14 | APIs: queue, admission, seat map, hold, order | Signed tokens, idempotent holds and orders |
+| 14–18 | Data model: seats, holds, orders, per-event partition | One atomic statement per hold |
+| 18–26 | High-level design + the critical path | Edge-enforced admission, small origin |
+| 26–42 | Deep dives: waiting room, seat holds with TTL, hot inventory rows, hold-to-payment race | Options tables and numbers |
+| 42–55 | Failures, security (bots), cost, level-up | Fairness, isolation of a mega onsale, cost at the edge |
+| 55–60 | Follow-ups | |
+
+## 1. Clarify the problem
+
+- **Reserved seating or general admission (GA)?** Both: stadium shows have numbered seats (pick a
+  seat or "best available"); festivals sell GA quantities. They stress different things (seat rows
+  vs one counter).
+- **How big is the worst onsale?** One stadium show: 50,000 seats, ~2 million people arriving within
+  minutes, plus bots. Many popular onsales run at once on a busy morning.
+- **Fairness?** A queue position the user can see; arrival before the onsale time must not reward
+  whoever refreshes fastest. Per-account ticket limits (e.g. 6).
+- **Hold semantics?** Selected seats are held for the user for a fixed time (5–10 min) while they pay;
+  unpaid holds return to inventory.
+- **Payment?** Via a payment service provider (PSP); the payment system internals are out of scope
+  ([`17-payment-system.md`](17-payment-system.md)).
+
+**Functional:** browse events; join the queue for an onsale; when admitted, view the seat map and hold
+seats (specific or best available) or a GA quantity; pay within the hold; receive tickets; release
+holds on expiry or cancel.
+
+**Non-functional**
+
+| Property | Target | Why |
+|---|---|---|
+| No double sale | 0 seats sold twice, ever (audited) | The core invariant |
+| No oversell of GA | sold ≤ capacity | Safety and legal capacity limits |
+| Hold latency for admitted users | p99 < 500 ms | They are racing others for seats |
+| Waiting room availability | 99.99% during an onsale; it is the front door | If it fails, the crowd hits the origin |
+| Fairness | admission in queue order; randomized among those who arrived before the onsale time | Trust, regulation, PR |
+| Throughput | sell out 50k seats in ~15 min without errors | Business expectation |
+| Isolation | one mega onsale cannot degrade other events | Blast radius |
+
+**Out of scope:** resale marketplace, dynamic pricing algorithms, venue mapping tools, the PSP.
+
+## 2. Back-of-the-envelope estimates
+
+Assumptions: 50,000 seats; 2.5 tickets per order → **20,000 orders**; 2,000,000 humans arrive in the
+first few minutes; bots multiply request volume (assume 3x humans' request rate); 80% of admitted
+users complete a purchase; a purchase flow (seat map → hold → pay) takes **W = 180 s** on average.
+
+**Without a waiting room.** 2M users refreshing a dynamic page every 5 s:
+
+```math
+\frac{2{,}000{,}000}{5\text{ s}} = 400{,}000\text{ req/s} \times 4 \text{ (humans + 3x bots)} = 1.6\text{M req/s at the origin}
+```
+
+Each request reads seat availability and many try to hold the same "best" seats. Contention aside, no
+inventory database survives a million dynamic requests per second, and autoscaling cannot react in
+the seconds between 09:59:59 and 10:00:05. **Demand is 2M / 20k orders = 100x the number of
+orders**: 99% of these users will not get tickets whatever you build.
+
+**With a waiting room.** Choose how many concurrent shoppers the purchase path can serve comfortably,
+say $L = 5{,}000$; Little's law gives the admission rate:
+
+```math
+\lambda = \frac{L}{W} = \frac{5{,}000}{180\text{ s}} = 28\text{ admits/s}
+```
+
+At 80% conversion you need 20,000 / 0.8 = 25,000 admits: 25,000 / 28 = **893 s ≈ 15 min** to sell
+out. Behind that gate:
+
+| Path | Arithmetic | Rate |
+|---|---|---|
+| Hold attempts | 28 admits/s x ~3 attempts (conflicts on popular seats) | **~85/s** |
+| Seat-map reads | 5,000 shoppers / refresh every 5 s | 1,000/s, served from cache |
+| Seats changing state | 28 x 0.8 x 2.5 tickets | ~56 seats/s sold |
+| Queue status polls | 2M waiting / every 15 s | **133k/s** at the edge |
+| First page load | 2M x 500 KB = 1 TB in ~5 min: 1 TB / 300 s = 3.3 GB/s | **27 Gb/s**, CDN only |
+
+**Seat map size:** 50,000 seats x 1 bit (available or not) = 50,000 bits = **6.25 KB** per event; the
+whole availability picture fits in one cache value and one HTTP response.
+
+**Storage (platform-wide, per year):** 200k events x 5,000 average seats = 1B seat rows x ~100 B =
+**100 GB**; 200M tickets x 1 KB of order/ticket data = 200 GB. One event's seats: 50,000 x 100 B = 5 MB.
+
+**So what.** (1) The database needs **~85 writes/s** for the hottest onsale on Earth, provided it is
+shielded; the hard engineering is at the edge (133k status polls/s, 1.6M req/s of hostile load to
+reject cheaply). (2) The admission rate is a **control knob** derived from the origin's capacity,
+not from demand. (3) One event's inventory is 5 MB: it fits in one partition, so every multi-seat
+hold is a single-shard transaction. (4) With demand at 100x supply, fairness and early "sold out"
+messaging matter more than throughput.
+
+## 3. API design
+
+**Join the queue** (allowed from e.g. 30 minutes before the onsale):
+
+```http
+POST /v1/onsales/os_77/queue
+Authorization: Bearer <user token>
+201 {"queue_token": "eyJ...", "joined_before_open": true}
+```
+
+The `queue_token` is signed (HMAC, see [`api_design/webhooks.py`](../api_design/webhooks.py)) and
+contains `{onsale, user_id, device_id, number, issued_at}`. A user who joins before the opening gets
+a uniformly random `number` in [0, 1) drawn at join time (the shuffle, done up front); later arrivals
+get 1, 2, 3, ... in arrival order, so every pre-open joiner sorts ahead of every late one. Re-joining
+returns the same token, so nobody can redraw. The number lives **in the token**, so the queue service
+keeps almost no state.
+
+**Queue status** (identical for everyone, so cacheable at the CDN for 2 s):
+
+```http
+GET /v1/onsales/os_77/queue/status
+200 Cache-Control: public, max-age=2
+{"serving": 0.0206, "preopen_count": 1950000, "admit_rate_per_s": 28, "remaining_estimate": 12850,
+ "state": "SELLING"}
+```
+
+The client computes its own position (`(number - serving) x preopen_count` for a pre-open draw,
+`number - serving` after) and wait (`position / admit_rate`).
+2M clients polling every 15 s cost the origin one request per CDN node per 2 s.
+
+**Admission** (exchange a queue token whose number is ≤ `serving` for an access token):
+
+```http
+POST /v1/onsales/os_77/admission   {"queue_token": "eyJ..."}
+200 {"access_token": "eyJ...", "expires_at": "2026-11-18T10:21:00Z"}   // 15 min, user+device bound
+403 {"code": "NOT_YET_ADMITTED"}
+```
+
+Every purchase endpoint requires the access token, **verified at the edge** (signature + expiry, no
+origin call), so un-admitted traffic never reaches the origin.
+
+**Seat map:** `GET /v1/events/ev_9/seatmap` → `{"version": 88123, "bitmap": "base64...", "sections": [...]}`
+(6.25 KB, cached 1 s; deltas pushed over SSE to admitted users).
+
+**Hold seats** (idempotent; a timeout retry must not create a second hold):
+
+```http
+POST /v1/events/ev_9/holds
+Idempotency-Key: 0d8c...
+{"seats": ["A-12-7", "A-12-8"]}              // or {"section": "A", "quantity": 2, "best_available": true}
+201 {"hold_id": "h_301", "seats": ["A-12-7", "A-12-8"], "expires_at": "...T10:14:00Z"}
+409 {"code": "SEATS_UNAVAILABLE", "unavailable": ["A-12-8"], "seatmap_version": 88130}
+429 {"code": "HOLD_LIMIT"}                     // one active hold per access token
+```
+
+**Order:** `POST /v1/orders` with `Idempotency-Key` and `{"hold_id": "h_301", "payment_method": "pm_1"}`
+→ `201 {"order_id": "o_5", "status": "CONFIRMED", "tickets": [...]}`, `410 HOLD_EXPIRED`,
+`402 PAYMENT_DECLINED` (hold stays until it expires so the user can retry another card).
+`DELETE /v1/holds/h_301` releases early. Idempotency follows [`idempotency.py`](../api_design/idempotency.py):
+same key + different body → 422; concurrent duplicate → 409; replay returns the stored response.
+
+## 4. Data model and storage choice
+
+A relational database with real transactions (PostgreSQL/MySQL, or a NewSQL store) because the
+invariant is a multi-row, check-then-act decision. **Partition by `event_id`**: an event's whole
+inventory (5 MB) lives in one shard, and a mega onsale gets a dedicated shard (its own cell).
+
+```sql
+CREATE TABLE seats (
+  event_id       BIGINT,
+  seat_id        TEXT,                -- 'A-12-7'
+  section        TEXT, price_tier SMALLINT,
+  status         TEXT NOT NULL,       -- AVAILABLE, HELD, SOLD
+  hold_id        BIGINT,
+  hold_expires   TIMESTAMPTZ,
+  order_id       BIGINT,
+  version        INT NOT NULL,
+  PRIMARY KEY (event_id, seat_id));
+CREATE INDEX seats_free ON seats (event_id, section, price_tier) WHERE status <> 'SOLD';
+
+CREATE TABLE holds (
+  hold_id BIGINT PRIMARY KEY, event_id BIGINT, user_id BIGINT, seat_ids TEXT[],
+  status TEXT,                         -- ACTIVE, PAYING, CONVERTED, EXPIRED, RELEASED
+  expires_at TIMESTAMPTZ, version INT);
+CREATE UNIQUE INDEX one_active_hold ON holds (event_id, user_id) WHERE status IN ('ACTIVE','PAYING');
+
+CREATE TABLE orders (
+  order_id BIGINT PRIMARY KEY, user_id BIGINT, event_id BIGINT,
+  hold_id BIGINT UNIQUE,               -- a hold converts at most once
+  status TEXT, amount_cents INT, psp_payment_id TEXT, idempotency_key TEXT,
+  UNIQUE (user_id, idempotency_key));
+
+CREATE TABLE ga_tickets (               -- general admission: one row per sellable ticket
+  event_id BIGINT, ticket_no INT, status TEXT, hold_id BIGINT, hold_expires TIMESTAMPTZ,
+  PRIMARY KEY (event_id, ticket_no));
+```
+
+**Waiting room state** (Redis, per onsale, small): `os:{id}:next` (INCR for late arrivals),
+`os:{id}:serving` (the serving value), `os:{id}:joined` (hash user id → issued token, so a re-join
+returns the same draw), the pre-open count. 2M members x ~50 B = ~100 MB.
+
+**Seat-map cache:** `seatmap:{event}` = bitmap + version, rebuilt from the database's change stream
+(CDC) every second; the database is never read for the map.
+
+| Access pattern | Store | Key | Peak rate | Consistency |
+|---|---|---|---|---|
+| Queue status | CDN ← Redis | onsale | 133k/s (edge), ~1/s/POP origin | 2 s stale OK |
+| Admission | queue service | signed token + serving value | 28/s | exact |
+| Seat map | Redis/CDN | event | 1k/s | 1 s stale OK; the hold re-checks |
+| Hold seats | seats | (event, seat) | ~85/s | serializable effect via one atomic UPDATE |
+| GA hold | ga_tickets | (event, ticket_no) | ~85/s | `SKIP LOCKED` |
+| Convert hold to order | holds, seats, orders | event shard | ~22/s | one transaction |
+| Expire holds | seats, holds | `hold_expires` index | ~10/s | idempotent sweeper |
+| My tickets | orders by user | user_id | low | replica OK |
+
+## 5. High-level design
+
+```mermaid
+flowchart LR
+    U["Fans and bots"] --> CDN["CDN and edge<br/>WAF, bot scoring,<br/>token verification"]
+    CDN -->|"static pages, cached status"| ST["Static event pages"]
+    CDN -->|"join, admission"| WR["Waiting room service"]
+    WR --> RQ["Redis per onsale<br/>serving value, joins"]
+    AC["Admission controller"] -->|"set admit rate"| WR
+    CDN -->|"admitted only"| API["Booking API<br/>stateless"]
+    API --> INV["Inventory service<br/>holds, conversions"]
+    INV --> DB["Inventory DB<br/>shard per event or cell"]
+    API --> SM["Seat-map cache<br/>6 KB bitmap per event"]
+    DB -->|"CDC"| SM
+    API --> ORD["Order service"]
+    ORD --> PAY["Payment service<br/>idempotent, PSP"]
+    ORD --> INV
+    SW["Hold expiry sweeper"] --> DB
+    DB -->|"outbox"| K["Event log"]
+    K --> TIX["Ticket issuance, email"]
+    INV -->|"latency, concurrency"| AC
+```
+
+1. **Edge:** serves everything static, caches the queue status, scores bots, and verifies access
+   tokens so that only admitted users reach the origin. This is where 99% of requests end.
+2. **Waiting room:** issues signed queue tokens (random draws before the opening, sequence numbers
+   after), advances `serving` at the admit rate, exchanges tokens for access tokens.
+3. **Admission controller:** a feedback loop (section 6.1) that sets the admit rate from concurrent
+   shoppers and the hold endpoint's latency.
+4. **Inventory service:** the only writer of seats and holds; one atomic statement per hold.
+5. **Order service:** runs the hold → authorize → convert → capture saga (section 6.4).
+6. **Sweeper:** returns expired holds and publishes the change; correctness does not depend on it.
+
+```mermaid
+sequenceDiagram
+    participant F as Fan
+    participant E as Edge
+    participant W as Waiting room
+    participant I as Inventory service
+    participant DB as Inventory DB
+    participant O as Order service
+    participant P as PSP
+    F->>W: join queue before 10:00
+    W-->>F: signed queue token
+    Note over W: random draws at join act as the shuffle, then FIFO
+    loop every 15 s
+        F->>E: GET queue status
+        E-->>F: serving value from CDN cache
+    end
+    F->>W: admission with queue token
+    W-->>F: access token, 15 min
+    F->>E: POST hold with access token and Idempotency-Key
+    E->>I: token verified at edge
+    I->>DB: UPDATE seats set HELD where AVAILABLE or expired
+    DB-->>I: 2 rows updated of 2
+    I-->>F: 201 hold, expires in 8 min
+    F->>O: POST order with hold and Idempotency-Key
+    O->>DB: hold ACTIVE to PAYING, extend expiry
+    O->>P: authorize amount, key = order id
+    P-->>O: authorized
+    O->>DB: one txn: seats HELD to SOLD, hold CONVERTED, order CONFIRMED
+    O->>P: capture
+    O-->>F: 201 confirmed, tickets issued async
+```
+
+## 6. Deep dives
+
+### 6.1 The virtual waiting room: admission control and fairness
+
+| Option | How it works | Pros | Cons | Use when |
+|---|---|---|---|---|
+| Autoscale + rate limit (429) | scale the origin, reject the excess | no new component | autoscaling reacts in minutes, the spike lasts seconds; 429s cause retry storms; whoever retries fastest (bots) wins | steady traffic |
+| FIFO by arrival time | number = arrival order | simple, understandable | rewards arriving at 09:59:59.9, i.e. bots and fast networks | after the opening |
+| Randomized pre-queue, then FIFO | everyone who joins before open draws a random number in [0, 1); later arrivals get 1, 2, 3, ... | removes the incentive to hammer at T−1 s | must explain randomness to users | **flash onsales** |
+| Registration/lottery ahead (verified fans) | demand registers days ahead; invitations sized to supply | cuts load and bots before the day; strongest fairness | a product and policy decision; longer lead time | mega tours |
+
+**Choice: randomized pre-queue + FIFO, with an optional registration step for the largest tours.**
+Three mechanisms make it robust:
+
+- **State in the token, not the server.** The signed queue token carries the user's number, so the
+  only shared state is one value per onsale (`serving`) plus a join-dedupe hash. If Redis
+  restarts, users keep their numbers; the waiting room restarts from the last published serving
+  value.
+- **Everything the crowd reads is identical and cacheable.** One status document per onsale, 2 s CDN
+  TTL: 133k polls/s become a few origin requests per second. The stampede protections of
+  [`caching`](../caching/) (`stampede.py`: request coalescing at the CDN) apply as is.
+- **The admit rate is a feedback loop.** Start at $\lambda = L/W = 28$/s. Every 5 s, if hold p99 <
+  300 ms and concurrent shoppers < $L$, add 2 admits/s; if p99 > 500 ms or DB CPU > 70%, halve the
+  rate (additive increase, multiplicative decrease, as in TCP congestion control). This is admission control from
+  [`reliability`](../reliability/) section 6 applied before the request exists, so the origin never
+  enters the congestion-collapse region measured in [`metastable.py`](../reliability/metastable.py).
+
+**Tell people early.** With `remaining_estimate` = unsold + held seats and ~2.5 tickets per order,
+a fan whose position exceeds `remaining / 2.5 / 0.8` is very unlikely to buy; show it. 1.9M people
+leaving early is a feature for them and for your edge bill.
+
+### 6.2 Seat holds with a TTL, without double sale
+
+**Problem.** "Is A-12-7 free? Then mark it held" is a check-then-act. Under READ COMMITTED or
+snapshot isolation two transactions can both see it free: the lost update and write-skew rows of the
+[`anomalies.py`](../databases/anomalies.py) table.
+
+| Option | How it works | Pros | Cons | Use when |
+|---|---|---|---|---|
+| `SELECT ... FOR UPDATE` then `UPDATE` | lock rows, check in app, write | explicit, any logic | 2 round trips with locks held across app latency; deadlocks on overlapping multi-seat holds | complex rules per seat |
+| **One conditional `UPDATE`** | `UPDATE ... WHERE status = 'AVAILABLE'`; count rows | atomic, row locks held microseconds, works under READ COMMITTED | logic must fit in a `WHERE` | **the default** |
+| Optimistic version column | read versions, `UPDATE ... WHERE version = ?` | no locks while the user thinks | many retries when everyone wants the same seats | low contention |
+| Redis `SET seat NX PX` per seat | the hold lives in Redis with a TTL | very fast, TTL native | two sources of truth; a Redis failover can lose holds → double sale unless the DB re-checks at sale | a pre-filter only |
+
+**Choice: one conditional statement, all-or-nothing, with lazy expiry.**
+
+```sql
+BEGIN;
+UPDATE seats
+   SET status = 'HELD', hold_id = :hold, hold_expires = now() + interval '8 minutes',
+       version = version + 1
+ WHERE event_id = :event
+   AND seat_id = ANY(:seats)               -- sorted ids; lock explicitly in this order if needed
+   AND (status = 'AVAILABLE' OR (status = 'HELD' AND hold_expires < now()));
+-- if rows_updated <> cardinality(:seats): ROLLBACK and return 409 with the unavailable seats
+INSERT INTO holds (...) VALUES (...);      -- the partial unique index allows one active hold per user
+COMMIT;
+```
+
+- **Why it is correct:** each row is re-checked under its row lock by the `WHERE` clause (the "one
+  atomic statement" fix that is never red in the [`databases`](../databases/) section 5 table;
+  question 18 of its interview check is this exact pattern). Two fans racing for A-12-8: one updates it, the other
+  re-evaluates the predicate after the first commits and finds `HELD`.
+- **All-or-nothing:** a hold for 4 seats either takes 4 or rolls back; the client gets the exact
+  unavailable seats and the new map version.
+- **Deadlocks:** two holds over overlapping seat sets can lock in different orders; always lock in
+  sorted `seat_id` order (or `SELECT ... ORDER BY seat_id FOR UPDATE` first), the cycle
+  [`twopl.py`](../databases/twopl.py) detects otherwise.
+- **Lazy expiry:** an expired hold counts as available in the predicate itself, so a slow sweeper
+  never blocks sales; the sweeper only tidies rows and publishes seat-map changes.
+
+**The TTL is an economic parameter.** Seats locked by abandoned holds at steady state:
+
+```math
+28\ \tfrac{\text{admits}}{\text{s}} \times 2.5\ \text{seats} \times 0.3\ \text{abandon} \times 600\text{ s} = 12{,}600\text{ seats} \quad (25\%\text{ of the house})
+```
+
+With an 8-minute hold it is 10,080; with 5 minutes 6,300. Use a short TTL during flash sales, release
+on explicit cancel and on page exit, and **extend** the hold only when payment starts (section 6.4).
+
+### 6.3 Hot inventory rows: general admission and "best available"
+
+**Problem.** GA has no seat identity; the naive model is one counter row per event (`remaining`).
+Every purchase updates the same row, and a row lock is held until commit (including the WAL flush),
+so one hot row serializes all buyers: roughly $1/t_{\text{lock}}$, about 1,000 updates/s at ~1 ms per
+transaction, fewer with replication waits. Through the waiting room you need ~85/s for one show, but
+a festival with 200k tickets and a higher admit rate, or a platform that sells many GA events from
+one row each, approaches that ceiling, and `contention.py` shows throughput falling as hot rows shrink.
+
+| Option | How it works | Pros | Cons | Use when |
+|---|---|---|---|---|
+| Single counter row | `UPDATE inv SET remaining = remaining - :n WHERE event = ? AND remaining >= :n` | trivially correct | ~1k/s ceiling; all buyers queue on one lock | small events |
+| Bucketed counters | N rows of `remaining`; pick a random bucket, fall back to others when empty | ~N x throughput | the last tickets are scattered (scan buckets); "sold out" needs a sum | high-rate GA |
+| Pre-generated ticket rows + `SKIP LOCKED` | `SELECT ticket_no FROM ga_tickets WHERE status = 'AVAILABLE' LIMIT :n FOR UPDATE SKIP LOCKED`, then update them | no single hot row; each ticket has identity (barcode) | more rows (200k is still tiny); index scan cost | **GA default** |
+| Redis `DECRBY` gate (Lua) + DB record | Redis decides fast, DB records asynchronously | 100k+ ops/s | Redis failover can oversell unless DB also enforces; reconciliation | pre-filter for extreme rates |
+| Batch the requests | collect requests for 10 ms, apply one `UPDATE` for the batch | one lock per batch | added latency, batch failure semantics | very high single-SKU rates |
+
+**Choice: pre-generated ticket rows with `SKIP LOCKED`** (PostgreSQL 9.5+, MySQL 8.0+): concurrent
+buyers skip each other's locked rows instead of queueing, every ticket already has an identity for
+barcode issuance, and the hold logic is the same as seats (status + expiry). For "best available" in
+reserved seating, the service picks candidates from the cached bitmap (contiguous seats in the best
+section), then runs the conditional `UPDATE` of 6.2; on conflict it picks the next block. If a single
+SKU ever needs more than a few thousand holds/s, put a Redis counter in front as a **gate that can only
+say no** (it rejects when its count hits zero); the database's conditional write still decides every
+sale, and a reconciliation job compares the two. This is the hot-key toolbox of
+[`partitioning`](../partitioning/) section 8 (split the key) applied to a write-hot row.
+
+### 6.4 The hold-to-payment race
+
+**Problem.** The hold expires at 10:14:00; the PSP authorizes at 10:14:02; meanwhile another fan held
+and bought the seat. Charging the first fan for a seat they cannot get is the bug.
+
+| Option | How it works | Pros | Cons | Use when |
+|---|---|---|---|---|
+| Long TTL | 20-minute holds | fewer races | locks inventory (6.2 math: 25,200 seats at 20 min) | low-demand events |
+| Charge, then convert | capture payment, then mark seats sold | simple | race above → refunds, angry fans | never in flash sales |
+| Extend on payment start | hold → `PAYING`, expiry + 5 min, guarded by hold version | closes the common race | a crashed payment holds seats 5 min longer | **part of the choice** |
+| Authorize → convert → capture | authorization reserves funds; convert hold in one DB txn; capture only if converted, else void | no money moves for a seat you can't deliver | two PSP calls | **the choice** |
+
+**Choice: extend on payment start, then authorize → convert → capture**, an orchestrated saga with
+the holds before the pivot exactly as in [`architecture/saga.py`](../architecture/saga.py):
+
+```sql
+-- convert: succeeds only if this hold still owns every seat
+UPDATE seats SET status = 'SOLD', order_id = :order
+ WHERE event_id = :event AND hold_id = :hold AND status = 'HELD';   -- must equal seat count
+UPDATE holds SET status = 'CONVERTED' WHERE hold_id = :hold AND status = 'PAYING' AND version = :v;
+INSERT INTO orders (..., hold_id) ...;                                -- UNIQUE(hold_id): converts once
+```
+
+Every PSP call carries an idempotency key derived from the order id, so a retried authorize or
+capture is the same operation ([`idempotency.py`](../api_design/idempotency.py)). If the conversion
+matches fewer rows than seats, void the authorization: the fan sees "your hold expired", no money
+moved. The order's state machine and the outbox ([`messaging/outbox.py`](../messaging/outbox.py))
+trigger ticket issuance and email exactly once from the committed state. Multi-step payments,
+pay-later and reconciliation are deepened in [`26-hotel-reservation.md`](26-hotel-reservation.md).
+
+## 7. Scaling and evolution
+
+| Growth | What breaks | Fix |
+|---|---|---|
+| 10x crowd (20M for a stadium tour of 40 dates) | edge request budget, waiting-room joins, bots | one queue per onsale with a selector for dates; registration ahead to size invitations; edge compute for token checks |
+| Many mega onsales at 10:00 | shared DB and services | a cell per mega onsale ([`architecture`](../architecture/) `cells.py`): dedicated inventory shard, Redis and booking pool; the rest of the catalogue in shared cells |
+| 10x events overall | catalogue and order volume (still GBs) | shard by `event_id`; orders by `user_id` with a global index on `event_id` |
+| Global onsales | latency for distant fans | edge and waiting room global; inventory for an event homed in one region (single writer, no multi-master on seats) |
+| Resale, transfers | ticket identity and ownership | tickets as first-class rows with ownership history and rotating barcodes |
+
+The inventory core never needs to be large; what scales is the edge and the number of isolated cells.
+
+## 8. Reliability and failure modes
+
+| Failure | Detection | Mitigation | User impact |
+|---|---|---|---|
+| Origin overload despite queue | hold p99, DB CPU | controller halves the admit rate; shed seat-map refreshes before holds | slower admission, no errors for admitted users |
+| Redis (waiting room) restart | health check | numbers are in signed tokens; restore `serving` from its last durable checkpoint | status pauses seconds |
+| Inventory DB primary failover | replication health | synchronous replica, RPO 0; pause admissions; extend active holds by the outage length | a minute of "please wait" |
+| PSP slow or down | auth latency, error rate | holds in `PAYING` extended; circuit breaker ([`resilience.py`](../reliability/resilience.py)); pause admissions so seats aren't held by people who cannot pay | checkout waits |
+| Sweeper stops | expired-hold backlog | lazy expiry keeps sales correct; alert on backlog | stale seat map |
+| Retry storm from clients | request rate per token | idempotency keys; jittered client retries; per-token rate limits | none |
+| Bot surge at open | edge bot scores, ASN spikes | block/challenge at the edge; queue tokens bound to device and account | humans unaffected |
+| Double sale bug | reconciliation: any seat with two orders | page; freeze event; refund later order | the SLO you must never miss |
+
+## 9. Security, privacy and abuse
+
+- **Bots and scalpers** are the main adversary: they buy to resell. Layer defences: registration with
+  verified accounts before big onsales, device attestation and bot scoring at the edge, challenges on
+  suspicious joins, per-account/card/address limits enforced in the database (a unique index on
+  `(event, payment fingerprint)` beats an app check), velocity rules. In the US the BOTS Act (2016)
+  makes circumventing purchase limits with bots illegal, which gives you a legal lever, not a
+  technical one.
+- **Token theft and sharing:** access tokens are short-lived and bound to user and device; one active
+  hold per token.
+- **Ticket fraud:** rotating, time-based barcodes and identity-bound tickets reduce screenshot resale
+  and counterfeits.
+- **Privacy:** minimal PII in queue and hold paths (ids only); payment data stays with the PSP (tokens).
+- **Abuse of holds:** holding seats to block others (one active hold per user, short TTL, account
+  reputation).
+
+## 10. Observability and SLOs
+
+| SLI | SLO | Why |
+|---|---|---|
+| Seats sold twice / GA sold beyond capacity | 0 (reconciliation every minute during onsales) | the invariant |
+| Hold latency for admitted users | p99 < 500 ms | fairness inside the room |
+| Hold success rate | tracked, not an SLO (conflicts are normal) | spot seat-map staleness |
+| Waiting room availability | 99.99% during onsale | the front door |
+| Admission order inversions | < 0.1% admitted out of number order | fairness |
+| Queue status staleness | < 5 s | trust |
+| Time to sell out, conversion per admit | dashboards | tune $L$, TTL, admit rate |
+
+Run a dedicated "onsale war room" dashboard: admit rate, concurrent shoppers, hold p99, DB CPU and
+lock waits, PSP latency, bot block rate, remaining inventory. Load-test each mega onsale's cell ahead
+of time with recorded traffic shapes ([`observability`](../observability/) for burn-rate alerts).
+
+## 11. Cost
+
+Assumed prices (approximate, list): CDN \$0.085/GB egress and \$1 per million HTTPS requests; WAF/bot
+management \$0.60 per million requests inspected; 8-vCPU VM \$0.35/h; managed Redis node \$0.40/h;
+database node \$1.00/h.
+
+**One mega onsale (15 minutes):**
+
+| Item | Arithmetic | ≈ \$ |
+|---|---|---|
+| First page loads | 1 TB x \$0.085/GB | 85 |
+| Status polls | 133k/s x 900 s = 120M x \$1/M | 120 |
+| All edge requests through WAF/bot scoring | 1.6M/s peak, say 400M in total x \$0.60/M | 240 |
+| Origin for 5,000 shoppers | already part of the baseline fleet | 0 |
+| **Total burst** | | **≈ 450** |
+
+**Without the waiting room** you would need an origin able to serve 1.6M req/s for minutes: at
+~2,000 dynamic req/s per 8-vCPU server, that is 800 servers. Pre-scaled for the morning (3 h) every
+onsale day, 800 x \$0.35 x 3 h = \$840 per onsale, and it still fails, because the inventory rows,
+not the web tier, are the bottleneck.
+
+**Baseline monthly platform:** 40 API/service VMs x \$255 = \$10,200; 6 inventory DB nodes x \$730 =
+\$4,380 plus 2 dedicated mega-onsale cells kept warm (\$4,400); Redis 6 x \$292 = \$1,750; CDN for
+normal browsing ~\$5,000. **Total ≈ \$26,000/month.** The cost lever is the waiting room itself:
+it converts an origin capacity problem into a cheap, elastic edge problem.
+
+## 12. What great looks like: senior vs staff vs principal
+
+| Dimension | Senior | Staff | Principal |
+|---|---|---|---|
+| Scope / requirements | Seat holds, payment, no double booking | Flash sale as the problem; fairness; hold TTL | Demand ≫ supply as a product reality: registration, randomized pre-queue, early "sold out" messaging |
+| Data & storage | SQL with `FOR UPDATE` | One atomic conditional `UPDATE`, lazy expiry, `SKIP LOCKED`, per-event partition | Redis only as a gate that can say no; reconciliation as an SLO; why seat inventory never goes multi-master |
+| Scaling | Autoscaling, caching | Waiting room with Little's law admit rate, CDN-cached status | Admission as a feedback controller; a cell per mega onsale; edge-enforced tokens |
+| Failure handling | Retries | Idempotent holds/orders, hold extension, PSP breaker | Saga with authorize → convert → capture; stateless queue via signed tokens; pause-and-extend playbooks |
+| Cost / operability | Server counts | War-room dashboard, load tests | Edge vs origin cost math; TTL as an economic parameter (seat-minutes) |
+| Evolution | More events | Resale, transfers | Ticket identity and anti-fraud as the long-term platform; legal and PR constraints in the design |
+
+Principal-only insights:
+
+- **You are designing a rationing system.** 2M people, 20k orders: the design's job is to disappoint
+  99% of users fairly, quickly and cheaply. Randomizing early arrivals and telling people early are
+  design features, not UX polish.
+- **Make the crowd's reads identical.** A per-user queue position needs per-user state and per-user
+  requests; a global serving value plus a number in a signed token makes the crowd's polling one
+  cacheable document.
+- **Admission rate is derived from the origin, never from demand.** $\lambda = L/W$, then closed-loop
+  control on latency. Autoscaling is the wrong tool for a spike that lasts seconds.
+- **Isolate the blast radius.** A mega onsale gets its own cell so a famous tour cannot take down every
+  other event's checkout, which is how flash sales become company-wide incidents.
+- **Hold TTL and per-account limits are business parameters with measurable cost.** Seat-minutes locked
+  by abandoned holds and bot-held inventory are what the business feels; instrument them.
+
+## 13. Common mistakes and red flags
+
+- Scaling the web tier for 1.6M req/s instead of gating admission.
+- "Check availability, then insert a booking" under READ COMMITTED: double sale by construction.
+- Redis `SETNX` as the source of truth for seats.
+- A per-user queue position that every client polls from the origin.
+- A sweeper that must run for sales to be correct (no lazy expiry).
+- Charging before confirming the seats; no idempotency on holds and orders.
+- One counter row for a large GA event with no plan for contention.
+- Ignoring bots, or "rate limit by IP" as the whole answer.
+
+## 14. Follow-up questions
+
+1. Why randomize the pre-open roster instead of strict arrival order?
+   <details><summary>Answer</summary>
+
+   Arrival order before the opening rewards whoever can hit the endpoint at exactly the right
+   millisecond: bots, scripts and low-latency networks. Randomizing everyone who joined in the
+   pre-open window removes the incentive to hammer at T−1 s and spreads join load over 30 minutes.
+   After the opening, FIFO by arrival is fair and intuitive.
+
+   </details>
+
+2. How does a client know its position without asking the server?
+   <details><summary>Answer</summary>
+
+   Its number is inside its signed queue token; the server publishes one global `serving` value
+   and the admit rate in a CDN-cached document. Position = (number − serving) x pre-open count for a pre-open draw,
+   number − serving after; wait = position / rate.
+   The client can't forge a better number because the token is HMAC-signed.
+
+   </details>
+
+3. Two fans select overlapping seats (A1–A4 and A3–A6) at the same moment. Walk through it.
+   <details><summary>Answer</summary>
+
+   Both run the conditional `UPDATE` over sorted seat ids. Locks are taken in the same order, so the
+   second waits on A3 instead of deadlocking. The first commits 4 rows; the second re-evaluates
+   A3 and A4, finds `HELD`, updates only A5–A6 (2 of 4 rows), rolls back, and returns 409 listing A3
+   and A4 with the new seat-map version.
+
+   </details>
+
+4. Why not hold seats in Redis with a TTL and write to the DB only at purchase?
+   <details><summary>Answer</summary>
+
+   It splits the source of truth. A Redis failover with async replication can lose recent holds, and
+   two users then "own" one seat until purchase, where the DB must re-check anyway. Holds are ~85
+   writes/s: the database handles them easily. Use Redis as a pre-filter only if a measurement shows
+   you need it.
+
+   </details>
+
+5. How do you pick the hold TTL?
+   <details><summary>Answer</summary>
+
+   From the payment-flow duration distribution (p95 of time from hold to pay) and the cost of locked
+   seats: admit rate x seats per hold x abandon rate x TTL. At 28/s, 2.5 seats, 30% abandon, a 10-minute
+   TTL locks 12,600 seats; 5 minutes 6,300. Use a short TTL, extend on payment start, release on cancel.
+
+   </details>
+
+6. The PSP has a 20-minute outage mid-onsale. What do you do?
+   <details><summary>Answer</summary>
+
+   Open the circuit breaker on payments, pause admissions (admitting more people only creates holds
+   that cannot convert), extend existing holds by the outage length so admitted users don't lose
+   seats, show a clear status message, and resume admissions slowly when the PSP recovers. If you
+   have a second PSP, fail over authorizations to it.
+
+   </details>
+
+7. How do you detect and stop bots without blocking real fans?
+   <details><summary>Answer</summary>
+
+   Move the fight before the sale: verified registration, account age and history, invitation codes.
+   At the edge: device attestation, behaviour scoring, challenges only for suspicious traffic, limits
+   per account, card and address enforced as unique constraints. Measure false positives with
+   challenge pass rates and support tickets.
+
+   </details>
+
+8. How would you show near-real-time seat availability to 5,000 shoppers?
+   <details><summary>Answer</summary>
+
+   A 6.25 KB bitmap per event in a cache, rebuilt from CDC every second, plus SSE deltas (seat id +
+   new status) to admitted clients. The map may be a second stale; the hold's conditional `UPDATE` is
+   the truth and returns the fresh version on conflict.
+
+   </details>
+
+9. Ticket sales for a GA festival: 200k tickets, admit rate 500/s. Does a counter row work?
+   <details><summary>Answer</summary>
+
+   500 admits/s x ~1.2 attempts ≈ 600 updates/s on one row: near the ~1,000/s ceiling of a hot row
+   with commit inside the lock, with no headroom. Use pre-generated ticket rows with `SKIP LOCKED`
+   (or 16 bucketed counters for ~16x headroom).
+
+   </details>
+
+10. How do you prove after the onsale that nothing was sold twice?
+    <details><summary>Answer</summary>
+
+    Unique constraints make the invariant structural (`orders.hold_id UNIQUE`, one `order_id` per
+    seat row). Then a reconciliation job joins seats, orders, tickets and PSP captures: every SOLD
+    seat has exactly one confirmed order, every capture maps to one order, GA sold ≤ capacity. Run it
+    every minute during onsales and alert on any mismatch.
+
+    </details>
+
+## 15. Real-world references
+
+- **Ticketmaster, "Taylor Swift | The Eras Tour Onsale Explained"** (Ticketmaster business blog,
+  November 2022): the Verified Fan presale drew far more traffic than planned; Ticketmaster reported
+  roughly 14 million users and bots and about 3.5 billion system requests, around four times its
+  previous peak, and slowed or postponed parts of the sale. It is the reference case for demand ≫
+  supply and for registration-based admission. The episode led to a US Senate Judiciary Committee
+  hearing in January 2023.
+- **AWS, "Virtual Waiting Room on AWS"** (AWS Solutions, 2021): an open-source reference
+  implementation of a waiting room with serving counters, signed tokens and edge-cached status, the
+  pattern in section 6.1.
+- **Cloudflare Waiting Room** (Cloudflare blog; offered free to COVID-19 vaccine-registration sites under
+  "Project Fair Shot", 2021): a waiting room run at the edge, the same admission-at-the-edge idea.
+- **Shopify Engineering, "Surviving Flashes of High-Write Traffic Using Scriptable Load Balancers"**
+  (2017–2018): Lua in the load balancer to queue and throttle checkout during flash sales.
+- **PostgreSQL documentation, `SELECT ... FOR UPDATE SKIP LOCKED`** (added in 9.5, 2016): the
+  queue-claiming primitive used in section 6.3; MySQL 8.0 added the same clause.
+- **Flexcoin and Poloniex (2014)**: check-then-act races drained balances; the
+  [`databases`](../databases/) case study is the same bug class as double-selling a seat.
+- **US Better Online Ticket Sales (BOTS) Act** (2016): outlaws circumventing ticket purchase limits
+  with bots.
+- **Kleppmann, *Designing Data-Intensive Applications*** (O'Reilly, 2017), chapter 7: write skew and
+  phantoms with the meeting-room booking example, materialized in [`anomalies.py`](../databases/anomalies.py).
+- Related designs: [`26-hotel-reservation.md`](26-hotel-reservation.md) (multi-night inventory,
+  overbooking, payments), [`02-rate-limiter.md`](02-rate-limiter.md), [`17-payment-system.md`](17-payment-system.md).

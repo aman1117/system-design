@@ -574,13 +574,13 @@ sequenceDiagram
     participant A as App instance
     participant TC as Txn coordinator
     participant OUT as Output partition
-    participant OFF as Offsets topic
+    participant OFS as Offsets topic
     A->>TC: InitProducerId(tid) returns pid, epoch 3
     A->>OUT: records (pid, epoch 3), not yet visible
-    A->>OFF: input offset 1200, pending
+    A->>OFS: input offset 1200, pending
     A->>TC: EndTxn(commit)
     TC->>OUT: COMMIT marker
-    TC->>OFF: COMMIT marker
+    TC->>OFS: COMMIT marker
     Note over OUT: read_committed consumers now see the records
 ```
 

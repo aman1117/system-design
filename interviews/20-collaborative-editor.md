@@ -1,0 +1,571 @@
+# Design Google Docs collaborative editing
+
+> **Asked at:** productivity and collaboration companies (Google, Microsoft, Notion, Figma, Atlassian, Dropbox), developer tools (GitHub, Replit), any company with shared documents · **Difficulty:** ★★★ · **Time:** 45–60 min
+> **Concepts:** [`replication`](../replication/) (OT vs CRDT, RGA, Lamport clocks), [`networking`](../networking/) (WebSockets, connection servers, reconnect storms), [`consensus`](../consensus/) (leases, fencing tokens), [`architecture`](../architecture/) (event sourcing, snapshots), [`storage_engines`](../storage_engines/), [`blob_storage`](../blob_storage/)
+> **Prerequisite reading:** [`replication/crdt.py`](../replication/crdt.py) (`RGA`, `ot_transform`), [`networking/ws_fanout.py`](../networking/ws_fanout.py), [`consensus/lock.py`](../consensus/lock.py), [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)
+
+Two people type into the same paragraph at the same moment, on different continents, one of
+them on a train. Both must see their own keystrokes instantly, both must end with the same
+document, and nothing either typed may be lost. The interview tests whether you can make
+concurrent edits **converge** (OT or CRDT), put **one ordering point per document** in the right
+place, keep it correct when it fails over, and pay for presence and history without going broke.
+
+## 0. The 45-minute plan
+
+| Minutes | What you do | What the interviewer wants |
+|---|---|---|
+| 0–5 | Clarify: text only or rich text, editors per doc, offline, history, comments | Scope of the merge problem |
+| 5–10 | Estimates: concurrent editors, ops/s, fan-out frames/s, op log bytes | Per-doc rate is tiny, the total is large; presence dominates fan-out |
+| 10–15 | APIs: REST for documents, WebSocket protocol for ops, acks, presence | Revision numbers, idempotent resend |
+| 15–25 | High-level design: gateways, per-document session owner, op log, snapshots | One ordering point per document |
+| 25–45 | Deep dives: OT vs CRDT, session ownership and failover, storage/history, presence, offline | Convergence, fencing, numbers |
+| 45–60 | Scaling, multi-region placement, failure modes, cost | Latency vs placement, the real cost drivers |
+
+## 1. Clarify the problem
+
+| Question | Why it matters |
+|---|---|
+| Plain text or rich text (bold, lists, tables, images)? | Formatting spans add conflict cases (overlapping bold and italic) |
+| How many simultaneous editors per document? | Tens: one server per doc is easy; thousands of viewers need a fan-out tier |
+| Offline editing: minutes, hours, days? | Hours: a server-ordered design rebases queued ops; days or peer-to-peer: a CRDT |
+| Version history and restore? | Requires a durable op log or periodic revisions |
+| Comments and suggestions? | Anchors must survive edits around them |
+| Sharing and permissions? | Every op is authorized; revocation mid-session |
+
+**Functional:** create, open and edit documents with real-time co-editing; see collaborators'
+cursors and selections; version history with restore; comments anchored to text; offline edits
+that merge on reconnect; sharing with viewer/commenter/editor roles.
+
+**Non-functional:**
+
+| Property | Target |
+|---|---|
+| Local echo | Immediate (optimistic, no network wait) |
+| Remote edit visible | p99 < 300 ms within a region, < 500 ms across continents |
+| Durability | An acknowledged op is never lost (RPO = 0 for acked ops) |
+| Convergence | All replicas reach the same document once they have seen the same ops |
+| Intention preservation | A user's run of typed characters stays together; no interleaving of concurrently typed words |
+| Availability | 99.95% for editing; read-only fallback when the doc's session is unavailable |
+| Scale | ~100 M daily editors; tens of active editors per doc (Google documents a limit on the order of 100 simultaneous editors) |
+
+**Out of scope:** layout/rendering, spreadsheets' formula engine, full-text search (an indexer
+consumes the op log), import/export.
+
+## 2. Back-of-the-envelope estimates
+
+**Assumptions.** 100 M daily editors; 30 min of editing per editor per day; peak = 2x average;
+while a doc is open a client sends one op batch every ~2 s on average (keystrokes batched every
+100–200 ms while typing, idle otherwise); 150 B per batch on the wire; 1.3 editors per active doc
+(most docs are edited alone); 0.6 other editors receive each op on average; cursor/presence updates
+throttled to 5/s while moving, 0.5/s average; 5 B documents, 50 KB average snapshot.
+
+| Quantity | Computation | Result |
+|---|---|---|
+| Concurrent editors | 100 M x 30 min / 1,440 min = 2.08 M; x 2 | **2.08 M avg, 4.17 M peak** |
+| Op batches/s | 2.08 M x 0.5/s; x 2 | **1.04 M avg, 2.08 M peak** |
+| Active documents | 2.08 M / 1.3; x 2 | **1.6 M avg, 3.2 M peak** |
+| Outbound frames/s | acks 1.04 M + broadcasts 1.04 M x 0.6 + presence 2.08 M x 0.5 x 0.6 = 1.04 + 0.62 + 0.62 M | **2.28 M avg, 4.56 M peak** |
+| Connection servers, by memory | 4.17 M / 700k connections per box (the [`networking`](../networking/) `ConnServerSpec`: 64 GB, 32 KB per connection, 70% target) | 6 boxes |
+| Connection servers, by frames | 4.56 M / (200k frames/s x 0.7) | **33 boxes** + N+2 = 35: fan-out-bound |
+| Session server RAM | 3.2 M docs x ~100 KB (doc model + recent ops + presence) | 320 GB → 10 x 64 GB boxes at 50% |
+| Session server CPU | 2.08 M ops/s x ~20 µs (transform + apply + encode; assumption) | ~42 cores busy |
+| Op log writes | 2.08 M x 150 B; daily: 1.04 M x 86,400 x 150 B | **312 MB/s peak; 13.5 TB/day** |
+| Snapshots | 5 B x 50 KB | **250 TB** |
+| Snapshot write rate | 1.04 M ops/s / one snapshot per ~500 ops (6.3) x 50 KB | ~2,080/s, **~104 MB/s** |
+
+**So what.**
+1. **Per document the rate is tiny** (a few ops/s, tens at most); the total is ~2 M ops/s. Shard by
+   document and give each document **one ordering point**: no cross-document coordination exists.
+2. **The connection tier is fan-out-bound, not memory-bound** (33 vs 6 boxes), and a quarter of
+   the frames are presence. Throttling cursors is a capacity decision.
+3. **The op log (13.5 TB/day) dominates storage growth**: the snapshot and history-compaction
+   policy is the main cost decision.
+4. **Latency is geography.** Typing needs no round trip (local echo); remote visibility is
+   one hop to the doc's owner and one back: place the owner near the editors.
+5. **Everything for a live doc fits in RAM** (~100 KB per doc), so the session server applies ops in
+   memory and only appends to a durable log.
+
+## 3. API design
+
+**REST** (documents, history, sharing):
+
+```http
+GET /v1/docs/d_7Hq2                      → {"id": "d_7Hq2", "rev": 1042, "snapshot_rev": 1000,
+                                             "content": {...}, "ops_since_snapshot": [...], "role": "editor"}
+GET /v1/docs/d_7Hq2/revisions?page_size=50&page_token=...
+POST /v1/docs/d_7Hq2/revisions/980:restore        (a restore is a new op batch, not a rewind)
+PUT /v1/docs/d_7Hq2/acl/u_42  {"role": "commenter"}   If-Match: "acl-v17"
+```
+
+**WebSocket protocol** (one connection per open document tab, JSON shown; binary in production):
+
+```json
+{"type": "ops", "doc": "d_7Hq2", "client": "c_9f", "seq": 17, "base_rev": 1041,
+ "ops": [{"retain": 120}, {"insert": "hello", "attrs": {"bold": true}}, {"retain": 3310}]}
+```
+
+```json
+{"type": "ack", "seq": 17, "rev": 1043}
+{"type": "remote", "rev": 1042, "client": "c_3a", "user": "u_7", "ops": [{"retain": 118}, {"delete": 2}]}
+{"type": "presence", "user": "u_7", "anchor": 118, "head": 124, "rev": 1042}
+```
+
+- `base_rev`: the last server revision the client had applied when it created the batch. The
+  server transforms the batch against every op committed after `base_rev`.
+- `(client, seq)` makes resends **idempotent**: after a reconnect the client resends unacked
+  batches; the server recognises `seq` ≤ the last committed `seq` for that client and re-acks.
+- **One batch in flight per client** (Jupiter/Google Docs style): the client keeps `sent` (awaiting
+  ack) and `pending` (typed since), transforms both against incoming remote ops, and sends
+  `pending` after the ack. This keeps the server's work to one transform path.
+- Errors: `{"type": "error", "code": "permission_denied" | "rev_too_old" | "doc_moved"}`;
+  `rev_too_old` (base older than retained history) forces a reload; `doc_moved` carries the new
+  owner. Rate limits per connection (ops/s and bytes/s) stop a runaway script from flooding a doc.
+
+## 4. Data model and storage choice
+
+| Table / store | Key | Contents | Store and why |
+|---|---|---|---|
+| `docs` | `doc_id` | owner, title, `current_rev`, `snapshot_rev`, `snapshot_uri`, `home_region`, `owner_epoch` | Sharded relational: transactional metadata, small |
+| `acl` | `(doc_id, principal)` | role, version | Relational; plus `shared_with(principal, doc_id)` maintained async for "shared with me" |
+| `op_log` | partition `(doc_id, rev / 100,000)`, clustering `rev` | client, seq, user, ops bytes, server time | Wide-column (Bigtable/Cassandra/Spanner-like): ordered range reads per doc, conditional append |
+| `client_seq` | `(doc_id, client)` | last committed `seq` | Same row family as `op_log`, updated atomically with the append |
+| `snapshots` | `doc_id/rev` | serialized document | Object storage: 250 TB, cheap, immutable ([`blob_storage`](../blob_storage/)) |
+| `revisions` | `(doc_id, rev)` | authors, time range, label | Wide-column: the version-history UI lists these, not raw ops |
+| `comments` | `(doc_id, comment_id)` | thread, anchor (start/end positions + rev) | Relational or document store |
+
+```text
+op_log row:  key = ("d_7Hq2", bucket 0, rev 1043)
+             value = {client: "c_9f", seq: 17, user: "u_42", ts: 1763469128512,
+                      ops: [retain 120, insert "hello" {bold}, retain 3310]}
+append rule: write rev N only if rev N does not exist AND owner_epoch matches  (compare-and-set)
+```
+
+| Access pattern | Path | Rate |
+|---|---|---|
+| Open doc | `docs` row → snapshot from object storage → `op_log` range `(snapshot_rev, current_rev]` | ~thousands/s |
+| Commit op | conditional append `op_log(doc, rev)` + `client_seq` | **2.08 M/s peak**, spread over millions of docs |
+| Version history | `revisions` by `doc_id` descending, keyset pages | low |
+| Restore | read snapshot at or below target rev + ops, diff against current, commit as a new op | rare |
+| Shared with me | `shared_with` by principal | per page load |
+| Search indexing | CDC over `op_log` → indexer | async |
+
+**Why not a relational op log?** 2 M appends/s of tiny rows with per-doc ordering is a wide-column
+workload: each doc is its own partition, appends are conditional single-row writes, and bucketing
+by `rev / 100,000` keeps a document with millions of revisions from becoming one giant partition.
+
+## 5. High-level design
+
+```mermaid
+flowchart LR
+    C1["Editor client A<br/>local doc + op buffers"] --> LB["L4 load balancer<br/>WebSockets"]
+    C2["Editor client B"] --> LB
+    LB --> GW["Connection gateways<br/>sockets, auth, throttling"]
+    GW --> ROUTE["Session directory<br/>doc to owner, leases"]
+    GW --> SESS["Document session servers<br/>one owner per doc,<br/>transform, order, presence"]
+    ROUTE --> COORD["Coordination service<br/>Raft-based, leases"]
+    SESS --> LOG[("Op log<br/>wide-column, per-doc rows")]
+    SESS --> SNAPW["Snapshot workers"]
+    SNAPW --> SNAP[("Snapshot store<br/>object storage")]
+    SESS --> META[("Docs and ACL DB")]
+    API["REST API<br/>open, history, sharing"] --> META
+    API --> SNAP
+    API --> LOG
+    LOG -->|"CDC"| IDX["Search indexer"]
+    LOG -->|"CDC"| HIST["History compactor<br/>revisions"]
+```
+
+- **Connection gateways** hold WebSockets (stateless besides sockets), authenticate, throttle
+  presence, and forward each doc's frames to that doc's **owner**.
+- **Session directory** maps `doc_id` → owner with a lease. Gateways cache it; a `doc_moved` error
+  refreshes it. Ownership leases come from a Raft-based coordination service (etcd/ZooKeeper-like,
+  [`consensus`](../consensus/)): consensus for the control plane only, never per keystroke.
+- **Document session server** (the owner) keeps the live document in memory, transforms each
+  incoming batch against ops since its `base_rev`, assigns the next `rev`, appends it to the op log
+  (conditional on `rev` and `owner_epoch`), then acks the sender and broadcasts to other editors.
+  It also relays presence, which is never persisted.
+- **Op log** is the source of truth (event sourcing: the document is a fold of its ops,
+  [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)); **snapshots** bound replay
+  cost; the **history compactor** produces the revision list; the **indexer** feeds search.
+
+**Critical path: two concurrent inserts.**
+
+```mermaid
+sequenceDiagram
+    participant A as Client A
+    participant G as Gateway
+    participant S as Doc owner
+    participant L as Op log
+    participant B as Client B
+    Note over A,B: both at rev 41, text is cat
+    A->>G: ops seq 5 base 41, insert s at 3
+    B->>G: ops seq 9 base 41, insert b at 0
+    G->>S: forward A batch
+    G->>S: forward B batch
+    S->>S: A batch based on 41, nothing newer, becomes rev 42
+    S->>L: append rev 42 if absent and epoch 7
+    L-->>S: ok
+    S-->>A: ack seq 5 rev 42
+    S-->>B: remote rev 42, insert s at 3
+    S->>S: B batch based on 41, transform against rev 42, insert b at 0 unchanged
+    S->>L: append rev 43 if absent and epoch 7
+    L-->>S: ok
+    S-->>B: ack seq 9 rev 43
+    S-->>A: remote rev 43, insert b at 0
+    Note over A,B: both clients now read bcats
+```
+
+Client B received rev 42 while its own batch was still unacked, so it transformed rev 42 against
+its `sent` op: B's local insert at 0 shifts A's insert from index 3 to 4, giving `bcats`. Client A
+has nothing pending and applies rev 43 (insert at 0) as is. Both converge on `bcats`; the server
+needs only the TP1 property because it imposes one order.
+
+## 6. Deep dives
+
+### 6.1 The merge algorithm: OT, CRDT, locks or last-writer-wins
+
+Index-based edits don't commute: in [`replication/crdt.py`](../replication/crdt.py), applying random
+edit pairs in both orders without transformation diverges in **1,990 of 3,000** pairs.
+
+| Option | How it works | Pros | Cons | When |
+|---|---|---|---|---|
+| Paragraph locks | One editor per paragraph | Trivial merge | Not real-time co-editing; lock leaks | Legacy CMS |
+| LWW per field | Server orders, last write wins per property | Simple; Figma uses it for object properties | Loses concurrent text edits inside a field | Structured objects, not prose |
+| **OT through a central server** (Jupiter, Google Docs) | Transform each op against concurrent ones; the server's order needs only TP1 | Small ops and metadata; mature; history is a plain op list | Transform functions for every op-type pair (rich text grows them); long offline rebases are costly; correctness without a server needs TP2 | **Online-first editor with a server** |
+| Sequence CRDT (RGA, YATA/Yjs, Automerge) | Unique id per character; inserts reference neighbours; merge is commutative | No central order needed; offline for days; peer-to-peer | Metadata per character and tombstones (compacted by run-length encoding in Yjs); some CRDTs interleave concurrent words | Local-first, P2P, long offline, edge relays |
+
+The module's numbers: OT's TP1 holds on **3,000/3,000** pairs; without a server, three concurrent
+ops break the simple transform's TP2 on **47 of 3,000** triples, which is why practical OT keeps
+a central server. `RGA` converges in **300/300** runs of 3 replicas x 30 concurrent edits.
+
+**Metadata arithmetic.** A naive per-character CRDT id (8-byte counter + 8-byte replica) is 16 B
+per 1-byte character: a 50 KB document carries ~800 KB of ids plus tombstones for every deleted
+character. Run-length compaction (one item per run of characters typed consecutively by one
+client) brings typical overhead down to a small multiple of the text; tombstones can be collected
+only when every replica has seen the delete, which a server makes easy (new clients load a
+compacted snapshot).
+
+**Choice:** OT through the per-document owner, because the product is online-first and a server is
+already required for permissions, durability and fan-out; offline sessions of hours are handled by
+rebasing the client's queued ops (6.5). Revisit for local-first or peer-to-peer requirements, where
+a sequence CRDT ordered (not merged) by the same server gives the same architecture with offline
+merges for free. Either way the merge rule guarantees convergence, not meaning: two people fixing
+the same typo differently converge to both fixes.
+
+### 6.2 One owner per document: routing, durability and failover
+
+The ordering point must be unique. Two owners for one doc (a GC pause, a partition) would assign
+two different ops to `rev 1043` and clients would diverge.
+
+| Option | How it works | Pros | Cons | When |
+|---|---|---|---|---|
+| Consistent hashing of `doc_id` over session servers | Gateways compute the owner | No directory | Membership changes move docs mid-session; two nodes can disagree on membership | Small fleets |
+| **Directory + leases + fencing** | Owner holds a lease with an increasing epoch; op log appends are conditional on `rev` and epoch | Exactly one writer per doc, even with stale owners | Directory and coordination service to run | **Default** |
+| Raft group per document | Each doc's ops replicated by consensus | Strongest, no external log | Millions of Raft groups; heavy | Rarely; multi-raft stores do this per range, not per doc |
+
+**Choice:** a directory with leases from a Raft-based coordination service, and the decisive
+trick: the **op log append is a compare-and-set** (`rev` must not exist, `owner_epoch` must match),
+exactly the `append(..., expected_version)` of [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)
+and the fencing token of [`consensus/lock.py`](../consensus/lock.py). A paused old owner that wakes
+up cannot commit: its epoch is stale. The lease only provides liveness; the conditional append
+provides safety.
+
+**Durability before ack.** The owner acks only after the append is durable on a replicated log:
+a within-region quorum write costs ~1.5 ms (the "3 zones, 1 region" row of
+[`consensus/quorum_latency.py`](../consensus/quorum_latency.py)), invisible next to network RTT.
+Acking from memory would lose acked ops on a crash.
+
+**Failover.** The owner dies → its lease expires (say 5 s) → the directory assigns a new owner with
+epoch + 1 → it loads the latest snapshot plus the log tail (≤ 500 ops, milliseconds) → clients
+reconnect and resend unacked batches, deduped by `(client, seq)`. Editing pauses for roughly the
+lease timeout; no acked op is lost and no op is applied twice.
+
+### 6.3 Storage: op log, snapshots and history
+
+Opening a doc replays ops since the last snapshot. With a snapshot every $N$ ops, a load replays
+about $N/2$; each snapshot costs $C$; with $r$ loads per appended op, the optimum from
+[`architecture`](../architecture/) is $N^\ast = \sqrt{2C/r}$. Assume a snapshot costs as much as
+~500 op applies (serialize and upload 50 KB) and a session commits ~200 ops per open, so
+$r = 1/200 = 0.005$: $N^\ast = \sqrt{2 \cdot 500 / 0.005} = \sqrt{200{,}000} \approx 447$. Snapshot
+every ~500 ops **and** when the last editor leaves, so the next open replays almost nothing.
+
+| History option | Storage per day of edits | Restore granularity | Cost |
+|---|---|---|---|
+| Keep every op forever | 13.5 TB/day raw, ~4.9 PB/year | Keystroke | Too expensive at this scale |
+| **Every op for 30 days, then revisions** | ~101 TB at 4x compression for the 30-day window, plus a revision snapshot per editing session | Keystroke for 30 days, then per session | **Default** |
+| Snapshots only | 250 TB of current snapshots + periodic versions | Coarse | Loses who-typed-what |
+
+The history UI shows **revisions** (author set and time range per editing session), not raw ops;
+older ops are folded into revision snapshots by the history compactor, which reads the op log via
+CDC. A restore never rewrites history: it computes the diff from the current document to the old
+revision and commits it as a new op, so collaborators converge on the restore like any edit.
+
+### 6.4 Presence, cursors and fan-out
+
+Presence (who is here, where their cursor is, what they selected) is a quarter of all frames and
+every collaborator's cursor moves on every keystroke.
+
+| Option | How it works | Pros | Cons | When |
+|---|---|---|---|---|
+| Treat presence like ops | Persist and order every cursor move | Consistent | Doubles log writes for data nobody needs tomorrow | Never |
+| **Ephemeral, throttled, via the owner** | Clients send at most 5 updates/s; the owner keeps the latest per user in memory and broadcasts coalesced updates | Cheap; consistent with the op order (positions carry `rev`) | Lost on owner failover (clients resend) | **Default** |
+| Separate presence service with pub/sub | Gateways publish/subscribe per doc channel | Offloads owners; scales to many viewers | Positions may refer to a rev the receiver hasn't applied yet | Docs with thousands of viewers |
+
+**Cursor positions must be transformed** like ops: a cursor at index 118 at `rev 1042` moves to
+120 if `rev 1043` inserted two characters before it. Presence frames carry the `rev`, and
+receivers transform them through any ops they have applied since. (In a CRDT design a cursor
+anchors to a character id instead and needs no transformation.)
+
+**Large audiences.** A company all-hands doc with 20 editors and 5,000 viewers: the owner sends one
+copy per *gateway* that hosts viewers, and gateways fan out locally; the [`networking`](../networking/)
+formula $E[\text{copies}] = S(1 - (1 - p/S)^g)$ caps copies at the number of gateways $S$.
+Viewers get batched updates every ~250 ms and no cursor stream beyond the editors'.
+
+### 6.5 Offline edits, reconnects and rich text
+
+**Offline.** The client keeps editing its local copy and queues ops with `base_rev` = the last
+rev it saw. On reconnect it fetches ops since `base_rev`, transforms its queue against them
+(client-side, the same TP1 transform), and sends the result as normal batches. Cost is
+$O(k \cdot m)$ transforms for $k$ queued and $m$ missed ops: an hour offline against an active doc
+(say 2,000 x 2,000) is 4 M transforms of ~1 µs, a few seconds on the client. Days offline against
+a busy doc is where a CRDT's merge (or forcing a "conflicting copy") becomes preferable. If the
+user lost edit permission while offline, the server rejects the batch and the client offers the
+text as a suggestion or a copy.
+
+**Reconnect storms.** A gateway deploy drops ~120k sockets (4.17 M over 35 boxes) at once. With
+lockstep 1 s retries the [`networking`](../networking/) simulation needs 109 s for 50,000 clients
+and burns 2.5 M refused handshakes; exponential backoff with full jitter brings the median client
+back in 5.1 s. Drain gateways gradually and send a "reconnect after" hint.
+
+**Rich text.** Formatting is the second conflict surface: A bolds words 1–5 while B italicizes
+3–8 and C inserts text at 5. Model formatting as **marks** (attribute ranges) whose boundaries
+are transformed like positions, with explicit rules for whether text inserted at a boundary
+inherits the mark (Peritext formalizes this for CRDTs). Structural elements (tables, lists) are
+separate nodes with their own ops, which keeps transform functions per node type manageable.
+
+## 7. Scaling and evolution
+
+| Scale | What breaks | Fix |
+|---|---|---|
+| **10x editors** | Gateway fan-out (330 boxes), op log 135 TB/day | Coalesce ops and presence into fewer frames, permessage compression; shorten fine-grained history to 7–14 days |
+| Viral doc (100k viewers) | One owner's broadcast | Viewer fan-out tree via gateways; viewers on a delayed, batched stream; editor cap per doc |
+| Huge documents (books, 10 MB) | Load time, transform cost | Split into sections with independent op sequences; lazy-load sections |
+| **Multi-region** | Cross-continent editors pay RTT | Owner lives in the doc's **home region**; move ownership to the region where the active editors are (handoff = lease transfer + epoch bump); a US–Europe editor pays ~75 ms RTT per op round trip, invisible thanks to local echo |
+| 100x | Directory and coordination load | Partition the directory by doc range; leases per batch of docs |
+
+Ops are small and per-document, so multi-region is a placement problem, not a consistency
+problem: there is never more than one owner, wherever it lives.
+
+## 8. Reliability and failure modes
+
+| Failure | Detection | Mitigation | User impact |
+|---|---|---|---|
+| Session server crash | Lease expiry | New owner (epoch + 1) loads snapshot + tail; clients resend unacked ops | 5–10 s "reconnecting", no lost acked edits |
+| Paused old owner wakes up | Conditional append fails on epoch | Stale owner steps down; its unacked ops are resent by clients to the new owner | None |
+| Gateway crash | Socket close | Clients reconnect with jitter to another gateway | Seconds |
+| Op log unavailable | Append errors | Stop acking; clients keep editing locally and buffering | "Saving..." indicator; nothing lost |
+| Client bug sends a malformed op | Validation on the owner | Reject, force client reload from snapshot | That client reloads |
+| Divergence bug (transform error) | Periodic checksums of document state sent by clients vs owner | Client resyncs from the owner's state; incident | Brief flicker |
+| Region outage | Health checks | Reassign ownership to another region from the replicated log (async: may lose the last seconds unless the log is cross-region synchronous) | Minutes; possibly last seconds of edits |
+| Coordination service down | Lease renewals fail | Existing owners keep leases until expiry; no new assignments | Opening new docs fails; open ones continue briefly |
+
+The checksum row is cheap insurance: OT bugs are subtle, and a hash of the document at a given
+`rev` compared between client and owner turns silent divergence into an alert.
+
+## 9. Security, privacy and abuse
+
+- **Authorization on every op**, not only at connect: the owner checks the role cached with a
+  short TTL and listens for ACL change events, so revocation takes effect within seconds and the
+  revoked user's socket is closed.
+- **Viewer and commenter** connections receive ops but cannot send them; comment ops go through a
+  separate path.
+- **Link sharing** ("anyone with the link") uses unguessable tokens; rate-limit document opens per
+  token to stop scraping.
+- **Abuse:** per-connection limits on ops/s and bytes per op; a maximum document size; spam
+  detection on publicly editable docs.
+- **Encryption:** TLS in transit, encryption at rest; customer-managed keys for enterprise tenants.
+  End-to-end encryption is possible only if the server cannot read ops, which rules out
+  server-side transformation, search and previews: a real product trade-off.
+- **Privacy:** presence reveals who is reading; let organizations control visibility; history keeps
+  deleted text, so "delete forever" must purge op log and snapshots.
+
+## 10. Observability and SLOs
+
+| SLI | SLO | Alert |
+|---|---|---|
+| Op commit latency (receive → durable → ack) | p99 < 100 ms in-region | p99 breach for 5 min |
+| Remote visibility latency (sender's send → receiver's apply, sampled) | p99 < 300 ms in-region | Breach |
+| Ack-before-durable violations | 0 | Any |
+| Divergence checksum mismatches | 0 | Any (page) |
+| Session failover time | p99 < 10 s | Above |
+| Docs opened in read-only fallback | < 0.01% | Above |
+| Reconnect rate per gateway | Baseline | Spike (deploy or network issue) |
+
+Dashboards: ops/s and frames/s per gateway, owners per session server, lease churn, op log append
+latency, snapshot lag (ops since last snapshot, p99), transform time per batch.
+
+## 11. Cost
+
+Approximate on-demand list prices; use for ratios.
+
+| Item | Arithmetic | Monthly |
+|---|---|---|
+| Connection gateways | 35 boxes per peak x 1.5 for regional spread = ~52 x ~\$1.50/h (64 GB) x 730 | ~\$57k |
+| Session servers | 16 x ~\$1.50/h x 730 | ~\$17.5k |
+| Op log (30 days fine-grained) | 101 TB x 3 replicas on SSD x ~\$0.10/GB | ~\$30k |
+| Snapshots | 250 TB x ~\$0.023/GB | ~\$5.8k |
+| Egress | 2.28 M frames/s x 150 B = 342 MB/s x 2,592,000 s = 886 TB x ~\$0.05/GB | ~\$44k |
+| Coordination, metadata DB, indexer | flat estimate | ~\$15k |
+| **Total** | | **~\$170k/month**, about \$0.0017 per daily editor per month |
+
+Levers: presence throttling and coalescing (a quarter of frames, so a quarter of gateway and egress
+cost), WebSocket compression, shorter fine-grained history (30 → 14 days halves the op log bill),
+and snapshotting on session end so old ops can be archived.
+
+## 12. What great looks like: senior vs staff vs principal
+
+| Dimension | Senior | Staff | Principal |
+|---|---|---|---|
+| Scope / requirements | Real-time edits over WebSockets | Convergence, intention preservation, offline duration, history and permissions as explicit requirements | Ties the merge algorithm to the offline and topology requirements; states what convergence does not give (meaning) |
+| Data & storage | Save the document on every change | Op log + snapshots; revision numbers; idempotent resend | Snapshot interval derived ($N^\ast \approx 450$); history retention as the cost lever; restore as a forward op |
+| Scaling | More WebSocket servers | Shard by doc; gateways vs owners; presence throttling | Fan-out-bound sizing; ownership placement per region; section-splitting for huge docs |
+| Failure handling | Reconnect | Leases for ownership; durable before ack | Fencing by conditional append (safety) vs leases (liveness); divergence checksums |
+| Cost / operability | Server count | Monthly bill | Presence and egress as top lines; per-editor unit cost |
+| Evolution | Add features | OT now, CRDT later | Defines when to switch (local-first, P2P, days offline) and that the server stays either way |
+
+**Principal-only insights.**
+1. **One ordering point per document is the architecture**; OT vs CRDT is the merge function inside
+   it. Documents are independent, so the system shards perfectly and needs consensus only to assign
+   owners.
+2. **Safety comes from the conditional append, not the lease.** Leases expire on a paused process's
+   schedule, not yours; the epoch-checked compare-and-set on `rev` is what makes two owners harmless.
+3. **Presence is the hidden cost.** It is lossy by nature; throttling it is a capacity and egress
+   decision worth about a quarter of the connection tier.
+4. **History is the storage bill.** 13.5 TB/day of ops forces a retention policy; revisions per
+   editing session are what users actually browse.
+5. **Convergence is not correctness.** Concurrent edits converge to a document nobody intended;
+   suggestions, comments and visible cursors are the product's answer to semantic conflicts.
+
+## 13. Common mistakes and red flags
+
+- Sending whole-document saves (last writer wins on the entire doc).
+- Index-based ops with no transformation, or OT without a central order and without TP2.
+- "Use a CRDT" with no mention of metadata, tombstones or what orders storage.
+- Acking ops before they are durable; persisting every cursor move.
+- No plan for two owners after a pause or partition (no fencing).
+- Rewinding the log on restore instead of committing a new op.
+- Sizing gateways by connections alone when presence makes them fan-out-bound.
+
+## 14. Follow-up questions
+
+1. Why does OT need a central server in practice?
+   <details><summary>Answer</summary>
+
+   With a server imposing one order, transforms only need TP1 (two concurrent ops converge either
+   way). Without it, ops can be transformed along different paths and must also satisfy TP2, which
+   simple transforms violate (47 of 3,000 triples in [`replication/crdt.py`](../replication/crdt.py))
+   and correct ones are notoriously hard. Jupiter and Google Docs chose the server.
+
+   </details>
+2. When would you choose a CRDT instead?
+   <details><summary>Answer</summary>
+
+   Local-first or peer-to-peer collaboration, editing offline for days, or relays without a single
+   owner. You pay per-character metadata and tombstones (mitigated by run-length items and server
+   snapshots) and must pick a CRDT that avoids interleaving concurrently typed words.
+
+   </details>
+3. The session server pauses for 20 s in GC and its lease expires. What happens?
+   <details><summary>Answer</summary>
+
+   A new owner with epoch + 1 takes over and commits new revisions. When the old one wakes, its
+   conditional append fails (epoch mismatch or `rev` exists), it steps down, and clients that sent
+   it unacked ops resend them to the new owner, deduped by `(client, seq)`.
+
+   </details>
+4. How does a client know its op was saved?
+   <details><summary>Answer</summary>
+
+   The ack with a `rev` arrives only after the append is durable on the replicated log. Until then
+   the client shows "saving" and keeps the batch in `sent`; on reconnect it resends it, and the
+   server re-acks duplicates.
+
+   </details>
+5. Two users bold overlapping ranges while a third types at the boundary. What happens?
+   <details><summary>Answer</summary>
+
+   Formatting is a set of marks with boundaries transformed like positions; overlapping marks
+   compose (text can be bold and italic). Whether text inserted at a mark boundary inherits it is an
+   explicit rule (bold usually extends at the end, links do not), which is the problem Peritext
+   formalizes.
+
+   </details>
+6. How do comments stay attached to the right text as it is edited?
+   <details><summary>Answer</summary>
+
+   The anchor is a range with a `rev`; the owner transforms it through each op (or anchors it to
+   character ids in a CRDT). If the anchored text is deleted, the comment becomes "orphaned" and is
+   shown with the original quoted text.
+
+   </details>
+7. How does version history restore work without breaking live collaborators?
+   <details><summary>Answer</summary>
+
+   Rebuild the old revision from a snapshot plus ops, diff it against the current document, and
+   commit the diff as a normal op. Collaborators receive it like any edit; history stays
+   append-only, and the restore itself can be undone.
+
+   </details>
+8. Editors in Tokyo and New York edit one doc. Where does the owner live?
+   <details><summary>Answer</summary>
+
+   In one region: the doc's home region or where most active editors are, with handoff when the
+   active set moves. The remote editor pays the cross-region RTT for remote visibility (local echo
+   hides it for their own typing). Splitting ownership across regions would need a CRDT or
+   cross-region consensus per op.
+
+   </details>
+9. How would you detect a convergence bug in production?
+   <details><summary>Answer</summary>
+
+   Clients periodically send a hash of their document at a `rev`; the owner compares with its own.
+   A mismatch triggers a client resync and an alert with both op histories for replay in a test
+   harness, which is how you find the transform bug.
+
+   </details>
+10. A user is removed from a document while editing offline. What happens to their edits?
+    <details><summary>Answer</summary>
+
+    On reconnect the server rejects the ops (permission denied). The client keeps the text locally
+    and offers it as a suggestion request or a private copy; it never silently drops the user's work
+    or applies unauthorized changes.
+
+    </details>
+
+## 15. Real-world references
+
+- **Operational transformation:** Ellis and Gibbs, *Concurrency Control in Groupware Systems*,
+  SIGMOD 1989; Sun and Ellis, *Operational Transformation in Real-Time Group Editors*, CSCW 1998.
+- **Jupiter:** Nichols, Curtis, Dixon and Lamping, *High-Latency, Low-Bandwidth Windowing in the
+  Jupiter Collaboration System*, UIST 1995: the client-server OT protocol behind Google Docs.
+- **Google Docs:** Google Drive Blog, *What's different about the new Google Docs*, 2010 (a series
+  on collaboration and conflict resolution with OT through the server). Google Wave published an
+  OT whitepaper based on the same approach (2009–2010).
+- **CRDTs:** Shapiro, Preguiça, Baquero and Zawirski, *Conflict-free Replicated Data Types*, SSS 2011;
+  Roh et al., *Replicated abstract data types* (RGA), JPDC 2011.
+- **Yjs/YATA:** Nicolaescu et al., *Near Real-Time Peer-to-Peer Shared Editing on Extensible Data
+  Types*, GROUP 2016.
+- **Automerge:** Kleppmann and Beresford, *A Conflict-Free Replicated JSON Datatype*, IEEE TPDS 2017;
+  Kleppmann et al., *Local-first software*, Onward! 2019.
+- **Interleaving:** Kleppmann et al., *Interleaving anomalies in collaborative text editors*,
+  PaPoC 2019.
+- **Rich text:** Litt, Lim, Kleppmann and van Hardenberg, *Peritext: A CRDT for Collaborative Rich
+  Text Editing*, CSCW 2022.
+- **Figma:** Evan Wallace, *How Figma's multiplayer technology works*, Figma blog, 2019: a central
+  server, LWW per property, fractional indexes for ordering, no OT.
+- **Microsoft Fluid Framework** (open-sourced 2020): a service that stamps every op with a sequence
+  number and broadcasts it, while clients merge distributed data structures locally: the "one
+  ordering point" architecture of this doc.
+
+Related designs: [`06-chat-system.md`](06-chat-system.md) (WebSocket gateways and fan-out),
+[`11-file-sync.md`](11-file-sync.md) (offline sync and conflicts),
+[`05-news-feed.md`](05-news-feed.md) (fan-out trade-offs).

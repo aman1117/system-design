@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULES = ["estimation", "networking", "api_design",
            "storage_engines", "databases", "caching", "partitioning", "replication", "consensus",
            "messaging", "stream_processing",
-           "reliability", "observability",
+           "reliability", "observability", "security",
            "probabilistic", "search_geo", "blob_storage",
            "architecture", "principal"]
 SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "out", "node_modules"}
@@ -84,6 +84,30 @@ def strip_code(text):
     return prose, not in_fence, mermaid
 
 
+SLUGS = {}
+
+
+def heading_slugs(path):
+    """GitHub-style anchors of every heading in a markdown file (outside code fences)."""
+    if path not in SLUGS:
+        seen, out, in_fence = {}, set(), False
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                m = None if in_fence else re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
+                if m:
+                    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m.group(1))
+                    slug = re.sub(r"[^\w\- ]", "", text.strip().lower()).replace(" ", "-")
+                    n = seen.get(slug, 0)
+                    seen[slug] = n + 1
+                    out.add(slug if n == 0 else f"{slug}-{n}")
+                for a in re.findall(r"<a\s+(?:name|id)=\"([^\"]+)\"", line):
+                    out.add(a.lower())
+        SLUGS[path] = out
+    return SLUGS[path]
+
+
 def check_generic(path, text):
     prose, balanced, mermaid = strip_code(text)
     if not balanced:
@@ -97,14 +121,17 @@ def check_generic(path, text):
             problem(path, f"line {i}: placeholder '{PLACEHOLDER.search(line).group(0)}'")
         targets = LINK.findall(line) + IMG_TAG.findall(line)
         for t in targets:
-            if re.match(r"^(https?:|mailto:|#)", t):
+            if re.match(r"^(https?:|mailto:)", t):
                 continue
             rel = unquote(t.split("#")[0])
-            if not rel:
-                continue
-            full = os.path.normpath(os.path.join(os.path.dirname(path), rel))
+            full = os.path.normpath(os.path.join(os.path.dirname(path), rel)) if rel else path
             if not os.path.exists(full):
                 problem(path, f"line {i}: broken link -> {t}")
+                continue
+            if "#" in t and full.endswith(".md"):
+                frag = unquote(t.split("#", 1)[1]).lower()
+                if frag and frag not in heading_slugs(full):
+                    problem(path, f"line {i}: broken anchor -> {t}")
     for block in mermaid:
         for line in block:
             if line.strip().startswith("%%"):

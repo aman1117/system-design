@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODULES = ["estimation", "networking", "api_design",
            "storage_engines", "databases", "caching", "partitioning", "replication", "consensus",
            "messaging", "stream_processing",
-           "reliability", "observability",
+           "reliability", "observability", "security",
            "probabilistic", "search_geo", "blob_storage",
            "architecture", "principal"]
 

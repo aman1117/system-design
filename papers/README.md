@@ -1,0 +1,244 @@
+# Papers: read one core section, implement or verify it, log it
+
+The habit: **read one core section of a paper and turn it into running code or a measured
+number the same day**. Not skimming abstracts, not collecting PDFs. A paper counts as done only
+when its key mechanism runs in this repo (or a claim from it is reproduced by a simulation
+here), a check proves it right, and the session is logged at the bottom of this page.
+
+Systems papers are different from ML papers: most describe a whole system, and the part worth
+your time is usually one mechanism (a quorum rule, a compaction policy, a watermark definition)
+plus the one evaluation figure that justifies it. Read the abstract, the design section for that
+mechanism, and that figure. Skip the rest until you need it.
+
+> **How to use this page:** pick the next unchecked row, read only the part named in "What to
+> implement / verify", open the file in "Where" (✅: the module already implements it, so
+> re-derive it from the paper and compare with the code line by line) or do the exercise or
+> addition (🛠: your job), run the module's `*_check.py`, then add a line to the log in
+> section 4.
+
+## Files
+
+| File | What it is |
+|------|------------|
+| `README.md` | This page: 80 papers mapped to the code that implements them, books, further reading, and the implementation log. |
+
+---
+
+## 1. Reading list, mapped to code
+
+"Where" is the file that implements the mechanism (✅) or the exercise / addition that is your
+job (🛠). "Exercise N" is the numbered exercise in that module's README. "Your addition" means no
+exercise exists yet: write it in that module folder, standard library only, with a check in the
+module's style (a brute-force or closed-form reference, seeded trials, one negative control).
+
+What "verify" means here, from strongest to weakest:
+
+1. **Implement and check** the mechanism against a brute-force reference or an invariant.
+2. **Reproduce a number** from the paper with a simulation (a formula, a ratio, the shape of a
+   curve), and explain any gap.
+3. **Show the failure** the paper prevents: a negative control that breaks when you remove the
+   mechanism.
+
+### Foundations and time
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Lamport (1978), *Time, Clocks, and the Ordering of Events in a Distributed System*, CACM | Happened-before and logical clocks: $a \to b \Rightarrow C(a) < C(b)$, but not the converse. Then vector clocks, which recover the converse; compare both with the brute-force happened-before relation on random histories. | ✅ `replication/clocks.py` (`LamportClock`, `vc_compare`, `happens_before_matrix`) |
+| [ ] | Kulkarni, Demirbas et al. (2014), *Logical Physical Clocks*, OPODIS | Hybrid logical clocks: timestamps that stay within the clock-skew bound of physical time and still respect causality; contrast with last-writer-wins on skewed wall clocks. | ✅ `replication/clocks.py` (`HLC`, `lww_lost_writes`) |
+| [ ] | Fischer, Lynch & Paterson (1985), *Impossibility of Distributed Consensus with One Faulty Process*, JACM | No code for the proof (read the bivalence argument). Verify its practical face: with identical election timeouts Raft can split votes indefinitely; randomized timeouts make termination likely, never guaranteed. | ✅ `consensus/experiments.py` (`election_trial`, the `(150, 150)` timeout row) |
+| [ ] | Gilbert & Lynch (2002), *Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services*, SIGACT News | The theorem as one experiment: cut a 5-node cluster 2/3 and measure that the minority side refuses every write while the majority keeps committing. | ✅ `consensus/experiments.py` (`partition_timeline`) |
+| [ ] | Brewer (2012), *CAP Twelve Years Later: How the "Rules" Have Changed*, IEEE Computer | Partition mode and recovery: keep accepting writes on both sides, then merge (CRDTs) or compensate. Compare write availability of a strict quorum with a sloppy one at the same node failure rate. | ✅ `replication/crdt.py`, `replication/leaderless.py` (`write_availability`) |
+| [ ] | Abadi (2012), *Consistency Tradeoffs in Modern Distributed Database System Design*, IEEE Computer | PACELC: even without a partition you trade latency for consistency. Commit latency = RTT to the majority-th closest replica; staleness probability as a function of R, W and time. | ✅ `consensus/quorum_latency.py` (`commit_latency`), `replication/leaderless.py` (`pbs_consistency`) |
+| [ ] | Herlihy & Wing (1990), *Linearizability: A Correctness Condition for Concurrent Objects*, ACM TOPLAS | The definition (real-time order + a legal sequential history) as a checker: search for linearization points with memoization and per-key decomposition, checked against a brute-force oracle and five classic anomalies. | ✅ `consensus/linearizability.py` (`check_key`, `brute_force`, `known_bad_histories`) |
+
+### Storage engines
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Bayer & McCreight (1972), *Organization and Maintenance of Large Ordered Indexes*, Acta Informatica | B-tree insert with splits, delete with borrow/merge, the height bound, page reads per lookup through a buffer pool. | ✅ `storage_engines/btree.py` (`BPlusTree`, `height_formula`, `check_invariants`) |
+| [ ] | O'Neil, Cheng, Gawlick & O'Neil (1996), *The Log-Structured Merge-Tree (LSM-Tree)*, Acta Informatica | Buffer writes in memory, merge sorted runs to disk; measure write, read and space amplification of leveled vs size-tiered compaction. | ✅ `storage_engines/lsm.py` (`LSMTree`, `Stats`) |
+| [ ] | Chang et al. (2006), *Bigtable: A Distributed Storage System for Structured Data*, OSDI | The implementation section: a tablet is a row range that splits as it grows; a tablet server is a commit log + memtable + immutable SSTables with bloom filters + compactions. | ✅ `partitioning/rebalance.py` (`RangePartitioner`), `storage_engines/lsm.py` |
+| [ ] | Pillai et al. (2014), *All File Systems Are Not Created Equal: On the Complexity of Crafting Crash-Consistent Applications*, OSDI | Crash bugs come from missing `fsync`s and from the order of file and directory operations. Verify with a simulated disk that loses unsynced bytes and directory entries, and recovery checked after every crash point. | ✅ `storage_engines/disk.py` (`SimDisk`), `storage_engines/storage_check.py` |
+| [ ] | Athanassoulis et al. (2016), *Designing Access Methods: The RUM Conjecture*, EDBT | You can optimize two of read, update and memory overhead, not all three. Measure all three for a log, an LSM-tree and a B+tree on one workload. | ✅ `storage_engines/compare.py` |
+
+### Databases and transactions
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Selinger et al. (1979), *Access Path Selection in a Relational Database Management System*, SIGMOD | Cost-based choice between a sequential scan and an index scan from selectivity estimates, and the join methods; verify page I/O against formulas and that a rule-based planner loses. | ✅ `databases/query_plan.py` (`estimate`, `choose_plan`, `cardenas`) |
+| [ ] | Berenson, Bernstein, Gray, Melton, O'Neil & O'Neil (1995), *A Critique of ANSI SQL Isolation Levels*, SIGMOD | Phenomena P0–P3, A5A (read skew) and A5B (write skew); snapshot isolation. Reproduce the anomaly-by-level table by running scripted interleavings on six engines. | ✅ `databases/anomalies.py` (`matrix`, `documented`) |
+| [ ] | Cahill, Röhm & Fekete (2008), *Serializable Isolation for Snapshot Databases*, SIGMOD; Ports & Grittner (2012), *Serializable Snapshot Isolation in PostgreSQL*, VLDB | Track rw-antidependencies (including from range reads) and abort a pivot with an incoming and an outgoing edge; verify zero non-serializable histories against the serial-order oracle. Then Cahill's commit-order refinement. | ✅ `databases/mvcc.py` (`MVCCStore`, SERIALIZABLE); 🛠 `databases/` exercise 4 |
+| [ ] | Gray & Lamport (2006), *Consensus on Transaction Commit*, ACM TODS | Two-phase commit blocks when the coordinator dies after prepare; Paxos Commit replaces the coordinator's single decision with a replicated one. | ✅ `consensus/two_pc.py` (`blocking_demo`); 🛠 `consensus/` exercise 8 |
+| [ ] | Garcia-Molina & Salem (1987), *Sagas*, SIGMOD | A long transaction as steps with compensations; with lost messages and orchestrator crashes, every saga ends fully committed or fully compensated. | ✅ `architecture/saga.py` (`Orchestrator`, `check_invariants`) |
+| [ ] | Peng & Dabek (2010), *Large-scale Incremental Processing Using Distributed Transactions and Notifications* (Percolator), OSDI | Snapshot isolation on top of a key-value store: a timestamp oracle, a primary lock per transaction, secondary locks pointing to it, lazy cleanup of a crashed client's locks. Check it allows write skew but never a lost update. | 🛠 your addition to `databases/` (reuse `scheduler.py`'s oracle) |
+| [ ] | Thomson et al. (2012), *Calvin: Fast Distributed Transactions for Partitioned Database Systems*, SIGMOD | Agree on the order of transaction inputs first, then execute deterministically everywhere: no 2PC. Order inputs with a Raft log and check that all replicas reach the same state. | 🛠 your addition to `consensus/` (on top of `raft.py`) |
+
+### Caching
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Belady (1966), *A Study of Replacement Algorithms for a Virtual-Storage Computer*, IBM Systems Journal | The optimal offline policy (evict the key used furthest in the future): the ceiling every online policy is measured against; check it against exhaustive search on tiny traces. | ✅ `caching/policies.py` (`Belady`) |
+| [ ] | Megiddo & Modha (2003), *ARC: A Self-Tuning, Low Overhead Replacement Cache*, USENIX FAST | Recency and frequency lists with ghost lists that move the target split; scan resistance compared with LRU. | ✅ `caching/policies.py` (`ARC`) |
+| [ ] | Einziger, Friedman & Manes (2017), *TinyLFU: A Highly Efficient Cache Admission Policy*, ACM Transactions on Storage | Admission by a count-min frequency sketch with periodic halving, behind a small LRU window (W-TinyLFU); then add the doorkeeper bloom filter. | ✅ `caching/policies.py` (`WTinyLFU`); 🛠 `caching/` exercise 5 |
+| [ ] | Yang, Zhang, Qiu, Yue & Vinayak (2023), *FIFO Queues are All You Need for Cache Eviction* (S3-FIFO), SOSP | A small FIFO (10%), a main FIFO and a ghost queue: one-hit wonders leave quickly. Compare its hit ratio with LRU and W-TinyLFU on Zipf and scan-polluted traces. | ✅ `caching/policies.py` (`S3FIFO`) |
+| [ ] | Vattani, Chierichetti & Lowenstein (2015), *Optimal Probabilistic Cache Stampede Prevention*, VLDB | XFetch: recompute early when `now - delta * beta * ln(rand()) >= expiry`; verify recomputations per expiry and lead time against the closed form. | ✅ `caching/stampede.py` (`simulate` with `xfetch`, `expected_xfetch`) |
+| [ ] | Nishtala et al. (2013), *Scaling Memcache at Facebook*, USENIX NSDI | Leases: the token that stops a stale set after a delete and limits refills of a hot key. Prove with every interleaving that cache-aside can go stale and leases cannot. | ✅ `caching/races.py` (`explore`), `caching/stampede.py` (`singleflight`) |
+| [ ] | Bronson et al. (2013), *TAO: Facebook's Distributed Data Store for the Social Graph*, USENIX ATC | Objects and associations; a follower cache tier that forwards writes to a leader tier per shard, which writes through to the database and invalidates followers. Check read-after-write for the writer under random interleavings. | 🛠 your addition to `caching/` (in the style of `races.py`) |
+
+### Partitioning and replication
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Karger et al. (1997), *Consistent Hashing and Random Trees: Distributed Caching Protocols for Relieving Hot Spots on the World Wide Web*, STOC | The ring: adding a node moves about $1/n$ of the keys; virtual nodes shrink the load imbalance; exact ownership vs the theory. | ✅ `partitioning/hashing.py` (`HashRing`, `fraction_moved`, `ring_share_cv_theory`) |
+| [ ] | Thaler & Ravishankar (1998), *Using Name-Based Mappings to Increase Hit Rates*, IEEE/ACM Transactions on Networking | Rendezvous (highest random weight) hashing: no ring, minimal movement, weights, top-r replica sets. | ✅ `partitioning/hashing.py` (`Rendezvous`) |
+| [ ] | Lamping & Veach (2014), *A Fast, Minimal Memory, Consistent Hash Algorithm*, arXiv | Jump consistent hash in a few lines, $O(\ln n)$ time and no memory; verify uniformity and minimal movement when buckets are added at the end. | ✅ `partitioning/hashing.py` (`jump_hash`) |
+| [ ] | Eisenbud et al. (2016), *Maglev: A Fast and Reliable Software Network Load Balancer*, NSDI | Lookup-table population from per-backend permutations (prime table size): near-perfect balance, small disruption when a backend leaves. | ✅ `partitioning/hashing.py` (`Maglev`), `networking/lb.py` (`maglev_table`) |
+| [ ] | Mirrokni, Thorup & Zadimoghaddam (2018), *Consistent Hashing with Bounded Loads*, SODA | Cap every node at $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$ and let keys walk on; verify max/mean $\le 1+\varepsilon$ and measure the extra movement. | ✅ `networking/lb.py` (`BoundedLoadHash`); 🛠 `partitioning/` exercise 4 (on the ring) |
+| [ ] | DeCandia et al. (2007), *Dynamo: Amazon's Highly Available Key-value Store*, SOSP | The system-architecture section: preference lists on a ring, N/R/W, vector-clock siblings, sloppy quorum + hinted handoff, read repair, Merkle-tree anti-entropy. Then the same-coordinator lost update and its fix. | ✅ `replication/leaderless.py` (`Cluster`), `replication/merkle.py`; 🛠 `replication/` exercise 4 |
+| [ ] | Lakshman & Malik (2010), *Cassandra: A Decentralized Structured Storage System*, ACM SIGOPS Operating Systems Review | Failure detection: an accrual detector that outputs a suspicion level $\Phi$ from heartbeat inter-arrival times instead of a boolean; measure detection time vs false suspicions as the threshold moves. | 🛠 your addition to `replication/` (next to `leaderless.py`) |
+| [ ] | Bailis, Venkataraman, Franklin, Hellerstein & Stoica (2012), *Probabilistically Bounded Staleness for Practical Partial Quorums*, VLDB | The WARS model: the probability that a read $t$ ms after a commit sees it, for each N, R, W; simulation vs closed form. | ✅ `replication/leaderless.py` (`pbs_consistency`, `pbs_no_propagation_closed_form`) |
+| [ ] | Shapiro, Preguiça, Baquero & Zawirski (2011), *Conflict-free Replicated Data Types*, SSS | State-based CRDTs: merge is commutative, associative and idempotent. G-Counter, PN-Counter, LWW and MV registers, OR-Set; convergence under random gossip; a non-idempotent merge as the negative control. | ✅ `replication/crdt.py` |
+
+### Consensus and coordination
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Lamport (2001), *Paxos Made Simple*, ACM SIGACT News | Single-decree Paxos (prepare/promise, accept/accepted) on a lossy, reordering network; fuzz it and check that at most one value is ever chosen. Then compare messages per decision and leader handling with Raft. | 🛠 your addition to `consensus/` (reuse `Sim` and `Network` from `raft.py`) |
+| [ ] | Ongaro & Ousterhout (2014), *In Search of an Understandable Consensus Algorithm*, USENIX ATC | Figure 2 rule by rule; the election restriction and committing only entries of the current term (section 5.4) with the Figure 8 scenario; then membership changes and PreVote. | ✅ `consensus/raft.py` (`RaftNode`, `figure8_scenario`); 🛠 `consensus/` exercises 5–6 |
+| [ ] | Burrows (2006), *The Chubby Lock Service for Loosely-Coupled Distributed Systems*, OSDI | Locks are leases; a paused holder can act after expiry, so the lock service hands out sequencers that the protected resource checks. Show the lost update without fencing and its disappearance with it. | ✅ `consensus/lock.py` (`LockService`, `Storage`, `simulate`) |
+| [ ] | Hunt, Konar, Junqueira & Reed (2010), *ZooKeeper: Wait-free Coordination for Internet-scale Systems*, USENIX ATC | The lock recipe with ephemeral sequential nodes, where each waiter watches only its predecessor (no herd effect); use the node's sequence number as a fencing token. | 🛠 your addition to `consensus/` (fence with `lock.py`'s `Storage`) |
+| [ ] | Corbett et al. (2012), *Spanner: Google's Globally-Distributed Database*, OSDI | TrueTime returns an interval $[\text{earliest}, \text{latest}]$; commit wait holds a commit until its timestamp is certainly in the past. Check external consistency on skewed clocks, and that removing commit wait breaks it. | 🛠 your addition to `replication/clocks.py` |
+
+### Messaging and streaming
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Kreps, Narkhede & Rao (2011), *Kafka: a Distributed Messaging System for Log Processing*, NetDB | A partitioned append-only log with segment files and an offset index; consumers own their offsets; consumer groups own partitions. Then replication (ISR, high watermark) from the Kafka documentation and KIPs. | ✅ `messaging/log_broker.py` (`PartitionLog`, `ReplicatedPartition`), `messaging/consumer_group.py` |
+| [ ] | Dean & Ghemawat (2004), *MapReduce: Simplified Data Processing on Large Clusters*, OSDI | Map, partition, sort, combine, merge, reduce; re-execution after worker death; backup tasks for stragglers (the paper's sort ran 44% longer without them: reproduce the effect with the makespan simulation). | ✅ `stream_processing/mapreduce.py` (`run_job`, `simulate_makespan`) |
+| [ ] | Chandy & Lamport (1985), *Distributed Snapshots: Determining Global States of Distributed Systems*, ACM TOCS | The marker algorithm on FIFO channels, and why a consistent cut must record in-flight messages. Map it onto checkpoint barriers. | ✅ `stream_processing/checkpoint.py` (aligned barriers) |
+| [ ] | Akidau et al. (2013), *MillWheel: Fault-Tolerant Stream Processing at Internet Scale*, VLDB | Low watermarks (a bound on the event times still to come) and exactly-once processing by deduplicating records with unique IDs. | ✅ `stream_processing/stream.py` (`WindowOperator` watermark), `stream_processing/checkpoint.py` (idempotent sink) |
+| [ ] | Akidau et al. (2015), *The Dataflow Model*, VLDB | What / where / when / how: event-time windows (fixed, sliding, sessions), triggers (early, on-time, late), allowed lateness, accumulation modes. Then retracting mode. | ✅ `stream_processing/stream.py` (`WindowOperator`, `SessionWindows`); 🛠 `stream_processing/` exercise 6 |
+| [ ] | Carbone et al. (2015), *Lightweight Asynchronous Snapshots for Distributed Dataflows*, arXiv | Asynchronous barrier snapshotting: barriers aligned at each operator, state snapshot, replay from source offsets; exactly-once under a crash at any step. Then unaligned checkpoints. | ✅ `stream_processing/checkpoint.py` (`Job`, `exactly_once`); 🛠 `stream_processing/` exercise 5 |
+
+### Reliability and operations
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Mitzenmacher (2001), *The Power of Two Choices in Randomized Load Balancing*, IEEE TPDS | Max load $\ln \ln n / \ln 2 + O(1)$ with two choices vs about $\ln n / \ln \ln n$ with one; then P2C as a load balancer next to a slow backend. | ✅ `networking/lb_sim.py` (`balls_into_bins`, `theory_d_choice`), `networking/lb.py` (`PowerOfTwoChoices`) |
+| [ ] | Dean & Barroso (2013), *The Tail at Scale*, CACM | Fan-out amplification $1-(1-p)^n$ (1% slow leaves at fan-out 100: 63% of requests are slow); hedged requests (the paper: 99.9th percentile from 1,800 ms to 74 ms for 2% more requests) and why hedging needs a budget. | ✅ `estimation/tail.py` (`p_any_slow`, `hedged_sim`, `cluster_sim`), `reliability/resilience.py` (`simulate_hedging`) |
+| [ ] | Maurer (2015), *Fail at Scale*, ACM Queue | Controlled delay and adaptive LIFO for overloaded queues: serve the newest request when the queue is long, because the oldest has probably timed out already. Then CoDel itself. | ✅ `reliability/metastable.py` (`lifo` mitigation); 🛠 `reliability/` exercise 5 |
+| [ ] | Bronson, Aghayev, Charapko & Zhu (2021), *Metastable Failures in Distributed Systems*, HotOS | A trigger pushes the system into a state its own retries sustain after the trigger is gone; reproduce zero goodput after a 10-s spike and the mitigations that recover (no retries, retry budgets, shedding, LIFO). | ✅ `reliability/metastable.py` (`simulate`, `goodput_curve`) |
+| [ ] | Cidon et al. (2013), *Copysets: Reducing the Frequency of Data Loss in Cloud Storage*, USENIX ATC | With random 3-way placement in a large cluster, a simultaneous failure of 1% of nodes almost surely loses some data; copysets trade the frequency of loss for the size of each loss. Verify both formulas against simulation. | ✅ `estimation/availability.py` (`p_loss_copysets`), `blob_storage/durability.py` (`simultaneous_loss_prob`) |
+
+### Observability
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Sigelman et al. (2010), *Dapper, a Large-Scale Distributed Systems Tracing Infrastructure*, Google Technical Report | Trace and span IDs propagated in request headers, spans reassembled into a tree, sampling; then the critical path and tail-based sampling. | ✅ `observability/tracing.py` (`execute`, `critical_path`, `head_sample`, `tail_sample`) |
+| [ ] | Pelkonen et al. (2015), *Gorilla: A Fast, Scalable, In-Memory Time Series Database*, VLDB | Delta-of-delta timestamps and XOR-encoded floats; compare bytes per point with the paper's average of 1.37 and decode bit-exactly. | ✅ `observability/gorilla.py` (`encode`, `decode`, `bits_per_point`) |
+| [ ] | Masson, Rim & Lee (2019), *DDSketch: A Fast and Fully-Mergeable Quantile Sketch with Relative-Error Guarantees*, VLDB | Log-spaced buckets with relative error $\le \alpha$, exact merges, bucket collapsing; compare with fixed-bucket histograms and the average-of-percentiles mistake. | ✅ `observability/sketches.py` (`DDSketch`, `average_of_quantiles`) |
+
+### Probabilistic structures
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Bloom (1970), *Space/Time Trade-offs in Hash Coding with Allowable Errors*, CACM; Kirsch & Mitzenmacher (2006), *Less Hashing, Same Performance: Building a Better Bloom Filter*, ESA | FPR $\approx (1-e^{-kn/m})^k$ (10 bits/key, $k = 7$: about 0.8%), optimal $k = (m/n) \ln 2$; $k$ positions from two hashes; one hash for all $k$ as the negative control. | ✅ `probabilistic/bloom.py` (`BloomFilter`), `probabilistic/hashing.py` (`kirsch_mitzenmacher`) |
+| [ ] | Fan, Andersen, Kaminsky & Mitzenmacher (2014), *Cuckoo Filter: Practically Better Than Bloom*, CoNEXT | Partial-key cuckoo hashing with fingerprints in 4-slot buckets: deletes, about 95% occupancy, and the hazard of deleting a key that was never inserted. | ✅ `probabilistic/cuckoo.py` (`CuckooFilter`) |
+| [ ] | Cormode & Muthukrishnan (2005), *An Improved Data Stream Summary: The Count-Min Sketch and its Applications*, Journal of Algorithms | Width $e/\varepsilon$, depth $\ln(1/\delta)$, overestimate $\le \varepsilon N$ with probability $1-\delta$; conservative update; merge. | ✅ `probabilistic/cms.py` (`CountMinSketch`) |
+| [ ] | Metwally, Agrawal & El Abbadi (2005), *Efficient Computation of Frequent and Top-k Elements in Data Streams*, ICDT | Space-Saving: $m$ counters, a newcomer inherits the minimum + 1, a per-item error bound; guaranteed top-k when the bounds separate. | ✅ `probabilistic/heavy_hitters.py` (`SpaceSaving`), `partitioning/hotkeys.py` |
+| [ ] | Flajolet, Fusy, Gandouet & Meunier (2007), *HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm*, AofA | Registers of the maximum leading-zero rank, harmonic mean, small-range correction (linear counting), standard error $1.04/\sqrt{m}$, merge = register-wise max. | ✅ `probabilistic/hll.py` (`HyperLogLog`) |
+| [ ] | Heule, Nunkesser & Hall (2013), *HyperLogLog in Practice: Algorithmic Engineering of a State of The Art Cardinality Estimation Algorithm*, EDBT | 64-bit hashes (no large-range correction), a sparse representation for small sets, then higher precision while sparse. | ✅ `probabilistic/hll.py` (sparse mode); 🛠 `probabilistic/` exercise 7 |
+| [ ] | Vitter (1985), *Random Sampling with a Reservoir*, ACM TOMS | Algorithm R: a uniform sample of $k$ from a stream of unknown length; verify inclusion probabilities $k/n$ with a chi-square test, and a biased reservoir as the negative control. | ✅ `probabilistic/sampling.py` (`reservoir_sample`, `inclusion_counts`, `biased_sample`) |
+| [ ] | Broder (1997), *On the Resemblance and Containment of Documents*, SEQUENCES | MinHash: $P[\min h(A) = \min h(B)] = J(A, B)$; banding into an LSH index and the S-curve $1-(1-s^r)^b$. | ✅ `probabilistic/minhash.py` (`MinHash`, `LSHIndex`, `candidate_probability`) |
+| [ ] | Charikar (2002), *Similarity Estimation Techniques from Rounding Algorithms*, STOC; Manku, Jain & Das Sarma (2007), *Detecting Near-Duplicates for Web Crawling*, WWW | SimHash fingerprints whose Hamming distance tracks cosine similarity; then the permuted-table index that finds every fingerprint within distance 3. | ✅ `probabilistic/minhash.py` (`simhash`, `hamming`); 🛠 `probabilistic/` exercise 8 |
+
+### Search and geo
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Brin & Page (1998), *The Anatomy of a Large-Scale Hypertextual Web Search Engine*, WWW7 | PageRank by power iteration with damping 0.85 and dangling nodes; check against an exact linear solve on small graphs and measure iterations to converge. | 🛠 your addition to `search_geo/` |
+| [ ] | Robertson & Zaragoza (2009), *The Probabilistic Relevance Framework: BM25 and Beyond*, Foundations and Trends in Information Retrieval | BM25 term saturation ($k_1$) and length normalization ($b$); local vs global IDF across shards. | ✅ `search_geo/inverted_index.py` (`bm25_term`), `search_geo/distributed_search.py` (`global_stats`) |
+| [ ] | Broder, Carmel, Herscovici, Soffer & Zien (2003), *Efficient Query Evaluation using a Two-Level Retrieval Process*, CIKM | WAND: per-term score upper bounds let you skip documents that cannot enter the top k; verify identical results to exhaustive scoring. Then block-max WAND. | ✅ `search_geo/inverted_index.py` (`InvertedIndex.top_k_wand`); 🛠 `search_geo/` exercise 5 |
+| [ ] | Finkel & Bentley (1974), *Quad Trees: A Data Structure for Retrieval on Composite Keys*, Acta Informatica | Split a cell into four on overflow; range and radius queries, best-first k-nearest; compare points examined with a geohash 3x3 search on clustered points. | ✅ `search_geo/quadtree.py` (`QuadTree`) |
+
+### Blob storage
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Reed & Solomon (1960), *Polynomial Codes over Certain Finite Fields*, Journal of SIAM | Arithmetic in GF(256), a systematic Cauchy or Vandermonde generator, decoding from any $k$ of $n$ shards; verify every loss pattern of RS(4,2), RS(6,3) and RS(10,4). | ✅ `blob_storage/gf256.py`, `blob_storage/reed_solomon.py` (`ReedSolomon`) |
+| [ ] | Huang et al. (2012), *Erasure Coding in Windows Azure Storage*, USENIX ATC | Local Reconstruction Codes: LRC(12,2,2) at 1.33x overhead repairs a single loss from 6 shards instead of 12; count the recoverable 4-loss patterns. | ✅ `blob_storage/reed_solomon.py` (`LRC`, `local_repair`); 🛠 `blob_storage/` exercise 4 |
+| [ ] | Ghemawat, Gobioff & Leung (2003), *The Google File System*, SOSP | A single metadata master, 64 MB chunks on chunkservers, 3 replicas, a lease that makes one replica the primary for mutations, re-replication ordered by how many replicas a chunk has lost. Check that no acknowledged append is lost when a chunkserver dies. | 🛠 your addition to `blob_storage/` |
+| [ ] | Beaver, Kumar, Li, Sobel & Vajgel (2010), *Finding a Needle in Haystack: Facebook's Photo Storage*, OSDI | Pack small objects into append-only volumes with an in-memory index, so a read costs one disk operation; deletes as flags, then compaction. | 🛠 `blob_storage/` exercise 5 |
+| [ ] | Muralidhar et al. (2014), *f4: Facebook's Warm BLOB Storage System*, OSDI | RS(10,4) within a cell (1.4x), plus the XOR of two regions' blocks stored in a third (1.4 x 1.5 = 2.1x effective replication). Verify all 1,001 four-loss patterns of RS(10,4); add the cross-region XOR. | ✅ `blob_storage/reed_solomon.py`; 🛠 your addition (XOR geo-replication) |
+| [ ] | Xia et al. (2016), *FastCDC: a Fast and Efficient Content-Defined Chunking Approach for Data Deduplication*, USENIX ATC | Gear rolling hash, cut-point skipping, normalized chunking; an insert shifts only nearby chunk boundaries, unlike fixed-size chunks. | ✅ `blob_storage/chunking.py` (`fastcdc_chunks`, `dedup_stats`) |
+
+### Architecture
+
+| Done | Paper | What to implement / verify | Where |
+|------|-------|----------------------------|-------|
+| [ ] | Verbitski et al. (2017), *Amazon Aurora: Design Considerations for High Throughput Cloud-Native Relational Databases*, SIGMOD | "The log is the database": ship only redo records to storage. Verify the quorum design: 6 copies over 3 AZs, write quorum 4/6 and read quorum 3/6; writes survive losing an AZ, reads survive an AZ plus one more node. | ✅ `estimation/availability.py` (`k_of_n`, `brute_force`) |
+| [ ] | Elhemali et al. (2022), *Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service*, USENIX ATC | Partitions that split for consumption, not only for size; admission control with token buckets. Implement load-based splitting and show where a single hot key defeats it. | 🛠 `partitioning/` exercise 8 |
+| [ ] | Bornholt et al. (2021), *Using Lightweight Formal Methods to Validate a Key-Value Storage Node in Amazon S3*, SOSP | The method, not the store: executable reference models, property-based tests over random operation sequences, crash-consistency checks at every crash point. Compare with how this repo checks its engines. | ✅ `storage_engines/storage_check.py` (engines vs `dict`, simulated power cuts) |
+| [ ] | Verma et al. (2015), *Large-scale Cluster Management at Google with Borg*, EuroSys | Cells, priorities and quota, bin-packing; the cell-compaction method (the smallest cell a workload still fits in) to compare scheduling policies. | 🛠 your addition to `principal/capacity.py` |
+
+That is 80 papers in 77 rows: 65 rows point to a ✅ implementation to re-derive and compare,
+26 to a 🛠 job (14 rows have both). Every 🛠 row ends with a check you write, including its
+negative control.
+
+### A suggested order
+
+Follow the modules: after finishing a module, do its ✅ rows (fast: the code exists, you are
+checking your understanding against the paper), then one 🛠 row. Two rows a week is a pace you
+can keep for a year. The first twelve weeks:
+
+| Weeks | Rows | Why this order |
+|-------|------|----------------|
+| 1–2 | Lamport 1978, Herlihy & Wing, FLP, Gilbert & Lynch, Abadi | The vocabulary every later paper uses: happened-before, linearizability, impossibility, CAP and PACELC. |
+| 3–4 | Bayer & McCreight, O'Neil, Bigtable, Berenson, Cahill / Ports | How one node stores bytes and isolates transactions. |
+| 5–6 | Karger, Dynamo, Bailis, Shapiro, Ongaro & Ousterhout, Chubby | How many nodes split, copy and agree. |
+| 7–8 | Kafka, MapReduce, Chandy & Lamport, Dataflow, Carbone | Logs and streams. |
+| 9–10 | Memcache, TinyLFU, Tail at Scale, Metastable failures, Dapper, Gorilla | Staying fast and up, and seeing inside. |
+| 11–12 | Bloom, HyperLogLog, Count-Min, Reed & Solomon, f4, Aurora, DynamoDB | Building blocks and the production systems that combine them. |
+
+---
+
+## 2. Books and long-form
+
+Read papers for mechanisms; read these for the map that connects them.
+
+| Book / series | What to read when |
+|---------------|-------------------|
+| Martin Kleppmann, *Designing Data-Intensive Applications*, O'Reilly, 2017 | Alongside Part 2: chapter 3 (storage), 5 (replication), 6 (partitioning), 7 (transactions), 8–9 (the trouble with distributed systems, consistency and consensus); chapters 10–11 before `stream_processing/`. The best single book for this repo. |
+| Betsy Beyer et al. (eds.), *Site Reliability Engineering*, O'Reilly, 2016 (free at [sre.google/books](https://sre.google/books/)) | With `reliability/` and `observability/`: "Handling Overload", "Addressing Cascading Failures", "Monitoring Distributed Systems", "Postmortem Culture". |
+| Betsy Beyer et al. (eds.), *The Site Reliability Workbook*, O'Reilly, 2018 (same site) | With the SLO sections of `observability/`: "Implementing SLOs" and "Alerting on SLOs" are the source of the multi-window burn-rate alerts in `observability/slo.py`. |
+| Alex Petrov, *Database Internals*, O'Reilly, 2019 | Part I with `storage_engines/` (B-tree variants, LSM-trees, recovery); Part II with `replication/` and `consensus/` when you want the algorithms in more depth. |
+| Roberto Vitillo, *Understanding Distributed Systems*, 2021 | A short, practical tour of communication, coordination, scalability and resiliency: read it first if DDIA feels long, or as a review in the week before interviews. |
+| Amazon Builders' Library ([aws.amazon.com/builders-library](https://aws.amazon.com/builders-library/)) | One article as you reach each module: timeouts, retries and backoff with jitter; load shedding; shuffle sharding; static stability; caching challenges; insurmountable queue backlogs. Short, production-tested, full of the "why". |
+
+## 3. Further reading (blogs, theses, analyses)
+
+Not papers, but each one changed how practitioners build systems. Same rule: implement or
+verify, then log it.
+
+| Done | Reading | What to implement / verify | Where |
+|------|---------|----------------------------|-------|
+| [ ] | Martin Kleppmann (2016), *How to do distributed locking* (blog) | A GC pause outlives the lease and the paused client writes anyway: reproduce it, fix it with fencing tokens, and explain why timing assumptions make Redlock unsafe for correctness. | ✅ `consensus/lock.py` (`gc_pause_story`) |
+| [ ] | Diego Ongaro (2014), *Consensus: Bridging Theory and Practice*, Stanford PhD thesis | ReadIndex and lease-based reads; single-server membership changes. | ✅ `consensus/raft.py` (read modes `readindex`, `lease`); 🛠 `consensus/` exercise 5 |
+| [ ] | Jay Kreps (2013), *The Log: What every software engineer should know about real-time data's unifying abstraction* (LinkedIn Engineering) | The log as the source of truth and tables as its materialized views; build a read model from an event log and replay it. | ✅ `architecture/event_sourcing.py` (`BalanceProjection`, `replay_cost`) |
+| [ ] | Marc Brooker (2015), *Exponential Backoff And Jitter* (AWS Architecture Blog) | Full jitter vs equal jitter vs none on a contended resource: total calls and completion time. | ✅ `reliability/resilience.py` (`backoff`, `simulate_contention`) |
+| [ ] | Pat Helland (2007), *Life beyond Distributed Transactions: an Apostate's Opinion*, CIDR | Entities as the unit of atomicity, idempotent messages between them, workflows instead of distributed transactions. | ✅ `architecture/saga.py`, `api_design/idempotency.py` |
+| [ ] | Jepsen analyses ([jepsen.io/analyses](https://jepsen.io/analyses)) | Read one analysis a month; reproduce its anomaly class with this repo's checkers. | ✅ `consensus/linearizability.py`, `databases/scheduler.py` (`find_serial_order`) |
+
+The case studies in every module and in [`../case_studies/`](../case_studies/) cite the
+engineering blogs and postmortems behind each concept; this page sticks to papers.
+
+---
+
+## 4. Implementation log
+
+One line per session. Keep it honest: what you implemented, how you checked it, what confused
+you. A row without a check is a reading note, not a done paper.
+
+| Date | Paper / section | Code (file:function) | Check (how verified) | Notes / open questions |
+|------|-----------------|----------------------|----------------------|------------------------|
+| YYYY-MM-DD | | | | |

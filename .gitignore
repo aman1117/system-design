@@ -11,3 +11,4 @@ venv/
 node_modules/
 # runtime outputs of the module scripts (logs, data files, temp stores)
 */out/
+tools/.cache/
