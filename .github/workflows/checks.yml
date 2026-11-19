@@ -7,26 +7,27 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    # The official python image pins the interpreter independently of the runner OS
+    # (setup-python has no 3.9 build for newer Ubuntu runners).
+    container: python:${{ matrix.python-version }}-slim
     strategy:
+      fail-fast: false
       matrix:
         # 3.9 is the oldest supported version; 3.11 is the recommended one in the README.
         python-version: ["3.9", "3.11"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
+      - uses: actions/checkout@v5
       - name: Run every module's check and the docs check (standard library only)
         run: python run_checks.py
 
   mermaid:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "20"
       - name: Parse every Mermaid diagram with the real Mermaid parser
@@ -35,8 +36,8 @@ jobs:
   build-mode:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
       - name: Prove every build-mode target is graded (blank it -> its module's check fails)
