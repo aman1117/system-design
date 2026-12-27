@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 722.45 398" width="963.27" height="530.67" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="38.18" y="22.52" width="676.82" height="337.82"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="722.45" height="398" fill="#ffffff"/>
+<path d="M39.18 23.52L39.18 359.34" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M138.42 23.52L138.42 359.34" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M237.66 23.52L237.66 359.34" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M336.89 23.52L336.89 359.34" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M436.13 23.52L436.13 359.34" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M535.37 23.52L535.37 359.34" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M634.61 23.52L634.61 359.34" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 333.51L714 333.51" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 281.84L714 281.84" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 230.18L714 230.18" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 178.51L714 178.51" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 126.85L714 126.85" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 75.18L714 75.18" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 23.52L714 23.52" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<path d="M39.18 204.35L714 204.35" fill="none" stroke="gray" stroke-width="1" stroke-linejoin="round" stroke-dasharray="3.7 1.6"/>
+</g>
+<path d="M39.18 23.52L39.18 359.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M39.18 359.34L714 359.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M39.18 359.34L39.18 362.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="39.18" y="373.34" font-size="10" fill="#1a1a1a" text-anchor="middle">1.0</text>
+<path d="M138.42 359.34L138.42 362.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="138.42" y="373.34" font-size="10" fill="#1a1a1a" text-anchor="middle">1.5</text>
+<path d="M237.66 359.34L237.66 362.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="237.66" y="373.34" font-size="10" fill="#1a1a1a" text-anchor="middle">2.0</text>
+<path d="M336.89 359.34L336.89 362.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="336.89" y="373.34" font-size="10" fill="#1a1a1a" text-anchor="middle">2.5</text>
+<path d="M436.13 359.34L436.13 362.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="436.13" y="373.34" font-size="10" fill="#1a1a1a" text-anchor="middle">3.0</text>
+<path d="M535.37 359.34L535.37 362.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="535.37" y="373.34" font-size="10" fill="#1a1a1a" text-anchor="middle">3.5</text>
+<path d="M634.61 359.34L634.61 362.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="634.61" y="373.34" font-size="10" fill="#1a1a1a" text-anchor="middle">4.0</text>
+<text x="376.59" y="387.69" font-size="11" fill="#1a1a1a" text-anchor="middle">storage overhead (bytes stored per byte of data)</text>
+<path d="M39.18 333.51L35.68 333.51" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="336.21" font-size="10" fill="#1a1a1a" text-anchor="end">6</text>
+<path d="M39.18 281.84L35.68 281.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="284.54" font-size="10" fill="#1a1a1a" text-anchor="end">8</text>
+<path d="M39.18 230.18L35.68 230.18" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="232.88" font-size="10" fill="#1a1a1a" text-anchor="end">10</text>
+<path d="M39.18 178.51L35.68 178.51" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="181.21" font-size="10" fill="#1a1a1a" text-anchor="end">12</text>
+<path d="M39.18 126.85L35.68 126.85" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="129.55" font-size="10" fill="#1a1a1a" text-anchor="end">14</text>
+<path d="M39.18 75.18L35.68 75.18" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="77.88" font-size="10" fill="#1a1a1a" text-anchor="end">16</text>
+<path d="M39.18 23.52L35.68 23.52" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="26.22" font-size="10" fill="#1a1a1a" text-anchor="end">18</text>
+<text x="11.28" y="194.4" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 191.43)">durability (nines per stripe-year)</text>
+<g clip-path="url(#c0)">
+<circle cx="237.66" cy="326.98" r="5" fill="#d62728"/>
+</g>
+<text x="247.66" y="324.01" font-size="9" fill="#1a1a1a">2x replication</text>
+<text x="247.66" y="334.81" font-size="9" fill="#1a1a1a">6.3 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="436.13" cy="206" r="5" fill="#d62728"/>
+</g>
+<text x="436.13" y="221.75" font-size="9" fill="#1a1a1a" text-anchor="middle">3x replication</text>
+<text x="436.13" y="232.55" font-size="9" fill="#1a1a1a" text-anchor="middle">10.9 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="634.61" cy="83.7" r="5" fill="#d62728"/>
+</g>
+<text x="644.61" y="80.73" font-size="9" fill="#1a1a1a">4x replication</text>
+<text x="644.61" y="91.53" font-size="9" fill="#1a1a1a">15.7 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="138.42" cy="239.61" r="5" fill="#1f77b4"/>
+</g>
+<text x="148.42" y="236.64" font-size="9" fill="#1a1a1a">RS(4,2)</text>
+<text x="148.42" y="247.44" font-size="9" fill="#1a1a1a">9.6 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="138.42" cy="137.96" r="5" fill="#1f77b4"/>
+</g>
+<text x="148.42" y="134.99" font-size="9" fill="#1a1a1a">RS(6,3)</text>
+<text x="148.42" y="145.79" font-size="9" fill="#1a1a1a">13.6 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="118.57" cy="45.96" r="5" fill="#1f77b4"/>
+</g>
+<text x="128.57" y="42.99" font-size="9" fill="#1a1a1a">RS(10,4)</text>
+<text x="128.57" y="53.79" font-size="9" fill="#1a1a1a">17.1 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="105.34" cy="54.71" r="5" fill="#1f77b4"/>
+</g>
+<text x="95.34" y="51.74" font-size="9" fill="#1a1a1a" text-anchor="end">RS(12,4)</text>
+<text x="95.34" y="62.54" font-size="9" fill="#1a1a1a" text-anchor="end">16.8 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="74.21" cy="178.9" r="5" fill="#1f77b4"/>
+</g>
+<text x="84.21" y="175.93" font-size="9" fill="#1a1a1a">RS(17,3)</text>
+<text x="84.21" y="186.73" font-size="9" fill="#1a1a1a">12.0 nines</text>
+<g clip-path="url(#c0)">
+<circle cx="105.34" cy="145.74" r="5" fill="#2ca02c"/>
+</g>
+<text x="95.34" y="142.77" font-size="9" fill="#1a1a1a" text-anchor="end">LRC(12,2,2)</text>
+<text x="95.34" y="153.57" font-size="9" fill="#1a1a1a" text-anchor="end">13.3 nines</text>
+<text x="555.22" y="199.18" font-size="9.5" fill="#555555">11 nines</text>
+<text x="376.59" y="15" font-size="12" fill="#1a1a1a" text-anchor="middle">Overhead vs durability: Markov model, disk AFR 2%, MTTR 6 h for every scheme, independent failures</text>
+<rect x="628.61" y="307.55" width="79.39" height="45.79" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<circle cx="643.81" cy="317.33" r="4" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<text x="659.48" y="319.9" font-size="9.5" fill="#1a1a1a">replication</text>
+<circle cx="643.81" cy="330.44" r="4" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<text x="659.48" y="333.01" font-size="9.5" fill="#1a1a1a">RS</text>
+<circle cx="643.81" cy="343.56" r="4" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<text x="659.48" y="346.12" font-size="9.5" fill="#1a1a1a">LRC</text>
+</svg>

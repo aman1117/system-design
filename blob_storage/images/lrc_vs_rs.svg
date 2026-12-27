@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 866.45 333.2" width="1155.27" height="444.27" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="43.74" y="23.48" width="385.04" height="272.06"/></clipPath>
+<clipPath id="c1"><rect x="473.96" y="23.48" width="385.04" height="272.06"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="866.45" height="333.2" fill="#ffffff"/>
+<path d="M44.74 294.54L427.78 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 251.33L427.78 251.33" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 208.12L427.78 208.12" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 164.91L427.78 164.91" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 121.7L427.78 121.7" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 78.49L427.78 78.49" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="62.15" y="78.49" width="27.8" height="216.05" fill="#1f77b4"/>
+<rect x="135.31" y="78.49" width="27.8" height="216.05" fill="#1f77b4"/>
+<rect x="208.46" y="78.49" width="27.8" height="216.05" fill="#1f77b4"/>
+<rect x="281.62" y="78.49" width="27.8" height="216.05" fill="#1f77b4"/>
+<rect x="354.77" y="294.54" width="27.8" height="0" fill="#1f77b4"/>
+<rect x="89.95" y="78.49" width="27.8" height="216.05" fill="#ff7f0e"/>
+<rect x="163.1" y="78.49" width="27.8" height="216.05" fill="#ff7f0e"/>
+<rect x="236.26" y="78.49" width="27.8" height="216.05" fill="#ff7f0e"/>
+<rect x="309.42" y="108.41" width="27.8" height="186.13" fill="#ff7f0e"/>
+<rect x="382.57" y="294.54" width="27.8" height="0" fill="#ff7f0e"/>
+</g>
+<path d="M44.74 24.48L44.74 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M44.74 294.54L427.78 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M89.95 294.54L89.95 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="89.95" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">1</text>
+<path d="M163.1 294.54L163.1 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="163.1" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">2</text>
+<path d="M236.26 294.54L236.26 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="236.26" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">3</text>
+<path d="M309.42 294.54L309.42 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="309.42" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">4</text>
+<path d="M382.57 294.54L382.57 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="382.57" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">5</text>
+<text x="236.26" y="322.89" font-size="11" fill="#1a1a1a" text-anchor="middle">shards lost at the same time (of 16)</text>
+<path d="M44.74 294.54L41.24 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="297.24" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M44.74 251.33L41.24 251.33" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="254.03" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M44.74 208.12L41.24 208.12" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="210.82" font-size="10" fill="#1a1a1a" text-anchor="end">40</text>
+<path d="M44.74 164.91L41.24 164.91" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="167.61" font-size="10" fill="#1a1a1a" text-anchor="end">60</text>
+<path d="M44.74 121.7L41.24 121.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="124.4" font-size="10" fill="#1a1a1a" text-anchor="end">80</text>
+<path d="M44.74 78.49L41.24 78.49" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="81.19" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<text x="11.28" y="162.48" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 159.51)">loss patterns that are recoverable (%)</text>
+<text x="76.05" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">100.0</text>
+<text x="149.21" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">100.0</text>
+<text x="222.36" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">100.0</text>
+<text x="295.52" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">100.0</text>
+<text x="368.67" y="289.65" font-size="9" fill="#1a1a1a" text-anchor="middle">0.0</text>
+<text x="103.85" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">100.0</text>
+<text x="177" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">100.0</text>
+<text x="250.16" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">100.0</text>
+<text x="323.31" y="103.52" font-size="9" fill="#1a1a1a" text-anchor="middle">86.2</text>
+<text x="396.47" y="289.65" font-size="9" fill="#1a1a1a" text-anchor="middle">0.0</text>
+<text x="236.26" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Both store 1.33x: RS(12,4) is MDS, LRC(12,2,2) is not</text>
+<rect x="153.39" y="30.48" width="165.75" height="19.57" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="158.61" y="36.84" width="19.95" height="6.84" fill="#1f77b4"/>
+<text x="184.26" y="42.83" font-size="9.5" fill="#1a1a1a">RS(12,4)</text>
+<rect x="236.52" y="36.84" width="19.95" height="6.84" fill="#ff7f0e"/>
+<text x="262.17" y="42.83" font-size="9.5" fill="#1a1a1a">LRC(12,2,2)</text>
+<path d="M474.96 294.54L858 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M474.96 258.53L858 258.53" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M474.96 222.52L858 222.52" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M474.96 186.52L858 186.52" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M474.96 150.51L858 150.51" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M474.96 114.5L858 114.5" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M474.96 78.49L858 78.49" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M474.96 42.48L858 42.48" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c1)">
+<rect x="492.37" y="78.49" width="47.94" height="216.05" fill="#1f77b4"/>
+<rect x="618.54" y="78.49" width="47.94" height="216.05" fill="#1f77b4"/>
+<rect x="744.7" y="78.49" width="47.94" height="216.05" fill="#1f77b4"/>
+<rect x="540.31" y="186.52" width="47.94" height="108.02" fill="#ff7f0e"/>
+<rect x="666.48" y="186.52" width="47.94" height="108.02" fill="#ff7f0e"/>
+<rect x="792.65" y="78.49" width="47.94" height="216.05" fill="#ff7f0e"/>
+</g>
+<path d="M474.96 24.48L474.96 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M474.96 294.54L858 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M540.31 294.54L540.31 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="540.31" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">lost data shard</text>
+<path d="M666.48 294.54L666.48 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="666.48" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">lost local parity</text>
+<path d="M792.65 294.54L792.65 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="792.65" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">lost global parity</text>
+<path d="M474.96 294.54L471.46 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="297.24" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M474.96 258.53L471.46 258.53" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="261.23" font-size="10" fill="#1a1a1a" text-anchor="end">2</text>
+<path d="M474.96 222.52L471.46 222.52" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="225.22" font-size="10" fill="#1a1a1a" text-anchor="end">4</text>
+<path d="M474.96 186.52L471.46 186.52" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="189.22" font-size="10" fill="#1a1a1a" text-anchor="end">6</text>
+<path d="M474.96 150.51L471.46 150.51" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="153.21" font-size="10" fill="#1a1a1a" text-anchor="end">8</text>
+<path d="M474.96 114.5L471.46 114.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="117.2" font-size="10" fill="#1a1a1a" text-anchor="end">10</text>
+<path d="M474.96 78.49L471.46 78.49" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="81.19" font-size="10" fill="#1a1a1a" text-anchor="end">12</text>
+<path d="M474.96 42.48L471.46 42.48" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="45.18" font-size="10" fill="#1a1a1a" text-anchor="end">14</text>
+<text x="447.06" y="162.48" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 447.06 159.51)">shards read to rebuild one lost shard</text>
+<text x="516.34" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">12</text>
+<text x="642.51" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">12</text>
+<text x="768.67" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">12</text>
+<text x="564.29" y="181.63" font-size="9" fill="#1a1a1a" text-anchor="middle">6</text>
+<text x="690.45" y="181.63" font-size="9" fill="#1a1a1a" text-anchor="middle">6</text>
+<text x="816.62" y="73.6" font-size="9" fill="#1a1a1a" text-anchor="middle">12</text>
+<text x="666.48" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Single-failure repair cost (the common case)</text>
+<rect x="583.61" y="30.48" width="165.75" height="19.57" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="588.83" y="36.84" width="19.95" height="6.84" fill="#1f77b4"/>
+<text x="614.48" y="42.83" font-size="9.5" fill="#1a1a1a">RS(12,4)</text>
+<rect x="666.74" y="36.84" width="19.95" height="6.84" fill="#ff7f0e"/>
+<text x="692.39" y="42.83" font-size="9.5" fill="#1a1a1a">LRC(12,2,2)</text>
+</svg>

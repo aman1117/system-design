@@ -26,35 +26,37 @@ Markov-chain math behind "11 nines". No S3 SDK, no ISA-L, no zfec: you see every
 
 | File | What it teaches |
 |------|-----------------|
-| `gf256.py` | GF(256): log/exp tables over the primitive polynomial `0x11d`, `mul`/`div`/`inv`/`power`, the reference `mul_slow`, matrices (`mat_mul`, Gauss-Jordan `mat_inv`, `rank`, `vandermonde`, `cauchy`), whole-shard `mul_bytes` via `bytes.translate`. |
-| `reed_solomon.py` | `LinearCode` (encode = generator × data, decode = invert k surviving rows, `recoverable` = rank test), `ReedSolomon(k, m, kind)` (Cauchy, systematic Vandermonde, the non-MDS *naive* one), `LRC(k, l, r)` with `local_repair`, `split`/`join`, `recoverable_fraction`. |
-| `chunking.py` | `fixed_chunks`, `gear_chunks` (Gear rolling hash), `fastcdc_chunks` (cut-point skipping, normalized chunking), `rabin_chunks` (48-byte window), a text corpus, `edit` and `dedup_stats`. |
-| `durability.py` | `Scheme`, exact `mttdl` of the failure/repair Markov chain (rational arithmetic), closed-form `mttdl_approx`, `annual_loss`/`nines`, Monte-Carlo `simulate_mttdl`, `mttr_hours`, `simultaneous_loss_prob` (random vs copyset placement), and zone placement: `az_cap`, `az_extra_failures` vs `brute_az_extra_failures`, `cross_az_repair_reads`, `degraded_read_amplification`, `cross_az_read_fraction`. |
-| `object_store.py` | `DataNode` (can `fail()`, have an `outage()` or `corrupt()`), `ChunkStore` (SHA-256 content addressing, RS(4,2) shards placed by rendezvous hashing, optional `zones` with a per-AZ shard cap, `zone_outage`, cross-AZ repair accounting and `read_data_shard` for degraded range reads, CRC32 per shard, end-to-end verify, `scrub`, `repair`, refcounts, grace-period `gc`), `ObjectStore` (buckets, flat keys, `put_object` = `stage` + `commit`, range `get_object`, `list_objects` with delimiter, versioning, `If-None-Match`, multipart upload, presigned URLs, lifecycle), and the S3 tier price table `TIERS`. |
-| `blob_check.py` | 40 checks in ~7 s: GF(256) exhaustively, RS any-k-of-n exhaustively for RS(4,2)/RS(6,3) and all 1,001 patterns of RS(10,4), LRC's 86%, CDC resynchronisation, dedup/refcount/GC against mark-and-sweep, multipart, node loss, bit rot, the GC race, presigned URLs, Markov vs closed form vs Monte Carlo, AZ-aware placement, AZ-loss margin vs brute force, cross-AZ repair and degraded reads; negative controls for naive RS, fixed chunking, GC without a grace period and zone-blind placement. |
-| `rs_visual.py` | Terminal walkthrough: 23 bytes into 4 data shards, the 6x4 generator, one parity byte by hand, two nodes die, invert the 4x4 survivor matrix, rebuild byte by byte, a third loss fails cleanly. |
-| `make_figures.py` → `images/` | Draws the 8 figures in this README from the code above (~40 s). |
+| `gf256.hpp` | GF(256): log/exp tables over the primitive polynomial `0x11d`, `mul`/`div`/`inv`/`power`, the reference `mul_slow`, matrices (`mat_mul`, Gauss-Jordan `mat_inv`, `rank`, `vandermonde`, `cauchy`), whole shards (`mul_bytes`, `dot_shards`) with one table lookup per byte. |
+| `reed_solomon.hpp` | `LinearCode` (encode = generator × data, decode = invert k surviving rows, `recoverable` = rank test), `ReedSolomon(k, m, kind)` (Cauchy, systematic Vandermonde, the non-MDS *naive* one), `LRC(k, l, r)` with `local_repair`, `split`/`join`, `recoverable_fraction`. |
+| `chunking.hpp` | `fixed_chunks`, `gear_chunks` (Gear rolling hash), `fastcdc_chunks` (cut-point skipping, normalized chunking), `rabin_chunks` (48-byte window), a text corpus, `edit` and `dedup_stats`. |
+| `durability.hpp` | `Scheme`, exact `mttdl` of the failure/repair Markov chain (a recursion that only adds positive numbers, so it loses no digits), closed-form `mttdl_approx`, `annual_loss`/`nines`, Monte-Carlo `simulate_mttdl`, `mttr_hours`, `simultaneous_loss_prob` (random vs copyset placement), and zone placement: `az_cap`, `az_extra_failures` vs `brute_az_extra_failures`, `cross_az_repair_reads`, `degraded_read_amplification`, `cross_az_read_fraction`. |
+| `object_store.hpp` | `DataNode` (can `fail()`, have an `outage()` or `corrupt()`), `ChunkStore` (SHA-256 content addressing, RS(4,2) shards placed by rendezvous hashing, optional `zones` with a per-AZ shard cap, `zone_outage`, cross-AZ repair accounting and `read_data_shard` for degraded range reads, CRC32 per shard, end-to-end verify, `scrub`, `repair`, refcounts, grace-period `gc`), `ObjectStore` (buckets, flat keys, `put_object` = `stage` + `commit`, range `get_object`, `list_objects` with delimiter, versioning, `If-None-Match`, multipart upload, presigned URLs, lifecycle), and the S3 tier price table `TIERS`. |
+| `gf256.cpp`, `reed_solomon.cpp`, `chunking.cpp`, `durability.cpp`, `object_store.cpp` | One small program per header. It runs the code above and prints the numbers quoted in this README. |
+| `blob_check.cpp` | 40 checks in under a second: GF(256) exhaustively, RS any-k-of-n exhaustively for RS(4,2)/RS(6,3) and all 1,001 patterns of RS(10,4), LRC's 86%, CDC resynchronisation, dedup/refcount/GC against mark-and-sweep, multipart, node loss, bit rot, the GC race, presigned URLs, Markov vs closed form vs Monte Carlo, AZ-aware placement, AZ-loss margin vs brute force, cross-AZ repair and degraded reads; negative controls for naive RS, fixed chunking, GC without a grace period and zone-blind placement. |
+| `rs_visual.cpp` | Terminal walkthrough: 23 bytes into 4 data shards, the 6x4 generator, one parity byte by hand, two nodes die, invert the 4x4 survivor matrix, rebuild byte by byte, a third loss fails cleanly. |
+| `make_figures.cpp` → `images/` | Draws the 8 figures in this README from the code above (~2 s). |
 
 ### Suggested order
 
 1. Read sections 1–3 (why objects, the architecture, what durability means). Run
-   `python blob_storage/durability.py` (~1 s) and find "11 nines" in its table.
-2. Read section 4, run `python blob_storage/gf256.py` and read `gf256.py` top to bottom
-   (about 230 lines).
-3. Run `python blob_storage/rs_visual.py` and press Enter through the 8 steps; then read
-   section 5 and `reed_solomon.py`. Run `python blob_storage/reed_solomon.py` (~2 s).
-4. Read section 6 (LRC). Re-run `reed_solomon.py` and look at the LRC lines at the bottom.
-5. Read sections 7–8, run `python blob_storage/chunking.py` (~12 s) and compare the fixed and
-   CDC columns.
-6. Read sections 9–11 with `object_store.py` open; run `python blob_storage/object_store.py`
-   (~1 s).
-7. Run `python blob_storage/blob_check.py` (~7 s): every claim so far, checked.
+   `./run blob_storage/durability` and see which schemes in its first table reach 11 nines.
+2. Read section 4, run `./run blob_storage/gf256` and read `gf256.hpp` top to bottom
+   (about 260 lines).
+3. Run `./run blob_storage/rs_visual` and press Enter through the 8 steps; then read
+   section 5 and `reed_solomon.hpp`. Run `./run blob_storage/reed_solomon`.
+4. Read section 6 (LRC). Run `./run blob_storage/reed_solomon` again and look at the LRC
+   lines at the bottom.
+5. Read sections 7–8, run `./run blob_storage/chunking` and compare the fixed and CDC
+   columns.
+6. Read sections 9–11 with `object_store.hpp` open; run `./run blob_storage/object_store`.
+7. Run `./run blob_storage/blob_check`: every claim so far, checked.
 8. Read sections 12–15 (small files, tiers and cost, integrity, CDN and video).
 9. Read the case studies (16) and the principal lens (17), then answer the interview
    questions out loud (19) and do the exercises (20).
 
-To redraw the pictures: `python blob_storage/make_figures.py` (~40 s). Runtime files go to
-`blob_storage/out/` (gitignored); nothing in this folder needs the network.
+Every program here runs in less than a second (the first time, `./run` also compiles it). To
+redraw the pictures: `./run blob_storage/make_figures` (~2 s). The programs write no other
+files, and nothing in this folder needs the network.
 
 ---
 
@@ -83,7 +85,7 @@ removes a hard distributed-systems problem:
    cache invalidation for the bytes themselves, only for the small `key -> version` pointer.
 2. **A flat namespace.** `photos/2024/cat.jpg` is one string, not three nested directories.
    "Folders" are an illusion produced by listing with a delimiter
-   (`list_objects(..., delimiter="/")` in `object_store.py`). A rename of a "directory" with a million objects is
+   (`list_objects` with the delimiter `/` in `object_store.hpp`). A rename of a "directory" with a million objects is
    a million copies, and that is the price of never having to lock a directory tree.
 3. **HTTP and coarse operations.** A request moves kilobytes to gigabytes, so per-request
    overheads of a few milliseconds are fine, and the protocol works through every proxy, CDN
@@ -125,15 +127,15 @@ flowchart LR
     BG --> DN3
 ```
 
-Walk through it with `object_store.py` open:
+Walk through it with `object_store.hpp` open:
 
 - **Front end** (stateless): authentication, presigned URLs (`verify_presigned`), rate limits,
   chunking and checksumming the stream.
 - **Metadata service**: a partitioned, replicated key-value store
   ([`../partitioning/`](../partitioning/), [`../consensus/`](../consensus/)). In the toy, the
-  `buckets` dict: `bucket -> key -> [ObjectVersion]`, each version holding a *manifest*
-  `[(sha256, size), ...]`; a PUT commits with one conditional write (`commit()`).
-- **Placement**: rendezvous hashing (`ChunkStore.place`): rank nodes by `hash(chunk, node)`,
+  `buckets` map: `bucket -> key -> versions`, each version holding a *manifest*, the list of its
+  chunks as `{digest, size}`; a PUT commits with one conditional write (`commit`).
+- **Placement**: rendezvous hashing (`ChunkStore::place`): rank nodes by `hash(chunk, node)`,
   take the top n; no central table, and a dead node only moves its own shards. Real systems add
   failure-domain constraints (one shard per rack or zone) and weights; Ceph's CRUSH is the
   best-known published version.
@@ -190,10 +192,13 @@ lose a single object once every 10,000 years ($10^7$ objects $\times 10^{-11}$/y
 objects per year). That is a design target from a model, not a measured loss rate.
 
 **The model.** One stripe of $n$ shards (replicas, or $k + m$ coded shards) survives any $f$
-simultaneous losses. A disk fails at rate $\lambda = -\ln(1 - \text{AFR}) / 8766$ per hour; a
-lost shard is rebuilt at rate $\mu = 1/\text{MTTR}$. With $i$ shards lost, the next failure
-comes at rate $(n - i)\lambda$ and a repair at rate $i\mu$ (parallel rebuilds). For 3x
-replication ($n = 3$, $f = 2$):
+simultaneous losses. A disk with a constant failure rate $\lambda$ survives $t$ hours with
+probability $e^{-\lambda t}$. One year is 8,766 hours, so $1 - e^{-8766\lambda} = \text{AFR}$,
+which gives $\lambda = -\ln(1 - \text{AFR}) / 8766$ per hour. A lost shard is rebuilt at rate
+$\mu = 1/\text{MTTR}$ (MTTR = mean time to repair). With $i$ shards lost, the next failure comes
+at rate $(n - i)\lambda$ and a repair at rate $i\mu$ (parallel rebuilds): when several independent
+clocks run, the first one rings at the sum of their rates. Two disks that each fail once per 100
+h, for example, give a first failure after 50 h on average. For 3x replication ($n = 3$, $f = 2$):
 
 ```mermaid
 stateDiagram-v2
@@ -208,34 +213,64 @@ stateDiagram-v2
     S2 --> LOSS: lambda
 ```
 
-The mean time to data loss (MTTDL) is the expected time to reach the absorbing state. For
-**2 replicas**, with $T_i$ the expected time to loss from state $i$:
+The mean time to data loss (MTTDL) is the expected time to reach the absorbing state. For **2
+replicas**, let $T_i$ be the expected time to loss from state $i$. In state 0 you wait
+$1/(2\lambda)$ hours for the first failure. In state 1 you wait $1/(\lambda + \mu)$ hours for
+whatever comes first, and with probability $\mu/(\lambda + \mu)$ that is the repair, which takes
+you back to state 0:
 
 ```math
 T_0 = \frac{1}{2\lambda} + T_1, \qquad
 T_1 = \frac{1}{\lambda + \mu} + \frac{\mu}{\lambda + \mu} T_0
-\quad\Longrightarrow\quad
-\text{MTTDL} = \frac{3\lambda + \mu}{2\lambda^2}
 ```
 
-`durability.mttdl()` solves that linear system exactly (rational arithmetic) for any scheme;
-the check confirms the closed form to $10^{-9}$ and a Monte-Carlo run of the same chain
-(3x replication: 442,779 h simulated vs 447,239 h exact, $z = -0.55$). For an MDS code with
-$\lambda \ll \mu$, the most likely path to loss (climb straight up without a repair) gives
+Put the second equation into the first and collect the $T_0$ terms:
 
 ```math
-\text{MTTDL} \approx \frac{f! \,\mu^{f}\,(n-f-1)!}{n!\,\lambda^{f+1}},
+T_0 \cdot \frac{\lambda}{\lambda + \mu} = \frac{1}{2\lambda} + \frac{1}{\lambda + \mu}
+= \frac{3\lambda + \mu}{2\lambda(\lambda + \mu)}
+\quad\Longrightarrow\quad
+\text{MTTDL} = T_0 = \frac{3\lambda + \mu}{2\lambda^2}
+```
+
+`mttdl` in `durability.hpp` does this for any scheme. It adds up the expected time of every climb
+from $i$ to $i + 1$ lost shards, and it only adds and multiplies positive numbers. That matters:
+repairs are ~100,000 times faster than failures, so solving the equations by elimination subtracts
+numbers that are almost equal, and in normal floating point the answer for RS(10,4) would be wrong
+by 85%. The check confirms the closed form for 2 replicas to $10^{-9}$, and a Monte-Carlo run of
+the same chain gives 442,779 h where the exact value is 447,239 h (3x replication, failure-prone
+disks). The difference is $z = -0.55$ standard errors (one standard error is 8,100 h for these
+3,000 runs), and up to 3 of them is ordinary noise.
+
+For an MDS code with $\lambda \ll \mu$, data is lost on the most likely path: straight up, without
+a repair. Take 3 replicas. State 0 is left at rate $3\lambda$. In state 1 a repair is far more
+likely than a failure, so the next event is a failure with probability about $2\lambda/\mu$. In
+state 2 it is the last failure with probability about $\lambda/(2\mu)$. So data is lost at the
+rate $3\lambda \cdot \frac{2\lambda}{\mu} \cdot \frac{\lambda}{2\mu} = 3\lambda^3/\mu^2$, and
+MTTDL is one over that. The same product for any $n$ and $f$ gives
+
+```math
+\text{MTTDL} \approx \frac{f! \mu^{f} (n-f-1)!}{n! \lambda^{f+1}},
 \qquad
 P(\text{loss in a year}) = 1 - e^{-8766/\text{MTTDL}}
 ```
 
-(within 0.05% of exact). **Every extra tolerated failure multiplies MTTDL by about
-$\mu/\lambda$**: at AFR 2% ($\lambda = 2.30 \times 10^{-6}$/h) and MTTR 6 h that is ~72,000,
-almost five nines per parity shard. Worked example, 3x replication:
+(within 0.05% of exact). The second formula holds because losses are rare and a stripe that has
+survived so far is as good as new; for a tiny $x$, $1 - e^{-x} \approx x$, so the yearly loss is
+simply 8,766 h divided by MTTDL.
+
+**One more parity shard multiplies MTTDL by about $\frac{f+1}{n+1} \cdot \frac{\mu}{\lambda}$**
+(divide the formula for $n + 1$ shards and $f + 1$ losses by the one for $n$ and $f$). At AFR 2%
+($\lambda = 2.30 \times 10^{-6}$/h) and MTTR 6 h, $\mu/\lambda \approx 72{,}000$. The fraction
+matters for wide stripes: from RS(10,3) to RS(10,4) it is 4/14, so the gain is ~20,700.
+
+**Counting nines.** A yearly loss probability of $10^{-N}$ is a durability of $N$ nines, so the
+number of nines is $-\log_{10} P$: 0.001 is 3 nines, and the gain of ~20,700 above is 4.3 nines
+per parity shard. Worked example, 3x replication:
 $\mu^2 / (3\lambda^3) = 0.0278 / (3.67 \times 10^{-17}) = 7.6 \times 10^{14}$ h, so
-$P = 8766 / 7.6 \times 10^{14} = 1.16 \times 10^{-11}$ per stripe-year: **10.9 nines**. With a
+$P = 8766 / (7.6 \times 10^{14}) = 1.16 \times 10^{-11}$ per stripe-year: **10.9 nines**. With a
 realistic MTTR per scheme (20 TB disks, 100 helpers at 50 MB/s, 30 min to detect; section 5
-explains why coded stripes repair slower), `durability.py` prints:
+explains why coded stripes repair slower), `./run blob_storage/durability` prints:
 
 | Scheme | Overhead | Tolerates | MTTR | MTTDL (years) | Nines per stripe-year |
 |---|---|---|---|---|---|
@@ -246,36 +281,41 @@ explains why coded stripes repair slower), `durability.py` prints:
 | RS(17,3) | 1.18x | 3 | 19.4 h | $2.9 \times 10^{10}$ | 10.5 |
 | LRC(12,2,2) | 1.33x | 3 (+86% of 4) | 8.0 h | $7.8 \times 10^{12}$ | 12.9 |
 
-![Overhead vs durability](images/overhead_vs_durability.png)
+![Overhead vs durability](images/overhead_vs_durability.svg)
 
 **What to look at:** at the same 6 h MTTR, RS(10,4) gets 17.1 nines at 1.4x while 3x
 replication gets 10.9 at 3.0x, and 4x replication (15.7 nines at 4.0x) loses to RS(12,4) (16.8
 at 1.33x). RS(4,2) tolerates 2 losses like 3x replication but has 6 shards that can fail, not
 3, so it scores lower (9.6 vs 10.9): the number of things that can break matters too.
 
-![Durability vs MTTR](images/durability_vs_mttr.png)
+![Durability vs MTTR](images/durability_vs_mttr.svg)
 
-**What to look at:** each line has slope $-f$ on these log axes: going from a 1-hour to a
-1-day repair costs 3x replication 2.8 nines (12.5 → 9.7) and RS(10,4) about 5.5. Halving MTTR
-is worth as much as a better disk, and is cheaper: spread each disk's data over many peers so
-a hundred disks rebuild it in parallel.
+**What to look at:** each line has slope $-f$ on these log axes: 10 times the MTTR multiplies the
+yearly loss by $10^f$, which costs $f$ nines. Going from a 1-hour to a 1-day repair (24x) costs
+$f \log_{10} 24 = 1.38f$ nines: 2.8 for 3x replication (12.5 → 9.7) and 5.5 for RS(10,4) (20.2 →
+14.7). Halving MTTR is worth as much as a better disk, and is cheaper: spread each disk's data
+over many peers so a hundred disks rebuild it in parallel.
 
-**Per stripe is not per fleet.** $10^9$ stripes at 10.9 nines lose *some* stripe with
-probability $10^9 \times 1.16 \times 10^{-11} \approx 1.2\%$ per year; "11 nines per object"
-needs margin at the stripe level.
+**Per stripe is not per fleet.** $10^9$ stripes at 10.9 nines lose *some* stripe with probability
+$10^9 \times 1.16 \times 10^{-11} \approx 0.012$, 1.2% per year; "11 nines per object" needs
+margin at the stripe level.
 
 **The model's blind spot: correlated failures.** Real losses come from events that kill many
 disks at once: a rack's power, a bad firmware push, an operator command (the S3 2017 case
 study in section 16). Placement decides how bad it is:
 
-![Correlated failures](images/correlated_failures.png)
+![Correlated failures](images/correlated_failures.svg)
 
-**What to look at:** kill 10 of 1,000 nodes at once. With 3 replicas on *random* node triples
-and 10 million stripes, some stripe loses all its replicas with probability 0.9993 (7% even with
-100,000 stripes). With *copysets* (333 fixed groups of 3; each stripe lives on one group) it is
-0.00024, because only 333 of the $1.7 \times 10^{8}$ possible triples hold data. The cost: only
-2 partners can rebuild a dead node, so repair is slower; real systems tune a "scatter width" in
-between (Cidon et al., USENIX ATC 2013). The Markov chain sees none of this.
+**What to look at:** kill 10 of 1,000 nodes at once. With 3 replicas on *random* node triples and
+10 million stripes, some stripe loses all its replicas with probability 0.9993 (7% even with
+100,000 stripes). Why: write $\binom{a}{b}$ for the number of ways to choose $b$ of $a$ things.
+All 3 nodes of a stripe are among the 10 dead ones with probability
+$p = \binom{10}{3}/\binom{1000}{3} = 120 / (1.7 \times 10^8) = 7.2 \times 10^{-7}$, and at least
+one of $10^7$ stripes is hit with probability $1 - (1 - p)^{10^7} = 0.9993$. With *copysets* (333
+fixed groups of 3; each stripe lives on one group) it is only about $333p = 0.00024$, because only
+333 of the $1.7 \times 10^{8}$ possible triples hold data. The cost: only 2 partners can rebuild a
+dead node, so repair is slower; real systems tune a "scatter width" in between (Cidon et al.,
+USENIX ATC 2013). The Markov chain sees none of this.
 
 **Availability zones: placement, repair and degraded reads.** An AZ (a building or campus
 with its own power and network) is the correlated failure you *plan* for: S3 Standard is
@@ -285,8 +325,10 @@ than $m$ of them; evenly spread, an AZ holds $\lceil n/z \rceil$, so
 
 ```math
 \text{survive an AZ loss plus } d \text{ more failures} \iff m \ge \left\lceil \frac{k+m}{z} \right\rceil + d
-\quad\Longrightarrow\quad \frac{n}{k} \ge \frac{z}{z-1} \;\text{ for } d = 0
+\quad\Longrightarrow\quad \frac{n}{k} \ge \frac{z}{z-1} \quad \text{for } d = 0
 ```
+
+(For $d = 0$: $m \ge n/z$ gives $k = n - m \le n(1 - 1/z)$, and then $n/k \ge z/(z-1)$.)
 
 1.5x is the floor with three AZs, 1.33x with four. RS(6,3) over 3 AZs (3 shards each) survives
 an AZ, but with **zero margin**: during the outage the stripe is effectively RS(6,0), and one
@@ -309,18 +351,18 @@ flowchart LR
     C -->|"2 shards"| R
 ```
 
-`ChunkStore(zones=3)` keeps the per-AZ cap in `place` and `repair`, and `python
-blob_storage/durability.py` prints the costs (3 AZs, evenly spread):
+`ChunkStore` with `zones = 3` keeps the per-AZ cap in `place` and `repair`, and
+`./run blob_storage/durability` prints the costs (3 AZs, evenly spread):
 
 | Scheme | Overhead | Per AZ | After an AZ loss | Cross-AZ shard reads per repaired shard | Range read during AZ outage | Healthy GET bytes from other AZs |
 |---|---|---|---|---|---|---|
 | 3x replication | 3.00x | 1 | survives +1 more | 1 | 1.00x | 0% (local replica) |
 | RS(4,2) | 1.50x | 2 | +0 | 3 | 2.00x | 67% |
 | RS(6,3) | 1.50x | 3 | +0 | 4 | 2.67x | 67% |
-| RS(10,4) | 1.40x | 5 | **loses data** | | 4.00x | 67% |
+| RS(10,4) | 1.40x | 5 | **loses data** | | cannot be decoded | 67% |
 | RS(6,6) | 2.00x | 4 | +2 | 3 | 2.67x | 67% |
 
-Three costs follow, each measured by `blob_check.py` section 6:
+Three costs follow, each measured by `blob_check.cpp` section 6:
 
 - **Repair crosses AZs.** A replacement shard must stay in the dead shard's AZ (the others are
   at the cap), which has only $n/z - 1$ surviving helpers, so $k - (n/z - 1)$ of the $k$ reads
@@ -332,13 +374,17 @@ Three costs follow, each measured by `blob_check.py` section 6:
   1 PB a month moves ~670 TB cross-AZ, ~\$13k/month if you pay for it. Same-region object stores
   do not bill you for it, but someone pays for the links.
 - **Degraded reads during an AZ outage.** A range read inside a data shard that sits in the dead
-  AZ must decode from $k$ survivors: on average $1 + (k-1)/z$ shard reads, 2.67x for RS(6,3)
-  (measured exactly by `read_data_shard`), with the latency of the slowest of $k$.
+  AZ must decode from $k$ survivors. With probability $1/z$ the shard is in the dead AZ and the
+  read costs $k$ shards, otherwise 1: on average $\frac{k}{z} + 1 - \frac{1}{z} = 1 + (k-1)/z$ shard
+  reads, 2.67x for RS(6,3) (measured exactly by `read_data_shard`), with the latency of the slowest
+  of $k$.
 
-The negative control places the same RS(6,3) chunks by zone-blind rendezvous hashing: some
-chunks get 4 shards in one AZ and 10-16 of 60 chunks become unreadable in each AZ outage.
-Facebook's f4 (section 16) took the other route for whole-datacenter loss: RS(10,4) inside a
-datacenter plus an XOR of two datacenters' volumes stored in a third.
+The negative control places the same RS(6,3) chunks by zone-blind rendezvous hashing: some chunks
+get 4 shards in one AZ and 10-16 of 60 chunks become unreadable in each AZ outage. That is what
+counting predicts: a chunk uses 9 of the 12 nodes, and all 4 nodes of a given AZ are among them
+with probability $\binom{8}{5}/\binom{12}{9} = 56/220$, 25%, so about 15 of 60. Facebook's f4
+(section 16) took the other route for whole-datacenter loss: RS(10,4) inside a datacenter plus an
+XOR of two datacenters' volumes stored in a third.
 
 **When not to chase nines.** Past ~12 nines per stripe the model's error bars (correlated
 failures, bugs, operators) dominate. Spend the next dollar on failure domains, a second region,
@@ -352,44 +398,57 @@ $2 \times 128 \equiv 0$, so 2 has no inverse. You need 256 elements, one per byt
 $+, -, \times, \div$ obeying the usual rules: the finite field GF($2^8$).
 
 **The construction.** A byte $b_7 \dots b_0$ is the polynomial $b_7 x^7 + \dots + b_0$ over
-$\{0, 1\}$. **Addition** is XOR (no carries; $a + a = 0$, so subtraction is XOR too).
-**Multiplication** multiplies polynomials and reduces modulo an irreducible degree-8
-polynomial, here $x^8 + x^4 + x^3 + x^2 + 1$ (`0x11d`, the usual storage choice). `mul_slow` is
-the definition, line for line:
+$\lbrace 0, 1 \rbrace$. **Addition** is XOR (no carries; $a + a = 0$, so subtraction is XOR too).
+**Multiplication** multiplies polynomials and reduces modulo an irreducible degree-8 polynomial,
+here $x^8 + x^4 + x^3 + x^2 + 1$ (`0x11d`, the usual storage choice). By hand: 3 is `0b11`, the
+polynomial $x + 1$, and $(x + 1)(x + 1) = x^2 + x + x + 1 = x^2 + 1$, because $x + x = 0$. That is
+`0b101`, so $3 \cdot 3 = 5$. When a product reaches degree 8, XORing the polynomial into it brings
+it back below degree 8.
 
-```python
-def mul_slow(a: int, b: int) -> int:
-    result = 0
-    while b:
-        if b & 1:
-            result ^= a
-        a <<= 1
-        if a & 0x100:
-            a ^= POLY
-        b >>= 1
-    return result
+*Irreducible* means that the polynomial does not factor into smaller ones, like a prime number.
+Then a product is 0 only if one of its factors is 0. So multiplying by some $a \ne 0$ sends
+different bytes to different bytes: if $ab = ac$, then $a(b + c) = 0$, so $b = c$. The 256
+products are therefore all 256 bytes, and the $b$ with $a \cdot b = 1$ is the inverse of $a$.
+`mul_slow` is the definition, line for line:
+
+```cpp
+// gf256.hpp
+constexpr int mul_slow(int a, int b) {
+    int result = 0;
+    while (b) {
+        if (b & 1) result ^= a;
+        a <<= 1;
+        if (a & 0x100) a ^= POLY;
+        b >>= 1;
+    }
+    return result;
+}
 ```
 
 **Log tables make it two lookups.** `0x11d` is *primitive*: the powers $2^0, \dots, 2^{254}$ are
-all 255 non-zero bytes, so every non-zero $a = 2^{\log a}$ and
+all 255 non-zero bytes, and $2^{255} = 1$ starts the list again, so exponents add modulo 255. The
+first ones are 1, 2, 4, 8, 16, 32, 64, 128, 29, 58, 116, 232 (`./run blob_storage/gf256` prints
+them): after 128 comes $x^8$, which reduces to 29. So every non-zero $a = 2^{\log a}$ and
 
 ```math
 a \cdot b = 2^{\log a + \log b}, \qquad a^{-1} = 2^{255 - \log a}
 ```
 
-`_build_tables` fills `EXP` (doubled to 512 entries to skip the `mod 255`) and `LOG`.
-`gf256.py` prints `0x57 * 0x83 = 0x31` both ways and `inv(0x57) = 0x61`. Whole shards are
-multiplied by a constant with `bytes.translate(MUL_TABLE[c])` (a 256-byte lookup table applied
-in C) and added with one big-integer XOR, so pure Python encodes 1 MB with RS(10,4) in 13 ms.
-Production libraries (Intel ISA-L, Backblaze's Java library, klauspost/reedsolomon) do the same
-lookups with SIMD shuffles at gigabytes per second per core: erasure coding is disk- and
-network-bound, not CPU-bound.
+`build_tables` fills `EXP` (doubled to 512 entries to skip the `mod 255`) and `LOG`.
+`./run blob_storage/gf256` prints `0x57 * 0x83 = 0x31` both ways and `inv(0x57) = 0x61`. For whole
+shards, `MUL_TABLE` holds all 65,536 products. To multiply a shard by $c$, `add_scaled` looks up
+each byte in row $c$ (256 bytes, small enough for the fastest cache) and XORs it into the result:
+one core encodes 1 MB with RS(10,4) in about 1 ms. Production libraries (Intel ISA-L, Backblaze's
+Java library, klauspost/reedsolomon) do the same lookups 16 or 32 at a time with SIMD shuffles, at
+gigabytes per second per core: erasure coding is disk- and network-bound, not CPU-bound.
 
 **What the check proves.** Table multiply equals `mul_slow` on all 65,536 pairs; every non-zero
 byte has an inverse; 2 has 255 distinct powers; and distributivity holds for all $256^3$ triples,
 checked in 65,536 steps because $x \mapsto a x$ distributes over XOR exactly when $a \cdot b$
-equals the XOR of $a \cdot 2^j$ over the set bits of $b$. With the AES polynomial `0x11b`
-(irreducible but not primitive, exercise 1), 2 generates only 51 elements and the tables
+equals the XOR of $a \cdot 2^j$ over the set bits of $b$. For example
+$a \cdot 5 = a \cdot 4 \oplus a \cdot 1$, because 5 is `0b101`; if every product splits over its
+bits like this, $a(b + c) = ab + ac$ follows by regrouping the bits. With the AES polynomial
+`0x11b` (irreducible but not primitive, exercise 1), 2 generates only 51 elements and the tables
 disagree with the definition on 62,220 pairs.
 
 **When not to use GF(256).** At most 256 shards per stripe (wider codes use GF($2^{16}$)); pure
@@ -401,40 +460,52 @@ XOR codes (RAID-5, LRC's local parities) need no multiplication at all.
 disks at exabyte scale. You want the same protection for a fraction of the overhead.
 
 **The idea.** Cut the data into $k$ equal shards and add $m$ parity shards so that **any $k$ of
-the $n = k + m$ shards determine the data**: survive any $m$ losses at overhead $n/k$ (RS(10,4):
-4 losses at 1.4x). That "any k" property is called **MDS** (maximum distance separable), and it
-is optimal: $k$ shards of information cannot come from fewer than $k$ shards.
+the $n = k + m$ shards determine the data**: survive any $m$ losses at overhead $n/k$ (RS(10,4): 4
+losses at 1.4x). That "any k" property is called **MDS** (maximum distance separable), and it is
+optimal: $k$ shards of information cannot come from fewer than $k$ shards. The smallest example is
+2 data shards and one parity $p = d_0 \oplus d_1$: if $d_1$ is lost, $d_1 = p \oplus d_0$.
 
 **As linear algebra.** Shard $i$ is $s_i = \sum_j G_{ij} d_j$ (bytewise, in GF(256)) for an
 $n \times k$ *generator matrix* $G$ whose top $k$ rows are the identity (**systematic**: data
-shards are stored as-is, so healthy reads never decode). The code is MDS exactly when **every
-$k \times k$ submatrix of $G$ is invertible**: from survivors $s_S = G_S d$, recover
-$d = G_S^{-1} s_S$.
+shards are stored as-is, so healthy reads never decode). Any $k$ survivors are $k$ equations in
+the $k$ unknown data shards, $s_S = G_S d$, and they have exactly one solution when the matrix
+$G_S$ is *invertible*, that is when some matrix $G_S^{-1}$ undoes it: $d = G_S^{-1} s_S$. So the
+code is MDS exactly when **every $k \times k$ submatrix of $G$ is invertible**.
 
-```python
-# reed_solomon.py, LinearCode.decode (abridged)
-rows = self.choose_rows(list(shards))          # k independent survivors, data rows first
-decode_matrix = gf256.mat_inv([self.generator[i] for i in rows])
-inputs = [shards[i] for i in rows]
-for j in missing:
-    data[j] = gf256.dot_shards(decode_matrix[j], inputs)
+```cpp
+// reed_solomon.hpp, LinearCode::decode (abridged)
+const auto rows = choose_rows(available);  // k independent survivors, data rows first
+for (const int i : *rows) {
+    surviving_rows.push_back(generator[i]);
+    inputs.push_back(shards.at(i));
+}
+const Matrix decode_matrix = gf256::mat_inv(surviving_rows);
+for (const int j : missing) data[j] = gf256::dot_shards(decode_matrix[j], inputs);
 ```
 
-**Choosing G.** *Vandermonde*: $V_{ij} = x_i^{\,j}$ with distinct points; any $k$ rows have
-determinant $\prod_{a<b}(x_b - x_a) \ne 0$; make it systematic with $G = V V_{\text{top}}^{-1}$
-(right-multiplying by an invertible matrix keeps "any k rows independent").
-*Cauchy*: $C_{ij} = 1/(x_i + y_j)$ with all $x$'s and $y$'s distinct; *every* square submatrix is
-invertible, so $G = [I; C]$ is MDS directly (the default in `ReedSolomon` and `rs_visual.py`).
+**Choosing G.** *Vandermonde*: $V_{ij} = x_i^j$ with distinct points $x_i$. Any $k$ rows form an
+invertible matrix: a square matrix is invertible when no mix of its columns gives zero, and a mix
+of these columns is a polynomial of degree below $k$, evaluated at $k$ different points. Only the
+zero polynomial has $k$ roots. Make it systematic with $G = V V_{\text{top}}^{-1}$
+(right-multiplying by an invertible matrix keeps "any k rows independent"). *Cauchy*:
+$C_{ij} = 1/(x_i + y_j)$ with all $x$'s and $y$'s distinct; *every* square submatrix is
+invertible, so $G = [I; C]$ is MDS directly: each surviving data shard removes its own unknown,
+and what is left to solve is a square block of $C$ (the default in `ReedSolomon` and `rs_visual`).
 
-**The famous mistake.** "Identity on top of raw Vandermonde rows" (`kind="naive"`) is *not*
-MDS: submatrices mixing identity and Vandermonde rows can be singular. It happens to work for
-RS(4,2) and RS(6,3), but for RS(10,4) **15 of the 1,001 four-loss patterns are
-unrecoverable**. Plank's widely used 1997 RS tutorial for storage had an error of this kind in
-its matrix construction, corrected by Plank and Ding (technical report 2003, published 2005). The check keeps the naive matrix
-as a negative control.
+**The famous mistake.** "Identity on top of raw Vandermonde rows" (the kind `"naive"`) is *not*
+MDS: submatrices mixing identity and Vandermonde rows can be singular (not invertible). It happens
+to work for RS(4,2) and RS(6,3), but for RS(10,4) **15 of the 1,001 four-loss patterns are
+unrecoverable**. One of them is the loss of data shards 0, 1, 2 and 4. The four parity rows, at
+the points 10, 11, 12 and 13, must then separate the columns $x^0, x^1, x^2$ and $x^4$. They
+cannot: $(x + 10)(x + 11)(x + 12)(x + 13) = x^4 + 19x^2 + 18x + 145$ has no $x^3$ term (its
+coefficient is $10 \oplus 11 \oplus 12 \oplus 13 = 0$), so a mix of just these four columns is
+zero in all four rows. Plank's widely used 1997 RS tutorial for storage had an error of this kind
+in its matrix construction, corrected by Plank and Ding (technical report 2003, published 2005).
+The check keeps the naive matrix as a negative control.
 
-**By hand, one byte** (`rs_visual.py`, RS(4,2), message `Erasure codes save $$$!`). Parity
-row `[71, 167, 122, 186]` times byte 0 of the data shards `[69, 101, 115, 32]`:
+**By hand, one byte** (`./run blob_storage/rs_visual`, RS(4,2), message
+`Erasure codes save $$$!`). Parity row `[71, 167, 122, 186]` times byte 0 of the data shards
+`[69, 101, 115, 32]`:
 
 ```math
 P_0[0] = 71\cdot 69 \oplus 167 \cdot 101 \oplus 122 \cdot 115 \oplus 186 \cdot 32
@@ -452,7 +523,7 @@ rebuild random data for both constructions, all 1,001 RS(10,4) patterns are full
 lost RS shard by reading $k$ shards: **$k$ bytes over the network per byte rebuilt**. A dead
 20 TB disk under RS(10,4) means 200 TB of reads.
 
-![Repair traffic](images/repair_traffic.png)
+![Repair traffic](images/repair_traffic.svg)
 
 **What to look at:** left, TB read per TB rebuilt: 1 for replication, 10 for RS(10,4), 17 for
 RS(17,3), 6.75 on average for LRC(12,2,2). Right, with 100 helpers reading 50 MB/s each, a
@@ -470,7 +541,7 @@ three AZs).
 | RS(17,3) (Backblaze) | wide stripe | 1.18x | 17x repair, 20 machines per stripe | cold data, strong ops |
 | LRC(12,2,2) (Azure) | RS + XOR local groups | 6-read repair at 1.33x | not MDS | big clouds' default |
 
-Pure-Python encode of 1 MB takes 9–13 ms for all of these (`reed_solomon.py`).
+Encoding 1 MB takes 0.5–2 ms on one core for all of these (`./run blob_storage/reed_solomon`).
 
 **When not to erasure-code.** Small objects (a 4 KB object as 14 shards of ~400 bytes costs 14
 I/Os and 14 index entries), hot objects (degraded reads decode), and latency-critical writes.
@@ -490,51 +561,63 @@ overhead 1.33x like RS(12,4).
 ```math
 L_0 = d_0 \oplus \dots \oplus d_5, \qquad
 L_1 = d_6 \oplus \dots \oplus d_{11}, \qquad
-G_t = \sum_{j=0}^{11} \alpha_j^{\,t+1} d_j \quad (t = 0, 1)
+G_t = \sum_{j=0}^{11} \alpha_j^{t+1} d_j \quad (t = 0, 1)
 ```
 
 A lost data shard or local parity is the XOR of the other 6 members of its group
-(`LRC.local_repair`): **6 reads instead of 12**.
+(`LRC::local_repair`): **6 reads instead of 12**.
 
-![LRC vs RS](images/lrc_vs_rs.png)
+![LRC vs RS](images/lrc_vs_rs.svg)
 
 **What to look at:** left, the price: LRC(12,2,2) recovers every pattern of up to 3 lost shards
 but only **86.2% (1,568 of 1,820) of 4-loss patterns**, the 86% the Azure paper reports, while
 RS(12,4) recovers all. Right, the gain: 6 reads instead of 12 for 14 of the 16 shards.
 
 **Which 4-loss patterns die, and why that is optimal.** Enumerating the 252 failures with
-`LRC.recoverable` gives exactly the shapes with more unknowns than usable equations: 4 losses
-in one group of 7 (70 patterns), 3 in one group plus a global parity (140), 2 in one group plus
-both global parities (42). No coefficients can save those; a code that decodes everything else
-is **maximally recoverable**. The subtle shape is "2 data shards lost in each group": after both
-local parities it is solvable iff $\alpha_{a_1} + \alpha_{a_2} \ne \alpha_{b_1} + \alpha_{b_2}$.
-Azure's construction takes group 0's alphas from bytes using only the low 4 bits and group 1's
-from the high 4 bits, so those sums never collide; `lrc_global_rows` does the same (1..6 and
-16..96) and reaches 1,568. Arbitrary coefficient sequences that only had to pass the 3-loss test
-reached 1,567 in all 59 we tried (exercise 4).
+`recoverable` gives exactly the shapes with more unknowns than usable equations: 4 losses in one
+group of 7 ($2\binom{7}{4} = 70$ patterns: 2 groups, any 4 of the 7 shards), 3 in one group plus a
+global parity ($2\binom{7}{3} \cdot 2 = 140$), 2 in one group plus both global parities
+($2\binom{7}{2} = 42$). No coefficients can save those; a code that decodes everything else is
+**maximally recoverable**.
+
+The subtle shape is "2 data shards lost in each group". In each group the local parity gives the
+XOR of the two lost shards, so one unknown per group is left; call them $x$ and $y$. The two
+global parities then give the values of $ux + vy$ and $u^2x + v^2y$, where
+$u = \alpha_{a_1} + \alpha_{a_2}$ and $v = \alpha_{b_1} + \alpha_{b_2}$ are the sums of the two
+coefficients in each group (squares add up here: $(\alpha + \beta)^2 = \alpha^2 + \beta^2$,
+because the middle term appears twice and cancels). Two such equations have one solution iff their
+determinant $uv^2 + u^2v = uv(u + v)$ is not 0, that is iff $u \ne v$ ($u$ and $v$ themselves are
+never 0, because all coefficients differ). Azure's construction takes group 0's alphas from bytes
+using only the low 4 bits and group 1's from the high 4 bits, so those sums never collide;
+`lrc_global_rows` does the same (1..6 and 16..96) and reaches 1,568. Other coefficients that pass
+the 3-loss test can miss some: of the sequences $\alpha_j = 2^{1+sj}$ with $s = 1, \dots, 254$, 248 pass
+that test, and they recover between 1,538 and 1,568 patterns ($s = 7$: 1,567, exercise 4).
 
 **Versus RS(6,3)**, which also repairs with 6 reads: LRC stores 1.33x instead of 1.5x (11% less
-disk) for nearly the same durability (13.3 vs 13.6 nines at equal MTTR). Degraded reads also
-touch 6 shards instead of 12, roughly halving their tail latency.
+disk) for nearly the same durability (13.3 vs 13.6 nines at equal MTTR). Degraded reads also touch
+6 shards instead of 12, which roughly halves the chance of meeting a slow shard: if 1% of all
+reads are slow, $1 - 0.99^{12}$ = 11.4% of the 12-shard reads wait for one, but only $1 - 0.99^6$
+= 5.9% of the 6-shard reads. The tail itself shrinks less (p99 48 → 43 ms with the latencies of
+exercise 7).
 
 **The other way to cut repair traffic: regenerating codes.** LRC reads fewer *shards*;
 regenerating codes (Dimakis et al., IEEE Transactions on Information Theory, 2010) read *less of
-each shard*. Every shard is split into $\alpha$ sub-chunks and a replacement downloads a fraction
-of each of $d$ helpers. At the minimum-storage point (MSR) the code stays MDS at the same $n/k$
-overhead, and rebuilding one shard downloads $d/(d-k+1)$ shard-sizes instead of $k$: with RS(10,4)
-parameters and $d = 13$ helpers, $13/4 = 3.25$ instead of 10 (67.5% less); Ceph's documentation
-for its Clay plugin with $k = 8$, $m = 4$, $d = 11$ gives $11 \times 1/4 = 2.75$ shard-sizes
-instead of 8. **Clay codes** (Vajha et al., USENIX FAST 2018) are a practical MSR construction; on
-Ceph the authors measured 2.9x less repair network traffic than RS for a (20,16) code. Facebook's
-**Hitchhiker** (Rashmi et al., SIGCOMM 2014) "piggybacks" extra functions on RS and cut
-reconstruction network and disk traffic by roughly 25–45% (35% measured in an HDFS cluster at
-Facebook) with the same storage and fault tolerance. What it costs: each repair contacts $d$
-helpers, usually $n - 1$ (LRC contacts 6), so degraded reads fan out wider; sub-packetization
-($\alpha = q^{n/q}$ with $q = d - k + 1$: 64 sub-chunks per shard in Ceph's example) turns one
-sequential read per helper into many small ones unless the layout is tuned; and the codec is far
-more complex (current Ceph documentation marks the Clay plugin deprecated). Rule of thumb: LRC
-when degraded-read fan-in and simplicity matter, MSR-style codes when cross-rack repair
-bandwidth is the bottleneck.
+each shard*. Every shard is split into $\ell$ sub-chunks and a replacement downloads a fraction of
+each of $d$ helpers. At the minimum-storage point (MSR) the code stays MDS at the same $n/k$
+overhead, and each helper sends only $1/(d-k+1)$ of its shard, so rebuilding one shard downloads
+$d/(d-k+1)$ shard-sizes instead of $k$: with RS(10,4) parameters and $d = 13$ helpers,
+$13/4 = 3.25$ instead of 10 (67.5% less); Ceph's documentation for its Clay plugin with $k = 8$,
+$m = 4$, $d = 11$ gives $11 \times 1/4 = 2.75$ shard-sizes instead of 8. **Clay codes** (Vajha et
+al., USENIX FAST 2018) are a practical MSR construction; on Ceph the authors measured 2.9x less
+repair network traffic than RS for a (20,16) code. Facebook's **Hitchhiker** (Rashmi et al.,
+SIGCOMM 2014) "piggybacks" extra functions on RS and cut reconstruction network and disk traffic
+by roughly 25–45% (35% measured in an HDFS cluster at Facebook) with the same storage and fault
+tolerance. What it costs: each repair contacts $d$ helpers, usually $n - 1$ (LRC contacts 6), so
+degraded reads fan out wider; sub-packetization ($\ell = q^{n/q}$ with $q = d - k + 1$: 64
+sub-chunks per shard in Ceph's example) turns one sequential read per helper into many small ones
+unless the layout is tuned; and the codec is far more complex (current Ceph documentation marks
+the Clay plugin deprecated). Rule of thumb: LRC when degraded-read fan-in and simplicity matter,
+MSR-style codes when cross-rack repair bandwidth is the bottleneck.
 
 **When not to use LRC.** When you must survive *any* 4 losses (use MDS), with narrow stripes
 ($k \le 6$, RS repair is already cheap), or when placement cannot keep each local group spread
@@ -547,56 +630,63 @@ changed in a few places. You want to upload and store only what changed, so you 
 chunks and recognize chunks you already have (section 8). The question is *where to cut*.
 
 **Fixed-size chunking** (`fixed_chunks`) is fast and perfect for in-place overwrites, but an
-*insertion* or *deletion* shifts every later byte, so every later chunk changes. With $e$
-random edits only the bytes before the first edit survive: $E[\text{reuse}] = 1/(e + 1)$.
+*insertion* or *deletion* shifts every later byte, so every later chunk changes. With $e$ random
+edits only the bytes before the first edit survive. The edits cut the file into $e + 1$ pieces of
+equal average length, so the average reuse is $1/(e + 1)$.
 
 **Content-defined chunking (CDC)** cuts where the content says so: slide a rolling hash and cut
-when it matches a pattern (e.g. top 13 bits zero, probability $2^{-13}$, ~8 KiB chunks). The hash
-depends only on the last few dozen bytes, so after an edit the cut points re-synchronise within
-one chunk and every later chunk is unchanged. LBFS (SOSP 2001) introduced it; backup tools
-(restic, borg) and sync systems use it. The **Gear hash** (FastCDC) is one shift and one add per
-byte:
+when it matches a pattern (e.g. top 13 bits zero, probability $2^{-13}$ per byte). Waiting for
+something that happens with probability $p$ takes $1/p$ tries on average, as a six takes 6 rolls
+of a die, so these chunks are ~8 KiB long. The hash depends only on the last few dozen bytes, so
+after an edit the cut points re-synchronise within one chunk and every later chunk is unchanged.
+LBFS (SOSP 2001) introduced it; backup tools (restic, borg) and sync systems use it. The **Gear
+hash** (FastCDC) is one shift and one add per byte:
 
-```python
-# chunking.py, gear_chunks (core loop)
-h = ((h << 1) + gear[data[i]]) & MASK64
-i += 1
-length = i - start
-if (length >= min_size and not (h & mask)) or length >= max_size:
-    chunks.append(data[start:i])
-    start, h = i, 0
+```cpp
+// chunking.hpp, gear_chunks (core loop)
+h = (h << 1) + GEAR[static_cast<u8>(data[i])];
+++i;
+const std::size_t length = i - start;
+if ((length >= min_size && (h & mask) == 0) || length >= max_size) {
+    chunks.push_back(data.substr(start, length));
+    start = i, h = 0;
+}
 ```
 
-The shift makes bit $j$ depend only on the last $j + 1$ bytes (an implicit 64-byte window), so
-the mask must test the **top** bits (`top_mask`). `rabin_chunks` uses an explicit 48-byte
-polynomial window and costs twice as much here (1.18 s vs 0.57 s per MiB; FastCDC 0.38 s).
-Because no cut is allowed before `min_size`, the mean chunk is about
+The shift makes bit $j$ depend only on the last $j + 1$ bytes (an implicit 64-byte window), so the
+mask must test the **top** bits (`top_mask`). `rabin_chunks` uses an explicit 48-byte polynomial
+window and costs about 6 times as much here (`./run blob_storage/chunking`: ~3.5 ms vs ~0.6 ms per
+MiB; FastCDC ~0.5 ms). Because no cut is allowed before `min_size`, the mean chunk is about
 $\text{min} + 2^{\text{bits}}$ (9,638 bytes for Gear with an 8 KiB mask and 2 KiB minimum).
 
 **FastCDC's two tricks** (Xia et al., USENIX ATC 2016): skip hashing the first `min_size` bytes,
 and *normalized chunking*: a harder mask (2 more bits) before the target size and an easier one
 after, which squeezes sizes around the target.
 
-![Chunk size distribution](images/chunk_sizes.png)
+![Chunk size distribution](images/chunk_sizes.svg)
 
 **What to look at:** Rabin and Gear give the geometric shape of "cut with probability $2^{-11}$
 per byte after the minimum": a pile-up above 512 bytes and a long tail (sd 2,183 and 1,839
 bytes for a 2 KiB target). FastCDC's sd is 722 bytes, most chunks between 2 and 3.5 KiB.
 
-**Why the spread matters.** An edit lands in a chunk with probability proportional to its size,
-so it invalidates the size-biased mean $E[S^2]/E[S] = \bar{s} + \sigma^2/\bar{s}$ bytes: about
-$4{,}835 + 3{,}634^2/4{,}835 \approx 7{,}600$ for Gear vs
-$4{,}463 + 1{,}377^2/4{,}463 \approx 4{,}900$ for FastCDC on the check's corpus. Big chunks are where edits land.
+**Why the spread matters.** An edit lands in a chunk with probability proportional to its size.
+Take two chunks of 1 KB and 9 KB: a random byte lies in the big one 9 times out of 10, so the
+chunk that an edit invalidates is on average $0.1 \cdot 1 + 0.9 \cdot 9 = 8.2$ KB, not the mean of
+5 KB. For any sizes $S$ with mean $\bar{s}$ and standard deviation $\sigma$ this *size-biased*
+mean is $E[S^2]/E[S] = \bar{s} + \sigma^2/\bar{s}$, where $E$ is the average over the chunks and
+$E[S^2] = \bar{s}^2 + \sigma^2$. On the check's corpus that is about
+$4{,}835 + 3{,}634^2/4{,}835 \approx 7{,}600$ bytes for Gear vs
+$4{,}463 + 1{,}377^2/4{,}463 \approx 4{,}900$ for FastCDC. Big chunks are where edits land.
 
-![CDC dedup vs edits](images/cdc_dedup_vs_edits.png)
+![CDC dedup vs edits](images/cdc_dedup_vs_edits.svg)
 
-**What to look at:** after one 16-byte insertion into 512 KiB, fixed 4 KiB blocks keep 49.7%
-of the bytes (on the $1/(e+1)$ curve) and CDC keeps 98.5–99.1%; after 8 insertions, 12.2% vs
-93.0% (FastCDC); after 64, 1.2% vs 56.7%, with Gear at 40.6% because of its wider sizes. On a
-1 MiB file `chunking.py` shows the asymmetry: an insertion or deletion in the middle leaves
-fixed chunking at 50.0% (65 new chunks) and every CDC at ≥ 98.8% (1 new chunk), but an
-in-place *overwrite* costs fixed chunking only 1 chunk too. So block devices and databases use
-fixed blocks; file sync and backup use CDC.
+**What to look at:** after one 16-byte insertion into 512 KiB, fixed 4 KiB blocks keep 49.7% of
+the bytes (on the $1/(e+1)$ curve) and CDC keeps 98.5–99.1%; after 8 insertions, 12.2% vs 93.0%
+(FastCDC); after 64, 1.2% vs 56.7%, with Gear at 40.6% because of its wider sizes. On a 1 MiB file
+`./run blob_storage/chunking` shows the asymmetry: an insertion or deletion in the middle leaves
+fixed chunking at 50.0% (65 new chunks) and every CDC at ≥ 98.8% (1 new chunk), but an in-place
+*overwrite* costs fixed chunking only 1 chunk too. So block devices and databases use fixed
+blocks; file sync and backup use CDC.
 
 **Choosing the chunk size.** Each chunk costs an index entry (~50 bytes with its hash). Per PB:
 8 KiB chunks mean $1.2 \times 10^{11}$ entries (~6 TB of index, sharded on SSD: backup
@@ -612,15 +702,16 @@ the cut decision: that brings the shift problem back.
 **The problem.** The same installer uploaded by a million users, nightly backups 99% identical
 to last night's: storing each copy wastes most of the disk.
 
-**Content addressing** names every chunk by the SHA-256 of its bytes (`ChunkStore.put`):
+**Content addressing** names every chunk by the SHA-256 of its bytes (`ChunkStore::put`):
 
 - **Dedup is a lookup.** In the check, 5 identical 60 KB objects write 60,000 bytes, not
-  300,000; the demo in `object_store.py` stores two 200 KB objects differing by a 4-byte
+  300,000; `./run blob_storage/object_store` stores two 200 KB objects differing by a 4-byte
   insertion in 204,179 unique bytes instead of 400,004 (306,366 physical after RS(4,2)).
 - **Integrity is free**: the name is the checksum, re-verified on every read (`get`).
 - **Immutability is guaranteed**: chunks can be cached forever, anywhere.
 
-**Collisions?** The birthday bound for $n = 10^{12}$ chunks:
+**Collisions?** $n$ chunks make about $n^2/2$ pairs, and each pair collides with probability
+$2^{-256}$ (the birthday bound). For $n = 10^{12}$ chunks:
 
 ```math
 P(\text{collision}) \approx \frac{n^2}{2^{257}} = \frac{10^{24}}{2.3 \times 10^{77}} \approx 4 \times 10^{-54}
@@ -648,7 +739,7 @@ and a chunk's last reference can vanish just as someone is about to reuse it.
 | Reference counting | +1 per manifest or in-progress part, −1 on release, free at 0 | incremental, prompt | lost decrement leaks, double decrement corrupts | online path |
 | Mark and sweep | walk all metadata, keep what is referenced | obviously correct, self-healing | scans everything | periodic audit |
 
-`object_store.py` does both: `incref`/`decref` on every commit, delete and multipart step, and
+`object_store.hpp` does both: `incref`/`decref` on every commit, delete and multipart step, and
 `referenced_digests()` as the reference. After 300 random operations the check finds every
 refcount equal to the mark-and-sweep count, GC freeing exactly the unreferenced chunks (174
 freed, 23 kept) and every live object equal to a shadow copy.
@@ -671,10 +762,11 @@ sequenceDiagram
 
 The fix is a **grace period**: `stage` and `decref` touch the chunk, and `gc(grace_s)` only
 collects chunks unreferenced *and* untouched for longer than any stage-to-commit gap (upload
-timeout plus clock skew). `commit` also re-checks that its chunks exist, so the worst case is a
-retried PUT, never a visible corrupt object. The check replays this interleaving: with a 600 s
-grace B survives; with `grace_s=0` (negative control) B's chunk is already gone. Leases on
-staged chunks or generation-based GC achieve the same.
+timeout plus clock skew). `commit` also checks that all its chunks exist before it changes
+anything, so the worst case is a retried PUT, never a visible corrupt object. The check replays
+this interleaving: with a 600 s grace B survives; with no grace period (`gc(0)`, the negative
+control) B's chunk is already gone. Leases on staged chunks or generation-based GC achieve the
+same.
 
 **When not to delete promptly.** GC bugs destroy data that every replica and parity agree on.
 Mature stores soft-delete, reclaim later after an independent audit, and alarm on GC rate
@@ -683,12 +775,13 @@ spikes.
 ## 10. Multipart and resumable uploads, presigned URLs
 
 **The problem.** A 5 GB video over a 20 Mbit/s uplink takes
-$5 \times 10^9 \times 8 / (2 \times 10^7) = 2{,}000$ s. If the connection drops with probability 2% per minute, one stream
-succeeds with probability $0.98^{33} \approx 0.51$. And API servers should not proxy 5 GB.
+$5 \times 10^9 \times 8 / (2 \times 10^7) = 2{,}000$ s, 33 minutes. If the connection drops with
+probability 2% per minute, one stream succeeds with probability $0.98^{33} \approx 0.51$. And API
+servers should not proxy 5 GB.
 
 **Multipart upload** (`create_multipart_upload`, `upload_part`, `complete_multipart_upload`):
-parts go up independently, in parallel, in any order; only failed parts are retried. With
-100 MB parts (40 s each) a part fails with probability about 1.3% and costs 40 s, not 33
+parts go up independently, in parallel, in any order; only failed parts are retried. With 100 MB
+parts (40 s each) a part fails with probability $1 - 0.98^{40/60}$ = 1.3% and costs 40 s, not 33
 minutes. As in S3:
 
 - Re-uploading a part number replaces it (idempotent retries); completion validates ascending
@@ -705,11 +798,11 @@ the server for its committed offset, continue from there.
 `(method, bucket, key, expiry)` with a server-side secret, and the storage front end recomputes
 the HMAC in constant time.
 
-```python
-# object_store.py
-def _sign(self, method, bucket, key, expires):
-    msg = f"{method}\n{bucket}\n{key}\n{expires}".encode()
-    return hmac.new(self.secret, msg, hashlib.sha256).hexdigest()
+```cpp
+// object_store.hpp, class ObjectStore
+std::string sign(const std::string& method, const std::string& bucket, const std::string& key, i64 expires) const {
+    return hex(hmac(sha256, options.secret, f("{}\n{}\n{}\n{}", method, bucket, key, expires)));
+}
 ```
 
 The check confirms rejection after expiry, with a changed key, and with another method. AWS's
@@ -758,13 +851,13 @@ alone: a linearizable conditional write ([`../consensus/`](../consensus/)), whic
 the toy.
 
 **Concurrency control.** Plain PUTs are last-writer-wins. `If-None-Match: *` creates only if
-absent (`commit(..., if_none_match=True)` raises `PreconditionFailed`): write-once outputs,
-leader files. `If-Match: <etag>` is compare-and-swap on one key, the hook table formats like
-Iceberg and Delta need (or an external catalog) to commit safely. S3 added conditional writes
-in 2024. **Versioning** keeps every version and turns DELETE into a *delete marker*
-(`versioning=True`), so mistakes are recoverable; expire non-current versions or the bucket
-grows forever. *Object lock* (WORM) forbids deletion before a retention date; in compliance mode
-not even the account root can shorten it: ransomware-resistant backups.
+absent (`commit` with `if_none_match` throws `PreconditionFailed`): write-once outputs, leader
+files. `If-Match: <etag>` is compare-and-swap on one key, the hook table formats like Iceberg and
+Delta need (or an external catalog) to commit safely. S3 added conditional writes in 2024.
+**Versioning** keeps every version and turns DELETE into a *delete marker*
+(`create_bucket(name, true)`), so mistakes are recoverable; expire non-current versions or the
+bucket grows forever. *Object lock* (WORM) forbids deletion before a retention date; in compliance
+mode not even the account root can shorten it: ransomware-resistant backups.
 
 **Cross-region replication is asynchronous.** Strong consistency holds *within* a region; S3
 Replication (like Azure GRS and GCS dual-region) copies new versions to another region in the
@@ -808,7 +901,7 @@ deletion two-step, so know how long "deleted" bytes physically survive.
 prices for it is the biggest storage cost mistake. Clouds sell the same durability at very
 different prices by trading latency, retrieval fees and minimum durations. Amazon S3 list
 prices (us-east-1, first band, from the public pricing page; they change, so treat them as
-orders of magnitude), as in `object_store.TIERS`:
+orders of magnitude), as in `TIERS` of `object_store.hpp`:
 
 | Tier | Storage \$/GB-month | Retrieval \$/GB | Minimum duration | First byte |
 |---|---|---|---|---|
@@ -818,41 +911,43 @@ orders of magnitude), as in `object_store.TIERS`:
 | Glacier Flexible Retrieval | 0.0036 | 0.01 (standard) | 90 days | minutes to hours |
 | Glacier Deep Archive | 0.00099 | 0.02 (standard) | 180 days | within 12 hours |
 
-![Tier costs](images/tier_costs.png)
+![Tier costs](images/tier_costs.svg)
 
-**What to look at:** storage alone spans 23x (\$23 to \$0.99 per TB-month). Adding retrieval of
-a fraction $f$ of the data per month, the crossovers are IA vs Standard at
-$12.5 + 10f = 23 \Rightarrow f = 105\%$, Glacier IR vs IA at $f = 42.5\%$, Deep Archive vs
-Flexible at $f = 26\%$. So for data read less than about once a month Standard never wins on
-storage plus retrieval; what keeps data there is request fees, small objects (IA bills a
-minimum size), unpredictable access and early-deletion penalties, which is what intelligent
-tiering automates. **Lifecycle rules** (`apply_lifecycle`) move versions by age, expire old
-versions and logs, and abort incomplete uploads; deleting is the cheapest tier.
+**What to look at:** storage alone spans 23x (\$23 to \$0.99 per TB-month). The right panel adds
+the retrieval of a fraction $f$ of the data each month. In \$ per TB-month, IA costs 12.5 for
+storage plus 10 for each full read, so it costs as much as Standard when $12.5 + 10f = 23$, that
+is $f = 1.05$: reading everything a bit more than once a month. In the same way Glacier IR and IA
+cross at $f = 0.425$, and Deep Archive and Flexible at $f = 0.26$ (the black dots). So for data
+read less than about once a month Standard never wins on storage plus retrieval; what keeps data
+there is request fees, small objects (IA bills a minimum size), unpredictable access and
+early-deletion penalties, which is what intelligent tiering automates. **Lifecycle rules**
+(`apply_lifecycle`) move versions by age, expire old versions and logs, and abort incomplete
+uploads; deleting is the cheapest tier.
 
 **At scale.** 1 PB in S3 Standard is about \$21–23k per month. On your own fleet the scheme
-multiplies raw disk: 100 PB logical is 300 PB raw with 3x replication, 140 PB with RS(10,4),
-133 PB with LRC(12,2,2). At an assumed \$5 per raw TB-month fully loaded, 3x → LRC saves
-$167{,}000 \text{ TB} \times \$5 \approx \$835$k per month. **Egress** is the hidden line item:
-internet egress is priced per GB, on the order of \$0.05–0.09 at list price, more than a month
-of storage, which is why a CDN fronts anything popular (section 15). **When not to tier:**
-bursty restores, tiny objects, data deleted before the minimum duration.
+multiplies raw disk: 100 PB logical is 300 PB raw with 3x replication, 140 PB with RS(10,4), 133
+PB with LRC(12,2,2). At an assumed \$5 per raw TB-month fully loaded, 3x → LRC saves 167,000 TB ×
+\$5 ≈ \$835k per month. **Egress** is the hidden line item: internet egress is priced per GB, on
+the order of \$0.05–0.09 at list price, more than a month of storage, which is why a CDN fronts
+anything popular (section 15). **When not to tier:** bursty restores, tiny objects, data deleted
+before the minimum duration.
 
 ## 14. Integrity: checksums end to end, scrubbing and bit rot
 
 **The problem.** Storage returns wrong data without an error: latent sector errors, misdirected
 writes, firmware, RAM and software bugs. A field study of 1.5 million disks (Bairavasundaram et
-al., SIGMETRICS 2007) found latent sector errors on a few percent of them; at exabyte scale
-"rare" means daily.
+al., SIGMETRICS 2007) found latent sector errors on 3.45% of them within 32 months, and on 3.15%
+of the large "nearline" disks in their first year. At exabyte scale "rare" means daily: 1 EB is
+50,000 disks of 20 TB, and 3% of those per year is about 4 new cases a day.
 
-**Defense in depth, as in `object_store.py`:** (1) a *client checksum* verified before commit
-(S3: `Content-MD5`, and since 2022 CRC32, CRC32C, SHA-1 or SHA-256); (2) a *per-shard CRC*
-checked on every read, where a mismatch makes the shard an **erasure** that the code repairs
-like a dead disk (`_healthy_shards`); (3) the *end-to-end SHA-256* re-checked after decoding,
-catching bugs in the decode path; (4) **scrubbing** everything in the background
-(`scrub`, `repair`). The check flips bits in 82 shards (≤ 2 per chunk): reads stay correct,
-scrub finds exactly those 82, repair rewrites them, a second scrub finds none. Remove the CRC
-test (exercise 3) and layer 3 catches the corruption with an `IOError` instead of returning
-wrong bytes.
+**Defense in depth, as in `object_store.hpp`:** (1) a *client checksum* verified before commit
+(S3: `Content-MD5`, and since 2022 CRC32, CRC32C, SHA-1 or SHA-256); (2) a *per-shard CRC* checked
+on every read, where a mismatch makes the shard an **erasure** that the code repairs like a dead
+disk (`healthy_shards`); (3) the *end-to-end SHA-256* re-checked after decoding, catching bugs in
+the decode path; (4) **scrubbing** everything in the background (`scrub`, `repair`). The check
+flips bits in 82 shards (≤ 2 per chunk): reads stay correct, scrub finds exactly those 82, repair
+rewrites them, a second scrub finds none. Remove the CRC test (exercise 3) and layer 3 catches the
+corruption with an `IoError` instead of returning wrong bytes.
 
 **Scrub rate is a durability knob.** An undetected latent error silently removes a shard of
 redundancy. Scrubbing a 20 TB disk at a 20 MB/s background budget takes $10^6$ s, about 12
@@ -880,13 +975,12 @@ and access policy. Encryption fights dedup: encrypt *after* dedup with per-tenan
 for distant users, and a hot partition.
 
 **A CDN is a cache of immutable objects.** Put the content hash or version in the URL and the
-response can be cached with `Cache-Control: public, max-age=31536000, immutable`; updates get
-new URLs instead of invalidations. With hit ratio $h$ the origin sees $(1 - h)$ of the traffic:
-1 PB/month at 95% is 50 TB at the origin, at 99% only 10 TB ([`../caching/`](../caching/),
+response can be cached with `Cache-Control: public, max-age=31536000, immutable`; updates get new
+URLs instead of invalidations. With hit ratio $h$ the origin sees $(1 - h)$ of the traffic: 1
+PB/month at 95% is 50 TB at the origin, at 99% only 10 TB ([`../caching/`](../caching/),
 [`../networking/`](../networking/)). An origin shield collapses many edges' misses into one.
-**Range requests** (`get_object(..., byte_range=(a, b))`) fetch only overlapping chunks: video
-seeking, resumed downloads, Parquet footers and column chunks (the check verifies 30 random
-ranges).
+**Range requests** (`get_object` with a byte range) fetch only overlapping chunks: video seeking,
+resumed downloads, Parquet footers and column chunks (the check verifies 30 random ranges).
 
 **Video** ([`../interviews/10-video-streaming.md`](../interviews/10-video-streaming.md)): the
 multipart upload lands in a raw bucket; transcoding produces a **bitrate ladder** (several
@@ -911,7 +1005,7 @@ presign straight to the bucket.
   (section 14). In December 2020, strong read-after-write consistency for GET/PUT/LIST/DELETE at
   no extra cost: a metadata-path change (section 11; the toy's atomic `commit()`). The storage
   node was rewritten as ShardStore (Rust, LSM-based) and validated with lightweight formal
-  methods: executable reference models plus property-based tests, the shape of `blob_check.py`.
+  methods: executable reference models plus property-based tests, the shape of `blob_check.cpp`.
 - **Trade-off / what it cost:** Years of work on the metadata path; a deliberately narrow API.
 - **Lesson for your interviews:** "Durability is a model plus operational discipline;
   consistency is a property of the metadata service, because the bytes are immutable."
@@ -928,7 +1022,7 @@ presign straight to the bucket.
   index: one disk I/O per read. f4 stores warm BLOBs as RS(10,4) within a cell and survives a
   datacenter loss by storing the XOR of blocks from two datacenters in a third: effective
   replication 2.8 (RS(10,4) in two places) or 2.1 (XOR scheme) instead of 3.6. Toy versions:
-  `ReedSolomon(10, 4)` and `gf256.xor_bytes`.
+  `ReedSolomon(10, 4)` and `gf256::xor_bytes`.
 - **Trade-off / what it cost:** Slower degraded reads and recovery, a migration pipeline between
   tiers, compaction for deletes.
 - **Lesson for your interviews:** "Segment by temperature: replicate hot data, erasure-code warm
@@ -1132,9 +1226,11 @@ Answer each one out loud in under two minutes, then open the answer.
 5. [Staff] How does durability scale with MTTR and with the number of tolerated failures f?
    <details><summary>Answer</summary>
 
-   MTTDL $\approx f!\,\mu^f (n-f-1)!/(n!\,\lambda^{f+1})$: loss probability scales as
-   $\text{MTTR}^f$, and each extra parity multiplies MTTDL by about $\mu/\lambda$ (~72,000 at
-   AFR 2%, MTTR 6 h). For 3x replication, MTTR 1 h vs 4 h is a 16x MTTDL difference.
+   MTTDL $\approx f! \mu^f (n-f-1)! / (n! \lambda^{f+1})$: loss probability scales as
+   $\text{MTTR}^f$, and one more parity shard multiplies MTTDL by about
+   $\frac{f+1}{n+1} \cdot \frac{\mu}{\lambda}$. At AFR 2% and MTTR 6 h, $\mu/\lambda$ is ~72,000, so
+   RS(10,3) → RS(10,4) gains 4/14 of that, ~20,700 (4.3 nines). For 3x replication, MTTR 1 h vs 4 h
+   is a 16x MTTDL difference.
 
    **Follow-up:** Repairs are parallel in your model. What if a shared network budget makes them
    serial? — With repair rate $\mu$ instead of $i\mu$ in state $i$, the $f!$ in the closed form
@@ -1450,7 +1546,8 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     Spread evenly, an AZ holds $\lceil n/3 \rceil$ shards, so you need $m \ge \lceil n/3 \rceil$,
-    i.e. overhead $\ge 1.5$x: RS(6,3) or RS(10,5) work, RS(10,4) does not (5 shards in some AZ).
+    i.e. an overhead of at least 1.5x: RS(6,3) or RS(10,5) work, RS(10,4) does not (5 shards in
+    some AZ).
     The costs (section 3): zero margin during the outage (RS(6,3) is down to exactly $k$ shards);
     repair reads 4 of its 6 helpers across AZs (a 20 TB disk = 80 TB cross-AZ, ~\$1,600 at
     \$0.02/GB); 67% of every healthy GET's bytes come from other AZs; range reads that hit the dead
@@ -1458,8 +1555,9 @@ Answer each one out loud in under two minutes, then open the answer.
     and repairs locally and still has a spare replica during an AZ outage.
 
     **Follow-up:** Product wants "an AZ outage plus one disk failure" at the lowest overhead with
-    three AZs. Pick the code and compute it. — You need $m \ge \lceil (k+m)/3 \rceil + 1$, which
-    allows $k \le 2m - 3$: RS(3,3) at 2.0x, RS(5,4) at 1.8x, RS(7,5) at 1.71x, RS(9,6) at 1.67x.
+    three AZs. Pick the code and compute it. — You need $m \ge \lceil (k+m)/3 \rceil + 1$, that is
+    $\lceil (k+m)/3 \rceil \le m - 1$. Because $m - 1$ is a whole number, that means
+    $(k+m)/3 \le m - 1$, so $k \le 2m - 3$: RS(3,3) at 2.0x, RS(5,4) at 1.8x, RS(7,5) at 1.71x, RS(9,6) at 1.67x.
     Overhead approaches 1.5x only as stripes widen (more helpers per repair, more shards per
     read), so many designs keep RS(6,3) and accept zero margin for the outage's duration, use a
     fourth AZ (RS(8,4) over 4 AZs survives an AZ plus a disk at 1.5x, +1 in the brute-force
@@ -1469,8 +1567,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 20. Exercises
 
-1. **Break the field.** In `gf256.py`, change `POLY = 0x11D` to `0x11B` (the AES polynomial:
-   irreducible but 2 is not a generator). Predict which checks fail, run `blob_check.py`, and
+1. **Break the field.** In `gf256.hpp`, change `POLY = 0x11D` to `0x11B` (the AES polynomial:
+   irreducible but 2 is not a generator). Predict which checks fail, run
+   `./run blob_storage/blob_check`, and
    explain why irreducible is enough for the field but primitive is needed for the log tables.
 
    <details><summary>Observed</summary>
@@ -1479,12 +1578,12 @@ Answer each one out loud in under two minutes, then open the answer.
    of 65,536 pairs disagree), "every non-zero byte has an inverse ... 2 generates all 255" (2
    has only 51 distinct powers), "a*(b+c) == a*b + a*c ..." (52,020 failures: the tables no
    longer describe a field) and "M * inv(M) == I" (0 of the random matrices invert correctly).
-   Section 2 then crashes with `DecodeError` (the first RS(4,2) decode finds the survivors
-   "rank < 4"), so nothing after it runs.
+   Section 2 then stops with a `DecodeError` that nothing catches (the first RS(4,2) decode finds
+   "survivors have rank < 4"), so nothing after it runs.
 
    </details>
 
-2. **Break the GC.** In `ChunkStore.gc`, drop `and info.last_touch <= cutoff`. Predict which check
+2. **Break the GC.** In `ChunkStore::gc`, drop `&& info.last_touch <= cutoff`. Predict which check
    fails, and whether the full random-workload GC check also fails.
 
    <details><summary>Observed</summary>
@@ -1495,14 +1594,14 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-3. **Break integrity and repair.** (a) In `ChunkStore._healthy_shards`, drop the CRC comparison.
-   (b) In `durability.mttdl`, make repairs serial (`b = [mu if i else 0 ...]`). Predict what each
+3. **Break integrity and repair.** (a) In `ChunkStore::healthy_shards`, drop the CRC comparison.
+   (b) In `mttdl` (`durability.hpp`), make repairs serial (`b = i > 0 ? mu : 0.0`). Predict what each
    breaks, then decide which repair assumption is more realistic for your fleet.
 
    <details><summary>Observed</summary>
 
-   (a) Every check up to the bit-rot check passes; that check crashes with `IOError` ("failed
-   end-to-end verification") from `ChunkStore.get`: rotten shards are no longer erasures, decode
+   (a) Every check up to the bit-rot check passes; that check stops with an `IoError` ("failed
+   end-to-end verification") from `ChunkStore::get`: rotten shards are no longer erasures, decode
    uses them, and the SHA-256 (layer 3) catches what the CRC (layer 2) no longer does. (b) Four
    lines fail: "closed-form ... within 1% of exact" (relative error 23) and the three
    "Monte-Carlo MTTDL == Markov" lines (3x replication, RS(4,2), LRC-like; $z$ = +24.4, +19.4,
@@ -1513,7 +1612,7 @@ Answer each one out loud in under two minutes, then open the answer.
    </details>
 
 4. **LRC negative control.** Add a check that LRC global coefficients from an arbitrary sequence
-   (e.g. `EXP[(1 + 7 j) % 255]`) pass the 3-loss test but recover only 1,567 of 1,820 4-loss
+   (e.g. `EXP[(1 + 7 * j) % 255]`) pass the 3-loss test but recover only 1,567 of 1,820 4-loss
    patterns, while the Azure-style coefficients reach the maximum 1,568. Print the singular
    pattern.
 5. **Pack small objects.** Add a Haystack-style `Volume` (append-only bytes, in-memory index,
@@ -1523,22 +1622,24 @@ Answer each one out loud in under two minutes, then open the answer.
    entries; in a 1 MiB volume of 1 KB objects it is 6 shards per ~1,000 objects (0.006 per
    object). Success: those numbers within 10%, byte-equal reads of every live object after
    compaction, reclaimed bytes == the sum of deleted object sizes.
-6. **Copyset placement.** Add `placement="copyset"` to `ChunkStore.place` (198 nodes cut into 33
+6. **Copyset placement.** Add a copyset mode to `ChunkStore::place` (198 nodes cut into 33
    fixed groups of 6, each RS(4,2) chunk on one group), kill 3 random nodes at once (1.5%), and
    measure P(some chunk loses 3 of its 6 shards) over many trials with 2,000 chunks. Reference
    (the formula, $\binom{6}{3}/\binom{198}{3} = 20/1{,}274{,}196$ per chunk): random placement
-   $1 - (1 - 1.57 \times 10^{-5})^{2000} \approx 3.1\%$; copysets $33 \times 20 / 1{,}274{,}196
-   \approx 0.05\%$. Success: both measured within 3 standard errors; then count the distinct
+   $1 - (1 - 1.57 \times 10^{-5})^{2000} \approx 0.031$, 3.1%; copysets
+   $33 \times 20 / 1{,}274{,}196 \approx 0.0005$, 0.05%. Success: both measured within 3 standard errors; then count the distinct
    helper nodes that rebuild one dead node (~197 random vs 5 copyset) and state the repair-time
    ratio this implies.
 7. **Degraded-read latency.** Give each node a lognormal latency, simulate GETs while one node is
    down, and plot p50/p99 for 3x replication, RS(12,4) and LRC(12,2,2). Add hedging (request
    $k+1$ shards, use the first $k$) and measure the p99 gain. Reference (lognormal per-shard
    latency, median 10 ms, $\sigma = 0.5$; 50,000 seeded GETs): one read p50/p99 = 10/32 ms; the
-   slowest of 12 = 22/48 ms (the formula: the $0.99^{1/12}$ quantile, 48 ms); 12 of 13 hedged =
+   slowest of 12 = 22/48 ms (with $F(x)$ the share of single reads faster than $x$, all 12 are faster
+   with probability $F(x)^{12}$; setting that to 0.99 gives $F(x) = 0.99^{1/12} = 0.9992$, 48 ms);
+   12 of 13 hedged =
    18/31 ms; slowest of 6 (an LRC local repair) = 18/43 ms. Success: your p99s within 5% of
    these, and hedging cutting RS(12,4)'s p99 by at least 30%.
-8. **Delta sync client.** Write `sync.py`: send FastCDC digests, upload only the ones the server
+8. **Delta sync client.** Write a small sync program: send FastCDC digests, upload only the ones the server
    lacks, commit a manifest. Measure bytes uploaded for 20 random edits to a 10 MB file, fixed vs
    CDC; check that the server's object equals the client's file. Reference (20 insertions,
    8 KiB average chunks, one sync after each): CDC re-uploads ~2 chunks per edit, ≤ ~330 KB in
@@ -1575,8 +1676,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Success criteria:
     - Dedup index size from chunk size and entry size, with the arithmetic. Reference: at a 5:1
-      dedup ratio 10 PB logical is 2 PB unique; at 8 KiB average chunks that is ~$2.4 \times
-      10^{11}$ chunks x ~48 B (SHA-256 + location) ≈ 12 TB of index: an on-disk, sharded index
+      dedup ratio 10 PB logical is 2 PB unique; at 8 KiB average chunks that is about
+      $2.4 \times 10^{11}$ chunks x ~48 B (SHA-256 + location) ≈ 12 TB of index: an on-disk, sharded index
       with a Bloom filter or sampling in front (section 8), not RAM.
     - Monthly \$ for 10 PB logical after an assumed dedup ratio, stated explicitly. Reference:
       2 PB in S3 Standard-IA at section 13's \$12.50/TB-month ≈ \$25k/month before requests and

@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 866.45 347.6" width="1155.27" height="463.47" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="70.41" y="23.48" width="355.59" height="286.46"/></clipPath>
+<clipPath id="c1"><rect x="503.41" y="23.48" width="355.59" height="286.46"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="866.45" height="347.6" fill="#ffffff"/>
+<path d="M71.41 24.48L71.41 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M159.81 24.48L159.81 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M248.2 24.48L248.2 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M336.6 24.48L336.6 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M425 24.48L425 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="71.41" y="37.41" width="17.68" height="21.35" fill="#d62728"/>
+<rect x="71.41" y="67.07" width="17.68" height="21.35" fill="#d62728"/>
+<rect x="71.41" y="96.72" width="17.68" height="21.35" fill="#d62728"/>
+<rect x="71.41" y="126.38" width="70.72" height="21.35" fill="#1f77b4"/>
+<rect x="71.41" y="156.03" width="106.08" height="21.35" fill="#1f77b4"/>
+<rect x="71.41" y="185.69" width="176.79" height="21.35" fill="#1f77b4"/>
+<rect x="71.41" y="215.35" width="212.15" height="21.35" fill="#1f77b4"/>
+<rect x="71.41" y="245" width="300.55" height="21.35" fill="#1f77b4"/>
+<rect x="71.41" y="274.66" width="119.34" height="21.35" fill="#2ca02c"/>
+</g>
+<path d="M71.41 24.48L71.41 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M71.41 308.94L425 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M71.41 308.94L71.41 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="71.41" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">0</text>
+<path d="M159.81 308.94L159.81 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="159.81" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">5</text>
+<path d="M248.2 308.94L248.2 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="248.2" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">10</text>
+<path d="M336.6 308.94L336.6 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="336.6" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">15</text>
+<path d="M425 308.94L425 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="425" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">20</text>
+<text x="248.2" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">TB read over the network to rebuild 1 TB of lost shards</text>
+<path d="M71.41 48.09L67.91 48.09" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="50.79" font-size="10" fill="#1a1a1a" text-anchor="end">2x replication</text>
+<path d="M71.41 77.74L67.91 77.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="80.44" font-size="10" fill="#1a1a1a" text-anchor="end">3x replication</text>
+<path d="M71.41 107.4L67.91 107.4" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="110.1" font-size="10" fill="#1a1a1a" text-anchor="end">4x replication</text>
+<path d="M71.41 137.05L67.91 137.05" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="139.75" font-size="10" fill="#1a1a1a" text-anchor="end">RS(4,2)</text>
+<path d="M71.41 166.71L67.91 166.71" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="169.41" font-size="10" fill="#1a1a1a" text-anchor="end">RS(6,3)</text>
+<path d="M71.41 196.37L67.91 196.37" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="199.07" font-size="10" fill="#1a1a1a" text-anchor="end">RS(10,4)</text>
+<path d="M71.41 226.02L67.91 226.02" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="228.72" font-size="10" fill="#1a1a1a" text-anchor="end">RS(12,4)</text>
+<path d="M71.41 255.68L67.91 255.68" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="258.38" font-size="10" fill="#1a1a1a" text-anchor="end">RS(17,3)</text>
+<path d="M71.41 285.33L67.91 285.33" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="64.91" y="288.03" font-size="10" fill="#1a1a1a" text-anchor="end">LRC(12,2,2)</text>
+<text x="94.09" y="50.52" font-size="9" fill="#1a1a1a">1 TB</text>
+<text x="94.09" y="80.17" font-size="9" fill="#1a1a1a">1 TB</text>
+<text x="94.09" y="109.83" font-size="9" fill="#1a1a1a">1 TB</text>
+<text x="147.13" y="139.48" font-size="9" fill="#1a1a1a">4 TB</text>
+<text x="182.49" y="169.14" font-size="9" fill="#1a1a1a">6 TB</text>
+<text x="253.21" y="198.8" font-size="9" fill="#1a1a1a">10 TB</text>
+<text x="288.56" y="228.45" font-size="9" fill="#1a1a1a">12 TB</text>
+<text x="376.96" y="258.11" font-size="9" fill="#1a1a1a">17 TB</text>
+<text x="195.75" y="287.76" font-size="9" fill="#1a1a1a">6.75 TB</text>
+<text x="248.2" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Repair traffic per failure (mean over shard positions)</text>
+<path d="M504.41 24.48L504.41 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M584.77 24.48L584.77 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M665.13 24.48L665.13 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M745.49 24.48L745.49 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M825.86 24.48L825.86 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c1)">
+<rect x="504.41" y="37.41" width="17.86" height="21.35" fill="#d62728"/>
+<rect x="504.41" y="67.07" width="17.86" height="21.35" fill="#d62728"/>
+<rect x="504.41" y="96.72" width="17.86" height="21.35" fill="#d62728"/>
+<rect x="504.41" y="126.38" width="71.43" height="21.35" fill="#1f77b4"/>
+<rect x="504.41" y="156.03" width="107.15" height="21.35" fill="#1f77b4"/>
+<rect x="504.41" y="185.69" width="178.58" height="21.35" fill="#1f77b4"/>
+<rect x="504.41" y="215.35" width="214.3" height="21.35" fill="#1f77b4"/>
+<rect x="504.41" y="245" width="303.59" height="21.35" fill="#1f77b4"/>
+<rect x="504.41" y="274.66" width="120.54" height="21.35" fill="#2ca02c"/>
+</g>
+<path d="M504.41 24.48L504.41 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M504.41 308.94L858 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M504.41 308.94L504.41 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="504.41" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">0</text>
+<path d="M584.77 308.94L584.77 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="584.77" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">5</text>
+<path d="M665.13 308.94L665.13 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="665.13" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">10</text>
+<path d="M745.49 308.94L745.49 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="745.49" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">15</text>
+<path d="M825.86 308.94L825.86 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="825.86" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">20</text>
+<text x="681.21" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">hours to rebuild a dead 20 TB disk (100 helpers x 50 MB/s)</text>
+<path d="M504.41 48.09L500.91 48.09" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="50.79" font-size="10" fill="#1a1a1a" text-anchor="end">2x replication</text>
+<path d="M504.41 77.74L500.91 77.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="80.44" font-size="10" fill="#1a1a1a" text-anchor="end">3x replication</text>
+<path d="M504.41 107.4L500.91 107.4" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="110.1" font-size="10" fill="#1a1a1a" text-anchor="end">4x replication</text>
+<path d="M504.41 137.05L500.91 137.05" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="139.75" font-size="10" fill="#1a1a1a" text-anchor="end">RS(4,2)</text>
+<path d="M504.41 166.71L500.91 166.71" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="169.41" font-size="10" fill="#1a1a1a" text-anchor="end">RS(6,3)</text>
+<path d="M504.41 196.37L500.91 196.37" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="199.07" font-size="10" fill="#1a1a1a" text-anchor="end">RS(10,4)</text>
+<path d="M504.41 226.02L500.91 226.02" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="228.72" font-size="10" fill="#1a1a1a" text-anchor="end">RS(12,4)</text>
+<path d="M504.41 255.68L500.91 255.68" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="258.38" font-size="10" fill="#1a1a1a" text-anchor="end">RS(17,3)</text>
+<path d="M504.41 285.33L500.91 285.33" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="497.91" y="288.03" font-size="10" fill="#1a1a1a" text-anchor="end">LRC(12,2,2)</text>
+<text x="527.27" y="50.52" font-size="9" fill="#1a1a1a">1.1 h</text>
+<text x="527.27" y="80.17" font-size="9" fill="#1a1a1a">1.1 h</text>
+<text x="527.27" y="109.83" font-size="9" fill="#1a1a1a">1.1 h</text>
+<text x="580.84" y="139.48" font-size="9" fill="#1a1a1a">4.4 h</text>
+<text x="616.56" y="169.14" font-size="9" fill="#1a1a1a">6.7 h</text>
+<text x="687.99" y="198.8" font-size="9" fill="#1a1a1a">11.1 h</text>
+<text x="723.71" y="228.45" font-size="9" fill="#1a1a1a">13.3 h</text>
+<text x="813" y="258.11" font-size="9" fill="#1a1a1a">18.9 h</text>
+<text x="629.95" y="287.76" font-size="9" fill="#1a1a1a">7.5 h</text>
+<text x="681.21" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Rebuild time when the read side is the bottleneck</text>
+</svg>
