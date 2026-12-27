@@ -19,6 +19,7 @@
 /// at the first one it reaches: to be graded one function at a time, `start` with a single target.
 /// Work in mine/ is yours: commit it to your fork. `start` refuses to overwrite an existing
 /// mine/<module>/ unless you pass --force (which deletes your work there).
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <optional>

@@ -60,7 +60,7 @@ that found my stale-read bug, and the fix".
   and stopping node processes (`process.hpp`), JSON, options, plots. `fsync` and `kill` come from
   the operating system. Never use a library for the part the project teaches.
 - **A checker proves correctness.** Every run records a history (invoke and complete events with
-  real timestamps) and a checker judges it: [`../consensus/linearizability.py`](../consensus/linearizability.py)
+  real timestamps) and a checker judges it: [`../consensus/linearizability.hpp`](../consensus/linearizability.hpp)
   for registers and KV stores, an invariant (no acknowledged write lost, counts equal the batch
   recomputation, no message processed twice) or a reference model. Include a **negative
   control**: the system with one mechanism disabled must fail the same checker, or the checker
@@ -127,10 +127,10 @@ flowchart LR
 
 ### Project 1: URL shortener service
 
-- **Builds on:** [`../estimation/`](../estimation/) (sizing, `queue_sim.py` to predict the
-  knee), [`../api_design/`](../api_design/) (`idempotency.py` for create, error model),
-  [`../caching/`](../caching/) (`policies.py`, `stampede.py`), [`../partitioning/`](../partitioning/)
-  (`ids.py` for short codes), [`../networking/`](../networking/) (keep-alive, connection reuse).
+- **Builds on:** [`../estimation/`](../estimation/) (sizing, `queue_sim.hpp` to predict the
+  knee), [`../api_design/`](../api_design/) (`idempotency.hpp` for create, error model),
+  [`../caching/`](../caching/) (`policies.hpp`, `stampede.hpp`), [`../partitioning/`](../partitioning/)
+  (`ids.hpp` for short codes), [`../networking/`](../networking/) (keep-alive, connection reuse).
   Interview twin: [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md).
 - **What you build:** `POST /links` (idempotency key), `GET /{code}` → 301/302, a store (`LogKV`
   from [`../storage_engines/`](../storage_engines/); one process owns its files), a cache with
@@ -139,7 +139,7 @@ flowchart LR
   per connection vs an event loop, connection handling, lock contention); a hot link expiring must
   not stampede the store.
 - **Acceptance tests:** p99 redirect latency within your SLO at the target load for 10 minutes;
-  the measured knee within 20% of the M/M/c prediction from `queue_sim.py` using your measured
+  the measured knee within 20% of the M/M/c prediction from `queue_sim.hpp` using your measured
   service time (random arrivals, c workers: the queue explodes as arrival rate × service time
   approaches c); 0 duplicate codes in 10 million creates across 4 processes ($n$ random codes of
   $L$ characters out of 62 give about $n^2 / (2 \cdot 62^L)$ duplicates: 14 for $L = 7$, 0.004 for
@@ -149,8 +149,8 @@ flowchart LR
 
 ### Project 2: Raft-replicated key-value store
 
-- **Builds on:** [`../consensus/`](../consensus/) (`raft.py` turned into real processes,
-  `linearizability.py` as the judge), [`../storage_engines/`](../storage_engines/) (a WAL with
+- **Builds on:** [`../consensus/`](../consensus/) (`raft.hpp` turned into real processes,
+  `linearizability.hpp` as the judge), [`../storage_engines/`](../storage_engines/) (a WAL with
   `fsync`, snapshots). Interview twin: [`../interviews/03-key-value-store.md`](../interviews/03-key-value-store.md).
 - **What you build:** 3 or 5 node processes speaking length-prefixed messages over TCP;
   `currentTerm`, `votedFor` and the log `fsync`ed before replying; snapshots; client sessions;
@@ -163,12 +163,12 @@ flowchart LR
   the negative control (`ReadMode::Local`: leaders answer reads from local state) is caught by
   the checker; after a leader `kill -9`, writes resume within 2x the maximum election timeout; no
   acknowledged write lost after killing all nodes at once and restarting them; write p50/p99
-  reported for 3 and 5 nodes, compared with `quorum_latency.py`.
+  reported for 3 and 5 nodes, compared with `quorum_latency.hpp`.
 
 ### Project 3: Mini Kafka over the network
 
-- **Builds on:** [`../messaging/`](../messaging/) (`log_broker.py`, `consumer_group.py`,
-  `transactions.py`), [`../replication/`](../replication/) (leader/follower),
+- **Builds on:** [`../messaging/`](../messaging/) (`log_broker.hpp`, `consumer_group.hpp`,
+  `transactions.hpp`), [`../replication/`](../replication/) (leader/follower),
   [`../storage_engines/`](../storage_engines/) (segment files). Interview twin:
   [`../interviews/15-distributed-message-queue.md`](../interviews/15-distributed-message-queue.md).
 - **What you build:** brokers with segment files and an offset index; `acks=0/1/all` and an
@@ -182,12 +182,12 @@ flowchart LR
   lost across 100 nemesis runs (broker kills, partitions); with `acks=1` the same runs lose
   messages (negative control); per-key order preserved for every consumer; the exactly-once
   pipeline's output equals its input exactly after crashes every 10 s; throughput vs batch size
-  and `linger` curves compared with `sizing.py`.
+  and `linger` curves compared with `messaging/sizing.hpp`.
 
 ### Project 4: Rate-limiting API gateway
 
-- **Builds on:** [`../reliability/`](../reliability/) (`rate_limiters.py`, `resilience.py`,
-  `metastable.py`), [`../api_design/`](../api_design/) (429, `Retry-After`, idempotency),
+- **Builds on:** [`../reliability/`](../reliability/) (`rate_limiters.hpp`, `resilience.hpp`,
+  `metastable.hpp`), [`../api_design/`](../api_design/) (429, `Retry-After`, idempotency),
   project 2 as the shared store. Interview twin: [`../interviews/02-rate-limiter.md`](../interviews/02-rate-limiter.md).
 - **What you build:** N gateway processes in front of a fixed-capacity backend; per-key GCRA or
   token-bucket limits enforced across gateways (local buckets + sync, or a central counter);
@@ -202,8 +202,8 @@ flowchart LR
 
 ### Project 5: Dynamo-style store
 
-- **Builds on:** [`../replication/`](../replication/) (`leaderless.py`, `merkle.py`, `clocks.py`),
-  [`../partitioning/`](../partitioning/) (`hashing.py` with virtual nodes),
+- **Builds on:** [`../replication/`](../replication/) (`leaderless.hpp`, `merkle.hpp`, `clocks.hpp`),
+  [`../partitioning/`](../partitioning/) (`hashing.hpp` with virtual nodes),
   [`../probabilistic/`](../probabilistic/) (bloom filters for the storage layer), and the Cassandra
   row of [`../papers/`](../papers/) (an accrual failure detector).
 - **What you build:** processes on a consistent-hash ring; per-request N/R/W; vector clocks and
@@ -222,8 +222,8 @@ flowchart LR
 
 ### Project 6: Streaming ad-click aggregator
 
-- **Builds on:** [`../stream_processing/`](../stream_processing/) (`stream.py`, `checkpoint.py`),
-  [`../probabilistic/`](../probabilistic/) (`cms.py`, `hll.py`), project 3 as the log. Interview
+- **Builds on:** [`../stream_processing/`](../stream_processing/) (`stream.hpp`, `checkpoint.hpp`),
+  [`../probabilistic/`](../probabilistic/) (`cms.hpp`, `hll.hpp`), project 3 as the log. Interview
   twin: [`../interviews/18-ad-click-aggregator.md`](../interviews/18-ad-click-aggregator.md).
 - **What you build:** a click generator (out of order, duplicate click ids, bursts) writing to
   your mini Kafka; an aggregator with event-time one-minute windows, a watermark, allowed
@@ -240,8 +240,8 @@ flowchart LR
 
 ### Project 7: Observability stack
 
-- **Builds on:** [`../observability/`](../observability/) (`metrics.py`, `gorilla.py`,
-  `sketches.py`, `slo.py`), [`../storage_engines/`](../storage_engines/) (blocks, index,
+- **Builds on:** [`../observability/`](../observability/) (`metrics.hpp`, `gorilla.hpp`,
+  `sketches.hpp`, `slo.hpp`), [`../storage_engines/`](../storage_engines/) (blocks, index,
   compaction), project 1 as the monitored service. Interview twin:
   [`../interviews/16-metrics-monitoring.md`](../interviews/16-metrics-monitoring.md).
 - **What you build:** an agent scraping `/metrics` from projects 1–6; a TSDB with an in-memory
@@ -251,19 +251,19 @@ flowchart LR
   across a restart must equal the truth; alerts must page on a real burn, not on a deploy blip.
 - **Acceptance tests:** bytes per sample on real scrapes close to Gorilla's 1.37; `rate()` equals
   a reference computed from raw samples, including counter resets; on injected incidents the
-  alert fires within the detection time predicted by `slo.py` and stays silent through a
+  alert fires within the detection time predicted by `slo.hpp` and stays silent through a
   simulated quiet week; ingest rate and query p99 for a 10,000-series workload reported.
 
 ### Project 8: Capstone, a multi-region design with cells and a migration plan
 
-- **Builds on:** [`../architecture/`](../architecture/) (`cells.py`, `regions.py`,
-  `migration.py`), [`../principal/`](../principal/) (`cost_model.py`, `capacity.py`, all
+- **Builds on:** [`../architecture/`](../architecture/) (`cells.hpp`, `regions.hpp`,
+  `migration.hpp`), [`../principal/`](../principal/) (`cost_model.hpp`, `capacity.hpp`, all
   templates), projects 5 and 7.
 - **What you build:** a principal-level design doc (long form:
   [`../principal/templates/design_doc.md`](../principal/templates/design_doc.md)) taking project
   5 (or 2) from one region to three: what is per cell and what is global, the cell router,
-  RPO/RTO per data type (`regions.py`), deploy blast radius (`cells.py`), the migration with CDC,
-  verification and rollback (`migration.py`), cost (`cost_model.py`), two ADRs. Then one toy
+  RPO/RTO per data type (`regions.hpp`), deploy blast radius (`cells.hpp`), the migration with CDC,
+  verification and rollback (`migration.hpp`), cost (`cost_model.hpp`), two ADRs. Then one toy
   experiment: two local "regions" 70 ms apart; measure failover loss against `failover_loss` from
   [`../architecture/`](../architecture/).
 - **The hard part:** judgement, not code. Saying what you will not do, sequencing the migration
@@ -291,10 +291,10 @@ Projects 2–7 need the same four tools. Build them in project 2, then copy them
 
 | Tool | What it does | Reference |
 |------|--------------|-----------|
-| Open-loop load generator | Seeded Poisson or bursty schedule; records intended start, latency and outcome per request. | `estimation/queue_sim.py` |
-| Nemesis | A TCP proxy per link (drop, delay, partition), kill/restart, an injected clock; seeded schedule, every action logged. | `consensus/raft.py` (`Network`) |
-| History recorder | `invoke` / `ok` / `fail` / `info` per operation; an `info` (unknown outcome) op may or may not have happened. | `consensus/linearizability.py` (`Op`) |
-| Report | One markdown file per run: config, seed, schedule, latency table, verdict, first failing history. | the `*_check.py` output format |
+| Open-loop load generator | Seeded Poisson or bursty schedule; records intended start, latency and outcome per request. | `estimation/queue_sim.hpp` |
+| Nemesis | A TCP proxy per link (drop, delay, partition), kill/restart, an injected clock; seeded schedule, every action logged. | `consensus/raft.hpp` (`Network`) |
+| History recorder | `invoke` / `ok` / `fail` / `info` per operation; an `info` (unknown outcome) op may or may not have happened. | `consensus/linearizability.hpp` (`Op`) |
+| Report | One markdown file per run: config, seed, schedule, latency table, verdict, first failing history. | the `*_check` output format |
 
 ## 5. Why this matters for a principal engineer
 

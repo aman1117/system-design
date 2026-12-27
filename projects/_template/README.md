@@ -16,11 +16,11 @@ histories, reports) goes to `projects/NN-name/out/`.
 
 | Command | What it does | Time |
 |---------|--------------|------|
-| `python projects/NN-name/run.py --check-only` | The copied module checks + the project's unit checks | < 30 s |
-| `python projects/NN-name/run.py --nodes 3 --seed 1` | Start the cluster on `127.0.0.1` (random ports), run a smoke workload, stop | < 1 min |
-| `python projects/NN-name/run.py --load 2000 --duration 600 --seed 1` | Open-loop load test at the target rate; writes the latency report | 10 min |
-| `python projects/NN-name/run.py --nemesis partitions,kills --runs 100 --seed 1` | Seeded fault-injection runs, each judged by the checker | |
-| `python projects/NN-name/run.py --negative-control` | The same runs with one mechanism disabled: the checker must fail | |
+| `./run projects/NN-name/run --check-only` | The copied module checks + the project's unit checks | < 30 s |
+| `./run projects/NN-name/run --nodes 3 --seed 1` | Start the cluster on `127.0.0.1` (random ports), run a smoke workload, stop | < 1 min |
+| `./run projects/NN-name/run --load 2000 --duration 600 --seed 1` | Open-loop load test at the target rate; writes the latency report | 10 min |
+| `./run projects/NN-name/run --nemesis partitions,kills --runs 100 --seed 1` | Seeded fault-injection runs, each judged by the checker | |
+| `./run projects/NN-name/run --negative-control` | The same runs with one mechanism disabled: the checker must fail | |
 
 Reproduce any failure with the seed and schedule from its `failure_log.md` entry.
 
@@ -65,7 +65,7 @@ Open-loop, seeded, after a warm-up. Hardware and OS:
 
 - The knee (load at which p99 crosses the SLO) and what bounds it (CPU, `fsync`, the network,
   a lock, one busy thread), with the evidence:
-- Prediction vs measurement (e.g. `../../estimation/queue_sim.py` with your measured service
+- Prediction vs measurement (e.g. `../../estimation/queue_sim.hpp` with your measured service
   time):
 
 ### Fault injection and checker

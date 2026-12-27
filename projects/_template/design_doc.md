@@ -75,7 +75,7 @@ on-disk format changes), how you would migrate data into it, and how you roll ba
 ## 11. Cost
 
 The dominant cost at production scale (machines, storage, cross-zone traffic), with the
-arithmetic ([`../../principal/cost_model.py`](../../principal/cost_model.py)), and the main
+arithmetic ([`../../principal/cost_model.hpp`](../../principal/cost_model.hpp)), and the main
 lever to reduce it.
 
 ## 12. Open questions

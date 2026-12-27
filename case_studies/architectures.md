@@ -111,32 +111,32 @@ record. Storage replicas hold the WAL plus a B-tree of items.
 2. **Leader-based Multi-Paxos per partition instead of leaderless sloppy quorums.** *Rejected:*
    Dynamo's vector-clock siblings that the application merges. *Why:* a leader gives strongly
    consistent reads and one order of writes. *Cost:* a new leader waits out the old leader's
-   lease before serving. Compare [`replication/leaderless.py`](../replication/leaderless.py)
-   (`merge_versions`) with [`consensus/raft.py`](../consensus/raft.py).
+   lease before serving. Compare [`replication/leaderless.hpp`](../replication/leaderless.hpp)
+   (`merge_versions`) with [`consensus/raft.hpp`](../consensus/raft.hpp).
 3. **Log replicas to restore quorum fast.** Rebuilding a failed storage replica means copying a
    B-tree (minutes); adding a **log replica** holding only recent WAL entries takes seconds.
    *Lesson:* separate "durable vote" from "full copy". Module:
-   [`storage_engines`](../storage_engines/) (WAL vs [`btree.py`](../storage_engines/btree.py)).
+   [`storage_engines`](../storage_engines/) (WAL vs [`btree.hpp`](../storage_engines/btree.hpp)).
 4. **Admission control moved from per-partition to global.** Provisioned throughput was first
    divided equally among partitions, so splitting a hot partition *diluted* its share and
    customers were throttled while the table was under its limit. **Bursting** and **adaptive
    capacity** helped; **global admission control (GAC)** then replaced adaptive capacity: each router keeps
    a local token bucket refilled from a central GAC service every few seconds, and hot partitions
    are **split for consumption** at a key chosen from observed traffic. Modules:
-   [`reliability/rate_limiters.py`](../reliability/rate_limiters.py) (`TokenBucket`),
-   [`partitioning/hotkeys.py`](../partitioning/hotkeys.py), [`partitioning`](../partitioning/) section 14.
+   [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp) (`TokenBucket`),
+   [`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp), [`partitioning`](../partitioning/) section 14.
 5. **Constant-work metadata caching.** Routers originally cached a table's routing data on first
    use, with a hit rate of about 99.75%. The catch: a cold fleet (new routers, restarts) sent
    *every* request to the metadata service instead of 0.25% of them, 400 times the normal load, so
    it had to be sized for full DynamoDB traffic. The new partition-map cache issues an asynchronous
    refresh to MemDS on every hit, so MemDS sees constant load regardless of hit rate. *Rejected:* a
    cache that hides the work it would take to run without it. Modules:
-   [`reliability/metastable.py`](../reliability/metastable.py) and the "cache as a modal dependency"
+   [`reliability/metastable.hpp`](../reliability/metastable.hpp) and the "cache as a modal dependency"
    case study in [`caching`](../caching/) section 13.
 6. **Formal methods and continuous verification.** The replication protocol is specified in TLA+
    and model-checked when features change it; checksums guard log entries and S3 archives, and scrubbing
    verifies replicas against archived logs. Module:
-   [`consensus/linearizability.py`](../consensus/linearizability.py).
+   [`consensus/linearizability.hpp`](../consensus/linearizability.hpp).
 
 **What went wrong / how it evolved.** Dynamo (SOSP 2007) ran the shopping cart as an
 always-writeable leaderless store; DynamoDB (2012) kept the partitioned key-value shape but
@@ -199,7 +199,7 @@ table; transactions across groups run **two-phase commit with Paxos groups as pa
    kept small by GPS receivers and atomic clocks in every datacenter. *Alternatives:* a central
    timestamp oracle (one hop to one place for every transaction, globally) or pure logical
    clocks (cannot order transactions that never communicate). Module:
-   [`replication/clocks.py`](../replication/clocks.py) (`SkewedClock`, `HLC`) shows what goes
+   [`replication/clocks.hpp`](../replication/clocks.hpp) (`SkewedClock`, `HLC`) shows what goes
    wrong without bounded skew.
 2. **Commit wait.** The coordinator picks commit timestamp `s ≥ TT.now().latest` and does not
    release the commit until `TT.after(s)` is true, so any transaction that starts later in real
@@ -207,16 +207,16 @@ table; transactions across groups run **two-phase commit with Paxos groups as pa
    is the *latest* edge of the interval and the wait ends when the *earliest* edge has passed `s`,
    one interval width later. That is roughly 8 ms at ε = 4 ms, usually overlapped with Paxos
    replication, which on cross-region groups costs tens of milliseconds anyway. Module:
-   [`consensus/linearizability.py`](../consensus/linearizability.py).
+   [`consensus/linearizability.hpp`](../consensus/linearizability.hpp).
 3. **Two-phase commit over Paxos groups.** *Rejected:* "no cross-shard transactions"
    (Bigtable's answer). *Why:* the paper argues it is better for programmers to deal with
    performance problems from overusing transactions than to keep coding around their absence;
    running 2PC over Paxos-replicated participants mitigates 2PC's classic blocking problem
    because the coordinator's state survives a machine failure. Module:
-   [`consensus/two_pc.py`](../consensus/two_pc.py) (`blocking_demo` shows the failure Paxos removes).
+   [`consensus/two_pc.hpp`](../consensus/two_pc.hpp) (`blocking_demo` shows the failure Paxos removes).
 4. **Lock-free snapshot reads.** Read-only transactions pick a timestamp and read from any replica
    that is sufficiently up to date (its "safe time"), without locks. MVCC makes this possible.
-   Module: [`databases/mvcc.py`](../databases/mvcc.py).
+   Module: [`databases/mvcc.hpp`](../databases/mvcc.hpp).
 5. **Locality control in the schema.** `INTERLEAVE IN PARENT` keeps a customer's rows in one
    directory, so most transactions touch one Paxos group and avoid 2PC. Module:
    [`partitioning`](../partitioning/).
@@ -281,21 +281,21 @@ flowchart LR
    full memtables become immutable SSTables; minor and major compactions merge them. One commit
    log per tablet server (not per tablet) keeps group commit effective, at the price of a more
    complex recovery that sorts the shared log by tablet. Module:
-   [`storage_engines/lsm.py`](../storage_engines/lsm.py) (`LSMTree`, the WAL and compaction).
+   [`storage_engines/lsm.hpp`](../storage_engines/lsm.hpp) (`LSMTree`, the WAL and compaction).
 3. **Range partitioning by row key.** Tablets are contiguous row ranges of roughly 100-200 MB that
    split automatically. The row key *is* the physical layout: reversing hostnames
    (`com.cnn.www`) puts pages of one site together for scans. *Cost:* sequential keys
    (timestamps) create a hot tablet. Module:
-   [`partitioning/rebalance.py`](../partitioning/rebalance.py) (`RangePartitioner`, `hot_spot_share`).
+   [`partitioning/rebalance.hpp`](../partitioning/rebalance.hpp) (`RangePartitioner`, `hot_spot_share`).
 4. **Delegate coordination to Chubby.** Chubby (five replicas, Paxos) holds the master lock, the
    root of the three-level tablet location hierarchy, and tablet-server liveness. The Bigtable
    master assigns tablets but is not on the read/write path, so its failure does not stop
-   traffic. Module: [`consensus/lock.py`](../consensus/lock.py) and the Chubby case study in
+   traffic. Module: [`consensus/lock.hpp`](../consensus/lock.hpp) and the Chubby case study in
    [`consensus`](../consensus/) section 16.
 5. **Bloom filters to make reads cheap.** A read may touch every SSTable of a tablet; a
    per-SSTable Bloom filter skips files that cannot contain the row/column. Modules:
-   [`storage_engines/bloom.py`](../storage_engines/bloom.py),
-   [`probabilistic/bloom.py`](../probabilistic/bloom.py).
+   [`storage_engines/bloom.hpp`](../storage_engines/bloom.hpp),
+   [`probabilistic/bloom.hpp`](../probabilistic/bloom.hpp).
 6. **Single-row transactions only**, to keep tablets independent. Applications later built
    Megastore and Percolator on top, and Google eventually built Spanner (section 2).
 
@@ -354,27 +354,27 @@ flowchart LR
    readers fill on a miss. A **lease** token issued on a miss makes a late, stale `set` fail, and
    issuing at most one token per key every 10 s turns a thundering herd into one fill plus short
    waits. *Rejected:* update-on-write, which races. Modules:
-   [`caching/races.py`](../caching/races.py) (enumerates the stale-set interleavings) and
-   [`caching/stampede.py`](../caching/stampede.py).
+   [`caching/races.hpp`](../caching/races.hpp) (enumerates the stale-set interleavings) and
+   [`caching/stampede.hpp`](../caching/stampede.hpp).
 2. **Invalidate from the database's commit log, not from application code.** SQL statements carry
    the keys to invalidate; McSqueal tails the MySQL commit log and broadcasts batched deletes
    through mcrouter, so invalidations are reliable and replayable after a crash. Module:
-   [`messaging/outbox.py`](../messaging/outbox.py) (`CdcRelay` is the same idea).
+   [`messaging/outbox.hpp`](../messaging/outbox.hpp) (`CdcRelay` is the same idea).
 3. **A gutter pool instead of rehashing on failure.** When a memcached server stops answering,
    clients retry on a small gutter pool (about 1% of a cluster) with short TTLs. Rehashing would
    move hot keys onto healthy servers and could cascade. Module:
-   [`caching/hot_keys.py`](../caching/hot_keys.py) and [`reliability`](../reliability/).
+   [`caching/hot_keys.hpp`](../caching/hot_keys.hpp) and [`reliability`](../reliability/).
 4. **One master region for writes, remote markers for read-your-writes.** Replica regions serve
    reads from local MySQL replicas; a user who just wrote gets a remote marker that sends their
    reads to the master region until replication catches up. Module:
-   [`replication/leader_follower.py`](../replication/leader_follower.py) (`read_your_writes`).
+   [`replication/leader_follower.hpp`](../replication/leader_follower.hpp) (`read_your_writes`).
 5. **TAO: move the cache logic into the cache.** A fixed API of **objects** and **associations**
    (typed, time-ordered edges) lets the cache update lists on write instead of invalidating them.
    Each region has a **leader tier** (one cache coordinator per database shard, so concurrent
    writes are serialized and the database is protected from herds) and many **follower tiers**.
    The master leader returns a changeset after a write, giving read-after-write consistency
    within a tier. Each object id embeds its shard id, so shards move as units. Modules:
-   [`caching`](../caching/) section 13 and [`partitioning/ids.py`](../partitioning/ids.py).
+   [`caching`](../caching/) section 13 and [`partitioning/ids.hpp`](../partitioning/ids.hpp).
 
 **What went wrong / how it evolved.** On 23 September 2010 a configuration value that clients
 interpreted as invalid sent every client to the database to "fix" it, and database errors were in
@@ -428,23 +428,23 @@ flowchart LR
    consumers *pull* and track their own offsets, so the broker keeps no per-message delivery state
    and replay is free. *Rejected:* traditional message brokers with per-message acknowledgements,
    which the 2011 paper found a poor fit for log-processing volumes. Module:
-   [`messaging/log_broker.py`](../messaging/log_broker.py) (`PartitionLog`, offsets).
+   [`messaging/log_broker.hpp`](../messaging/log_broker.hpp) (`PartitionLog`, offsets).
 2. **Sequential disk plus the OS page cache, not an in-process cache.** Appends and sequential
    reads are fast even on spinning disks; the page cache serves tail reads, and `sendfile`
    zero-copy sends file bytes straight to the socket. Module:
-   [`storage_engines`](../storage_engines/) (sequential vs random I/O in `disk.py`).
+   [`storage_engines`](../storage_engines/) (sequential vs random I/O in `disk.hpp`).
 3. **The partition is the unit of order, parallelism and ownership.** Order holds only within a
    partition; a consumer group assigns each partition to one consumer. Module:
-   [`messaging/consumer_group.py`](../messaging/consumer_group.py) (`sticky_assign`,
+   [`messaging/consumer_group.hpp`](../messaging/consumer_group.hpp) (`sticky_assign`,
    `per_key_order_violations`).
 4. **Replication with in-sync replicas (added in 0.8, 2013).** The leader tracks which followers
    are caught up; with `acks=all` and `min.insync.replicas=2`, an acknowledged write survives one
    failure. Allowing an out-of-sync replica to become leader ("unclean" election) trades data loss
    for availability. Module: `ReplicatedPartition` and `loss_table` in
-   [`messaging/log_broker.py`](../messaging/log_broker.py).
+   [`messaging/log_broker.hpp`](../messaging/log_broker.hpp).
 5. **Metadata consensus moved inside Kafka.** ZooKeeper held cluster metadata until KRaft
    (KIP-500), a Raft-based metadata quorum; Kafka 4.0 (2025) removed ZooKeeper entirely. Module:
-   [`consensus/raft.py`](../consensus/raft.py).
+   [`consensus/raft.hpp`](../consensus/raft.hpp).
 
 **What went wrong / how it evolved.** Jay Kreps' 2013 essay *The Log* reframed Kafka from log
 aggregation to the integration backbone: every database change and event as a stream that many
@@ -498,28 +498,28 @@ flowchart LR
 
 1. **Separate the index from the bytes.** Object metadata lives in an index subsystem on the path
    of every GET, PUT, LIST and HEAD; object data lives on storage nodes. Each scales and fails
-   independently. Module: [`blob_storage/object_store.py`](../blob_storage/object_store.py).
+   independently. Module: [`blob_storage/object_store.hpp`](../blob_storage/object_store.hpp).
 2. **Erasure coding, not triple replication.** Objects are split into data and parity shards on
    different drives and Availability Zones, so any subset large enough rebuilds the object at a
    fraction of 3x storage. Durability then depends on how fast repair runs relative to drive
-   failures. Modules: [`blob_storage/reed_solomon.py`](../blob_storage/reed_solomon.py) and
-   [`blob_storage/durability.py`](../blob_storage/durability.py) (`mttdl`, `nines`).
+   failures. Modules: [`blob_storage/reed_solomon.hpp`](../blob_storage/reed_solomon.hpp) and
+   [`blob_storage/durability.hpp`](../blob_storage/durability.hpp) (`mttdl`, `nines`).
 3. **Strong consistency added without losing availability (December 2020).** Eventual consistency
    came from the metadata cache: a write could flow through one part of the cache while a read hit
    another. S3 added a **witness** that is notified of every object change and acts as a read
    barrier: the cache serves a value only if the witness says it is not stale. *Rejected:* removing
-   the cache. Modules: [`caching`](../caching/) and [`consensus/linearizability.py`](../consensus/linearizability.py).
+   the cache. Modules: [`caching`](../caching/) and [`consensus/linearizability.hpp`](../consensus/linearizability.hpp).
 4. **ShardStore: a new storage node, verified with lightweight formal methods.** ShardStore (Rust)
    uses an LSM-tree that maps shard ids to chunk pointers, with data stored in on-disk extents
    outside the tree (as in WiscKey) to cut write amplification. The team checks it against
    executable reference models with property-based tests and model checking, run continuously.
    Module:
-   [`storage_engines/lsm.py`](../storage_engines/lsm.py).
+   [`storage_engines/lsm.hpp`](../storage_engines/lsm.hpp).
 5. **Aggregate many workloads so their bursts cancel.** Spreading each customer's data over very
    many drives turns one customer's burst into a little load on many spindles ("heat
    management"). With $n$ independent customers the mean load grows like $n$ but its random swings
    only like $\sqrt{n}$, so 100 customers together are 10 times smoother than one. Module:
-   [`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py).
+   [`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp).
 
 **What went wrong / how it evolved.** On 28 February 2017 a mistyped command in a playbook removed
 more servers than intended from the us-east-1 index and placement subsystems; restarting them took
@@ -579,15 +579,15 @@ flowchart LR
    exchange points. The steering service hands the device URLs of the best OCAs given file
    availability, health and network. *Why:* video is the overwhelming share of bytes and demand
    is predictable, so content is **pushed** to OCAs during off-peak fill windows instead of pulled
-   on a miss. Module: [`networking/cdn.py`](../networking/cdn.py) and the Open Connect case
+   on a miss. Module: [`networking/cdn.hpp`](../networking/cdn.hpp) and the Open Connect case
    study in [`networking`](../networking/) section 17.
 2. **Every call has a fallback.** Timeouts, circuit breakers and bulkheads (Hystrix, now in
    maintenance mode in favour of adaptive concurrency limits) with degraded responses, such as an
    unpersonalized row instead of an error. Module:
-   [`reliability/resilience.py`](../reliability/resilience.py) (`CircuitBreaker`, `Bulkhead`).
+   [`reliability/resilience.hpp`](../reliability/resilience.hpp) (`CircuitBreaker`, `Bulkhead`).
 3. **Test failure in production.** Chaos Monkey (2011) kills instances; Chaos Kong exercises the
    evacuation of a whole AWS region for active-active multi-region operation. Module:
-   [`architecture/regions.py`](../architecture/regions.py).
+   [`architecture/regions.hpp`](../architecture/regions.hpp).
 4. **Replicated caches close to the caller.** EVCache keeps a copy in each AZ, so reads stay local,
    and replicates writes across regions asynchronously. Module: [`caching`](../caching/)
    section 13 (EVCache case study).
@@ -652,7 +652,7 @@ flowchart LR
    timeline service reads whichever copy answers first, and a failure does not trigger mass
    reconstruction. Module: [`replication`](../replication/).
 4. **Time-sortable ids.** Snowflake ids are roughly ordered by time, so merging and paging are
-   integer comparisons. Module: [`partitioning/ids.py`](../partitioning/ids.py) (`Snowflake`).
+   integer comparisons. Module: [`partitioning/ids.hpp`](../partitioning/ids.hpp) (`Snowflake`).
 5. **Hybrid for celebrities.** Accounts with tens of millions of followers caused minutes of
    fan-out and visible races (replies arriving before the original). The talk describes the
    direction: stop fanning out the highest-follower accounts and merge their tweets in at read
@@ -710,8 +710,8 @@ flowchart LR
    gossip membership and a consistent hash ring in each service instance, so a request is
    forwarded to the instance that owns its key, such as a geographic cell. *Rejected:* stateless
    services that re-read real-time state from a database on every request. Modules:
-   [`partitioning/hashing.py`](../partitioning/hashing.py) (`HashRing`) and
-   [`search_geo/driver_index.py`](../search_geo/driver_index.py).
+   [`partitioning/hashing.hpp`](../partitioning/hashing.hpp) (`HashRing`) and
+   [`search_geo/driver_index.hpp`](../search_geo/driver_index.hpp).
 2. **Geographic cells as the shard key and the unit of the marketplace.** Supply and demand are
    indexed by cell, first with Google's S2 cells and later with H3, Uber's open-sourced hexagonal
    grid (2018), in which every neighbouring cell is the same distance away (a square cell has 4
@@ -720,17 +720,17 @@ flowchart LR
 3. **Build on MySQL rather than adopt a new database.** Schemaless (2014-2016) stored trips as
    append-only, versioned cells on sharded MySQL; Docstore added tables and per-partition strict
    serializability by replicating MySQL transactions with Raft in 3-5 node partitions. Modules:
-   [`consensus/raft.py`](../consensus/raft.py); Uber's 2016 Postgres-to-MySQL move is a case
+   [`consensus/raft.hpp`](../consensus/raft.hpp); Uber's 2016 Postgres-to-MySQL move is a case
    study in [`databases`](../databases/) and [`storage_engines`](../storage_engines/).
 4. **Put the cache inside the database's query layer.** CacheFront serves reads from Redis and
    keeps it fresh from the binlog through Flux (CDC); it deduplicates fills against invalidations
    by row timestamp, so a slow fill cannot overwrite a newer value. Module:
-   [`caching/races.py`](../caching/races.py) (the race a version check removes).
+   [`caching/races.hpp`](../caching/races.hpp) (the race a version check removes).
 5. **Domains, layers, gateways (DOMA) and durable workflows.** Services are grouped into domains
    behind one gateway each, in layers that restrict dependency direction; long multi-step
    processes run on Cadence (open-sourced 2017), which persists workflow state. Modules:
-   [`architecture/service_graph.py`](../architecture/service_graph.py),
-   [`architecture/saga.py`](../architecture/saga.py), [`architecture`](../architecture/) sections 7 and 16.
+   [`architecture/service_graph.hpp`](../architecture/service_graph.hpp),
+   [`architecture/saga.hpp`](../architecture/saga.hpp), [`architecture`](../architecture/) sections 7 and 16.
 
 **What went wrong / how it evolved.** A Python monolith split into thousands of microservices,
 tangled enough that DOMA was needed (2020). Trip storage moved from PostgreSQL to Schemaless
@@ -783,17 +783,17 @@ flowchart LR
    messages in a channel", so `channel_id` partitions and the time-sortable `message_id` clusters
    (descending). A bucket is a fixed time window (about 10 days in 2017), sized so the largest
    channels stay under about 100 MB per partition. Modules:
-   [`partitioning`](../partitioning/) section 14 and [`partitioning/ids.py`](../partitioning/ids.py).
+   [`partitioning`](../partitioning/) section 14 and [`partitioning/ids.hpp`](../partitioning/ids.hpp).
 2. **Cassandra over MongoDB (described in 2017).** Data and indexes no longer fit in RAM; a write-heavy,
    linearly scalable LSM store with no single master fitted the workload. *Cost:* eventual
    consistency. Every write is an upsert with last-write-wins per column, so a concurrent edit
    and delete left rows with only the key and the text. Discord detects and deletes these on read.
-   Module: [`replication/clocks.py`](../replication/clocks.py) (`lww_lost_writes`).
+   Module: [`replication/clocks.hpp`](../replication/clocks.hpp) (`lww_lost_writes`).
 3. **Data services that coalesce reads.** Rust services with one gRPC endpoint per query and no
    business logic: if many users request the same row at once, only the first triggers a database
    query and the rest subscribe to its result. Consistent-hash routing by channel sends all
    requests for a channel to the same instance, which makes coalescing effective. Modules:
-   [`caching/stampede.py`](../caching/stampede.py) and [`partitioning/hotkeys.py`](../partitioning/hotkeys.py).
+   [`caching/stampede.hpp`](../caching/stampede.hpp) and [`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp).
 4. **ScyllaDB plus a "super-disk" storage topology.** ScyllaDB (C++, a shard per core, no JVM
    garbage collection) on local SSDs, mirrored by RAID to a persistent network disk. Results:
    p99 historical reads went from 40-125 ms to 15 ms, inserts from 5-70 ms to 5 ms, nodes from
@@ -803,7 +803,7 @@ flowchart LR
    a Rust migrator that reads token ranges, checkpoints them in SQLite and writes up to 3.2
    million messages per second (estimate: nine days, against three months for the off-the-shelf
    Spark migrator); validate by sending a small share of reads to both databases and comparing
-   results. Module: [`architecture/migration.py`](../architecture/migration.py) (`shadow_read`).
+   results. Module: [`architecture/migration.hpp`](../architecture/migration.hpp) (`shadow_read`).
 
 **What went wrong / how it evolved.** About six months after the 2017 launch, a public server
 whose messages had been deleted left millions of tombstones in one partition; reading it caused
@@ -853,7 +853,7 @@ flowchart LR
 
 1. **Erlang on tuned FreeBSD.** Lightweight processes and supervision suit millions of mostly idle,
    long-lived connections; the team patched BEAM and tuned FreeBSD for large network and RAM
-   configurations. Module: [`networking/ws_fanout.py`](../networking/ws_fanout.py)
+   configurations. Module: [`networking/ws_fanout.hpp`](../networking/ws_fanout.hpp)
    (`servers_needed`).
 2. **Store-and-forward, with the server as a transit point.** Messages for offline users wait in
    a mailbox until delivered; most are picked up quickly, so a write-back cache with a variable
@@ -874,7 +874,7 @@ flowchart LR
 glitch that caused a mass node disconnect and reconnect; the cluster entered a novel unstable state
 that could not be stabilized, and the team did a full stop and restart for the first time in
 years, then patched the overly coupled group-membership layer (`pg2`). This is a textbook
-metastable failure: [`reliability/metastable.py`](../reliability/metastable.py). Facebook
+metastable failure: [`reliability/metastable.hpp`](../reliability/metastable.hpp). Facebook
 acquired WhatsApp in 2014; WhatsApp passed 2 billion users in 2020, and multi-device support
 (2021) gave each device its own identity keys, so senders encrypt once per device.
 
@@ -922,23 +922,23 @@ flowchart LR
    written via the API to MySQL, then pushed through admin servers to the channel server that owns
    the channel, which sends it to every gateway server with a subscribed user. The database stays
    the source of truth, so losing a channel server costs seconds of delay, not messages. Module:
-   [`networking/ws_fanout.py`](../networking/ws_fanout.py) and the Slack case study in
+   [`networking/ws_fanout.hpp`](../networking/ws_fanout.hpp) and the Slack case study in
    [`networking`](../networking/) section 17.
 2. **Consistent hashing of channels onto channel servers.** CHARM replaces an unhealthy channel
    server in under 20 seconds, and only the channels on that host see delayed delivery. Module:
-   [`partitioning/hashing.py`](../partitioning/hashing.py) (`HashRing`, `fraction_moved`).
+   [`partitioning/hashing.hpp`](../partitioning/hashing.hpp) (`HashRing`, `fraction_moved`).
 3. **From workspace shards to Vitess.** Originally all of a workspace's data lived on one MySQL
    shard, which broke for the largest customers and hot shards. Vitess (adopted from 2017) moves
    sharding into a routing layer, so tables can be sharded by other keys and keyspaces split
-   online. Module: [`partitioning/resharding.py`](../partitioning/resharding.py).
+   online. Module: [`partitioning/resharding.hpp`](../partitioning/resharding.hpp).
 4. **Cells by Availability Zone.** Each service talks only to services in its own AZ, so an AZ
    with a partial failure can be **drained** by reweighting edge Envoy clusters (1% steps,
    within minutes) without user-visible errors. *Rejected:* fully cross-AZ meshes, where a sick AZ
-   degrades everything. Module: [`architecture/cells.py`](../architecture/cells.py) and
+   degrades everything. Module: [`architecture/cells.hpp`](../architecture/cells.hpp) and
    [`architecture`](../architecture/) section 10.
 5. **A durable buffer in front of the job queue.** After the Redis-based job queue could not drain
    during an incident, Slack put Kafka in front of Redis so enqueues are durable and Redis
-   receives a controlled rate. Module: [`messaging/work_queue.py`](../messaging/work_queue.py)
+   receives a controlled rate. Module: [`messaging/work_queue.hpp`](../messaging/work_queue.hpp)
    and the case study in [`messaging`](../messaging/) section 18.
 
 **What went wrong / how it evolved.** A network fault between Availability Zones on 30 June 2021
@@ -995,26 +995,26 @@ flowchart LR
    the result of the first execution (status and body) and returns it for any retry with the same
    key; keys expire after at least 24 hours. Combined with exponential backoff and jitter, retries
    are safe on any network failure. *Rejected:* "just don't retry payments". Module:
-   [`api_design/idempotency.py`](../api_design/idempotency.py) (`IdempotencyStore` vs the broken
+   [`api_design/idempotency.hpp`](../api_design/idempotency.hpp) (`IdempotencyStore` vs the broken
    `CheckThenActStore`).
 2. **Date-based API versions pinned per account.** An account is pinned to the version current at
    its first request; each backward-incompatible change is a small module that transforms a
    response back to the older shape. *Rejected:* big-bang `v1`/`v2` endpoints. Module:
-   [`api_design/schema_evolution.py`](../api_design/schema_evolution.py) and [`api_design`](../api_design/)
+   [`api_design/schema_evolution.hpp`](../api_design/schema_evolution.hpp) and [`api_design`](../api_design/)
    section 15.
 3. **Online migrations in four phases.** Dual-write, switch reads (comparing old and new results),
    switch writes, delete the old path, with a bulk backfill in between. Module:
-   [`architecture/migration.py`](../architecture/migration.py) and the Stripe case study in
+   [`architecture/migration.hpp`](../architecture/migration.hpp) and the Stripe case study in
    [`architecture`](../architecture/) section 16.
 4. **A database service whose core feature is moving data.** DocDB's Data Movement Platform
    migrates chunks between shards with a bulk import, catch-up replication from the oplog (via
    Kafka and S3, not the source shard), a correctness check, and a short traffic switch. In 2023
    it bin-packed 1.5 PB from thousands of under-used databases, cutting the shard count by about
-   three quarters. Module: [`partitioning/resharding.py`](../partitioning/resharding.py).
+   three quarters. Module: [`partitioning/resharding.hpp`](../partitioning/resharding.hpp).
 5. **An immutable double-entry ledger as the system of record for money movement.** Every balance
    is derived from immutable events; corrections are new events, never edits; data-quality checks
    flag money "stuck" in clearing accounts that should net to zero. Module:
-   [`architecture/event_sourcing.py`](../architecture/event_sourcing.py).
+   [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp).
 
 **What went wrong / how it evolved.** Stripe scaled from a small number of large MongoDB shards
 (tens of terabytes each) to thousands of smaller ones, which only worked once migrations were
@@ -1069,17 +1069,17 @@ flowchart LR
    (object, property), which is a last-writer-wins register where the *server* defines the order,
    so no timestamps are needed. *Rejected:* operational transformation (more complex than the
    problem needed) and full CRDTs (overhead that a central server makes unnecessary). Module:
-   [`replication/crdt.py`](../replication/crdt.py) (`LWWRegister`) and the Figma case study in
+   [`replication/crdt.hpp`](../replication/crdt.hpp) (`LWWRegister`) and the Figma case study in
    [`replication`](../replication/) section 15.
 2. **One process per document.** All editors of a file connect to the same process, so there is
    no cross-server coordination, and documents are processed in parallel, isolated from each other. Module:
-   [`architecture/cells.py`](../architecture/cells.py) (blast radius).
+   [`architecture/cells.hpp`](../architecture/cells.hpp) (blast radius).
 3. **Checkpoint plus write-ahead journal.** The in-memory state is checkpointed to S3; a journal of
    sequence-numbered changes lets recovery replay everything after the last checkpoint. A DynamoDB
    ownership lock, which journal writes are conditional on, guarantees that only one process
    writes a file's journal: a fencing token in all but name. Modules:
-   [`storage_engines/log_kv.py`](../storage_engines/log_kv.py) and
-   [`consensus/lock.py`](../consensus/lock.py).
+   [`storage_engines/log_kv.hpp`](../storage_engines/log_kv.hpp) and
+   [`consensus/lock.hpp`](../consensus/lock.hpp).
 4. **Vertical partitioning before horizontal sharding.** First move groups of tables ("files",
    "organizations") to their own databases; shard horizontally only the tables that outgrow one
    instance (several TB, billions of rows, vacuum and IOPS limits). Module: the Figma case study
@@ -1088,7 +1088,7 @@ flowchart LR
    queries; **colos** (tables sharded on the same key) keep joins and transactions within a shard;
    **logical sharding** via views is rolled out and tested before the risky physical split.
    *Rejected:* moving to a NewSQL or NoSQL database on a tight timeline. Module:
-   [`partitioning/secondary_index.py`](../partitioning/secondary_index.py) (why queries without
+   [`partitioning/secondary_index.hpp`](../partitioning/secondary_index.hpp) (why queries without
    the shard key fan out).
 
 **What went wrong / how it evolved.** The original TypeScript multiplayer server could not keep up
@@ -1346,7 +1346,7 @@ $r$; a Parquet checkpoint summarizes the log so readers do not replay it from th
    engine. *Why:* any engine that reads Parquet can read a Delta table through a small connector,
    and the metadata scales with the object store. Module:
    [`stream_processing`](../stream_processing/) section 6 and
-   [`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py) (`DeltaTable`,
+   [`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp) (`DeltaTable`,
    `Transaction`).
 2. **Optimistic concurrency on one atomic primitive: create log record $r+1$ only if absent.** A
    writer reads version $r$, writes its data objects under fresh GUID names, then tries to create
@@ -1363,13 +1363,13 @@ $r$; a Parquet checkpoint summarizes the log so readers do not replay it from th
    checkpoint every 10 commits by default and update `_last_checkpoint`, so a reader finds the
    current state without LIST-ing the log; per-file min/max statistics in the log enable data
    skipping without opening each object. Module: [`storage_engines`](../storage_engines/) section 11
-   (column stores) and `skipping_table` in `lakehouse.py`.
+   (column stores) and `skipping_table` in `lakehouse.hpp`.
 4. **Immutable objects buy time travel, caching and audit.** Readers can query `VERSION AS OF` or
    `TIMESTAMP AS OF`; nodes can cache objects on local SSDs without invalidation; the log is the
    audit trail (`DESCRIBE HISTORY`). Removed objects stay as tombstones in the log until `VACUUM`
    deletes them after a retention period, so readers of older snapshots keep working. Modules:
    [`storage_engines`](../storage_engines/) section 7 (tombstones), `vacuum` and
-   `vacuum_during_write` in `lakehouse.py`.
+   `vacuum_during_write` in `lakehouse.hpp`.
 5. **Layout optimization decoupled from writers.** Streaming jobs commit many small objects at low
    latency; `OPTIMIZE` later compacts them (aiming at 1 GB objects by default) and can Z-order
    records along several columns: it interleaves the bits of their values, so each object covers
@@ -1377,7 +1377,7 @@ $r$; a Parquet checkpoint summarizes the log so readers do not replay it from th
    let queries on any one field skip at least 43% of objects (54% on average, versus 25% for a
    single sort order: almost 100% for its first field and nothing for the other three), and on a
    500 TB network-traffic dataset multi-attribute queries skipped 93% of the data.
-   Module: `optimize`, `zorder_key` and `small_files` in `lakehouse.py`.
+   Module: `optimize`, `zorder_key` and `small_files` in `lakehouse.hpp`.
 6. **Exactly-once streaming through the log.** A streaming writer stores a `txn` action (`appId`,
    `version`) in the same commit as its data, so after a crash it knows which batches landed and
    replays from the right offset. Modules: [`stream_processing`](../stream_processing/) section 12,
@@ -1420,12 +1420,12 @@ Strip away the company names and the same six ideas carry most of the weight.
 
 | Pattern | Where you saw it | Module that teaches it |
 |---|---|---|
-| **The log is the source of truth**; everything else is a materialized view | Kafka; DynamoDB WAL and log replicas; Spanner's Paxos logs; Bigtable commit log; McSqueal and Flux tailing binlogs; Stripe Ledger; Figma journal; Delta Lake's `_delta_log` | [`messaging`](../messaging/), [`storage_engines`](../storage_engines/), [`architecture/event_sourcing.py`](../architecture/event_sourcing.py), [`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py) |
-| **Isolate by partition or cell**, so failures and load stay local | Paxos group per DynamoDB partition and Spanner tablet; Slack AZ cells; WhatsApp partitions; Figma process per document; Shopify pods | [`architecture/cells.py`](../architecture/cells.py), [`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py), [`partitioning`](../partitioning/) |
-| **Caches with an explicit consistency protocol** | Memcache leases and gutter; TAO leader tier and changesets; S3 witness; Uber CacheFront versioned fills; DynamoDB constant-work refresh; Discord coalescing | [`caching/races.py`](../caching/races.py), [`caching/stampede.py`](../caching/stampede.py) |
+| **The log is the source of truth**; everything else is a materialized view | Kafka; DynamoDB WAL and log replicas; Spanner's Paxos logs; Bigtable commit log; McSqueal and Flux tailing binlogs; Stripe Ledger; Figma journal; Delta Lake's `_delta_log` | [`messaging`](../messaging/), [`storage_engines`](../storage_engines/), [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp), [`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp) |
+| **Isolate by partition or cell**, so failures and load stay local | Paxos group per DynamoDB partition and Spanner tablet; Slack AZ cells; WhatsApp partitions; Figma process per document; Shopify pods | [`architecture/cells.hpp`](../architecture/cells.hpp), [`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp), [`partitioning`](../partitioning/) |
+| **Caches with an explicit consistency protocol** | Memcache leases and gutter; TAO leader tier and changesets; S3 witness; Uber CacheFront versioned fills; DynamoDB constant-work refresh; Discord coalescing | [`caching/races.hpp`](../caching/races.hpp), [`caching/stampede.hpp`](../caching/stampede.hpp) |
 | **Control plane separate from data plane** | Netflix AWS vs Open Connect; GFS master and Colossus curators; Bigtable master off the data path; DynamoDB auto-admin; Slack CHARM | [`networking`](../networking/), [`blob_storage`](../blob_storage/), [`consensus`](../consensus/) |
 | **Boring technology plus targeted innovation** | WhatsApp on Erlang/FreeBSD; Uber and Slack on MySQL; Figma on Postgres; Stripe on MongoDB. Invention only where it differentiates: TrueTime, Open Connect, ShardStore | [`principal`](../principal/) |
-| **Migrations are a way of life** | Dynamo → DynamoDB; MongoDB → Cassandra → ScyllaDB; Kafka → Northguard; Postgres → MySQL; S3 eventual → strong; data centers → AWS | [`architecture/migration.py`](../architecture/migration.py), [`architecture`](../architecture/) section 12 |
+| **Migrations are a way of life** | Dynamo → DynamoDB; MongoDB → Cassandra → ScyllaDB; Kafka → Northguard; Postgres → MySQL; S3 eventual → strong; data centers → AWS | [`architecture/migration.hpp`](../architecture/migration.hpp), [`architecture`](../architecture/) section 12 |
 
 **Three of these deserve a sentence more.** *The log:* when you draw a database in an interview,
 say where its log goes, because shipping it is replication, replaying it is recovery, tailing it

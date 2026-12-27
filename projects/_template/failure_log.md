@@ -2,7 +2,7 @@
 
 Every failure found by the load test, the nemesis, the checker or by reading logs goes here,
 and **every entry gets a reproduction and a regression run** (a seed + nemesis schedule that
-the project's `run.py` replays on every change). A failure you cannot reproduce is a lead,
+the project's `run` program replays on every change). A failure you cannot reproduce is a lead,
 not a fix: keep it `open` until you can.
 
 | # | First seen | Source (load test / nemesis / checker / logs) | Category | Reproduction (seed, schedule, command) | Frequency | Symptom | Root cause | Fix | Regression run added | Status |
