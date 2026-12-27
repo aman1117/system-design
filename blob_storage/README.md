@@ -187,7 +187,7 @@ the lost copies before enough *other* copies die?
 period (usually a year). *Availability* is the probability that you can read it right now.
 They are different: an outage of a whole region destroys availability for hours but not
 durability. Amazon S3 is designed for 99.999999999% (11 nines) durability of objects over a
-year; the S3 FAQ explains it as: store 10,000,000 objects and you can on average expect to
+year; for years its FAQ put it like this: store 10,000,000 objects and you can on average expect to
 lose a single object once every 10,000 years ($10^7$ objects $\times 10^{-11}$/year $= 10^{-4}$
 objects per year). That is a design target from a model, not a measured loss rate.
 
@@ -293,8 +293,9 @@ at 1.33x). RS(4,2) tolerates 2 losses like 3x replication but has 6 shards that 
 **What to look at:** each line has slope $-f$ on these log axes: 10 times the MTTR multiplies the
 yearly loss by $10^f$, which costs $f$ nines. Going from a 1-hour to a 1-day repair (24x) costs
 $f \log_{10} 24 = 1.38f$ nines: 2.8 for 3x replication (12.5 → 9.7) and 5.5 for RS(10,4) (20.2 →
-14.7). Halving MTTR is worth as much as a better disk, and is cheaper: spread each disk's data
-over many peers so a hundred disks rebuild it in parallel.
+14.7). Halving the MTTR cuts the losses $2^f$ times (4 times for 3 copies, 16 times for RS(10,4)).
+That is almost as good as disks that fail half as often ($2^{f+1}$ times), and it is cheaper: spread
+each disk's data over many peers so a hundred disks rebuild it in parallel.
 
 **Per stripe is not per fleet.** $10^9$ stripes at 10.9 nines lose *some* stripe with probability
 $10^9 \times 1.16 \times 10^{-11} \approx 0.012$, 1.2% per year; "11 nines per object" needs

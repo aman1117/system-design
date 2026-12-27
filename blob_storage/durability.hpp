@@ -24,10 +24,11 @@
 ///
 /// Key idea: durability is a race between failure and repair. With f tolerated losses the loss rate
 /// scales like lam^(f+1) / mu^f. One more parity shard multiplies MTTDL by (f+1)/(n+1) * mu/lam, and
-/// mu/lam is large: ~4 x 10^5 for a 2% AFR disk repaired in 1 hour. Halving MTTR is worth as much as
-/// a better disk. But models with independent failures are optimistic: real losses come from
-/// correlated events (a power outage, a bad firmware push, an operator command), which is why
-/// systems also spread shards across racks and availability zones and keep deletes reversible.
+/// mu/lam is large: ~4 x 10^5 for a 2% AFR disk repaired in 1 hour. Halving the MTTR cuts losses 2^f
+/// times, almost as much as a disk that fails half as often (2^(f+1)). But models with independent
+/// failures are optimistic: real losses come from correlated events (a power outage, a bad firmware
+/// push, an operator command), which is why systems also spread shards across racks and availability
+/// zones and keep deletes reversible.
 ///
 ///     ./run blob_storage/durability
 
