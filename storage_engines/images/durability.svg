@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 866.45 333.2" width="1155.27" height="444.27" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="38.18" y="39.08" width="380.87" height="244.46"/></clipPath>
+<clipPath id="c1"><rect x="478.13" y="39.08" width="380.87" height="244.46"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="866.45" height="333.2" fill="#ffffff"/>
+<path d="M39.18 282.54L418.05 282.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 251.46L418.05 251.46" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 220.37L418.05 220.37" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 189.29L418.05 189.29" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 158.2L418.05 158.2" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 127.12L418.05 127.12" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 96.03L418.05 96.03" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M39.18 64.95L418.05 64.95" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="56.4" y="282.54" width="47.51" height="0" fill="#44aa44"/>
+<rect x="115.79" y="279.12" width="47.51" height="3.42" fill="#88bb44"/>
+<rect x="175.17" y="271.58" width="47.51" height="10.96" fill="#bbbb44"/>
+<rect x="234.55" y="242.67" width="47.51" height="39.87" fill="#ddbb44"/>
+<rect x="293.94" y="150.97" width="47.51" height="131.57" fill="#dd6644"/>
+<rect x="353.32" y="63.86" width="47.51" height="218.68" fill="#cc3333"/>
+</g>
+<path d="M39.18 40.08L39.18 282.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M39.18 282.54L418.05 282.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M80.15 282.54L80.15 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="80.15" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every</text>
+<text x="80.15" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">write</text>
+<path d="M139.54 282.54L139.54 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="139.54" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every 4</text>
+<text x="139.54" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">writes</text>
+<path d="M198.92 282.54L198.92 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="198.92" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every 16</text>
+<text x="198.92" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">writes</text>
+<path d="M258.31 282.54L258.31 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="258.31" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every 64</text>
+<text x="258.31" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">writes</text>
+<path d="M317.69 282.54L317.69 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="317.69" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">never</text>
+<path d="M377.08 282.54L377.08 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="377.08" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">no WAL</text>
+<text x="377.08" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">at all</text>
+<text x="228.62" y="322.89" font-size="11" fill="#1a1a1a" text-anchor="middle">when the WAL is fsynced</text>
+<path d="M39.18 282.54L35.68 282.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="285.24" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M39.18 251.46L35.68 251.46" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="254.16" font-size="10" fill="#1a1a1a" text-anchor="end">10</text>
+<path d="M39.18 220.37L35.68 220.37" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="223.07" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M39.18 189.29L35.68 189.29" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="191.99" font-size="10" fill="#1a1a1a" text-anchor="end">30</text>
+<path d="M39.18 158.2L35.68 158.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="160.9" font-size="10" fill="#1a1a1a" text-anchor="end">40</text>
+<path d="M39.18 127.12L35.68 127.12" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="129.82" font-size="10" fill="#1a1a1a" text-anchor="end">50</text>
+<path d="M39.18 96.03L35.68 96.03" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="98.73" font-size="10" fill="#1a1a1a" text-anchor="end">60</text>
+<path d="M39.18 64.95L35.68 64.95" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="32.68" y="67.65" font-size="10" fill="#1a1a1a" text-anchor="end">70</text>
+<text x="11.28" y="164.28" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 161.31)">acked writes lost per crash</text>
+<text x="80.15" y="278.54" font-size="11" fill="#1a1a1a" text-anchor="middle">0.0</text>
+<text x="139.54" y="275.12" font-size="11" fill="#1a1a1a" text-anchor="middle">1.1</text>
+<text x="198.92" y="267.58" font-size="11" fill="#1a1a1a" text-anchor="middle">3.5</text>
+<text x="258.31" y="238.67" font-size="11" fill="#1a1a1a" text-anchor="middle">12.8</text>
+<text x="317.69" y="146.97" font-size="11" fill="#1a1a1a" text-anchor="middle">42.3</text>
+<text x="377.08" y="59.86" font-size="11" fill="#1a1a1a" text-anchor="middle">70.3</text>
+<text x="228.62" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Writes acknowledged, then lost</text>
+<text x="228.62" y="31.35" font-size="13" fill="#1a1a1a" text-anchor="middle">per power cut (average of 40)</text>
+<path d="M479.13 236.98L858 236.98" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M479.13 85.64L858 85.64" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c1)">
+<rect x="496.35" y="79.97" width="47.51" height="12325.57" fill="#5577aa"/>
+<rect x="555.74" y="157.13" width="47.51" height="12248.41" fill="#5577aa"/>
+<rect x="615.12" y="211.66" width="47.51" height="12193.88" fill="#5577aa"/>
+<rect x="674.5" y="234.09" width="47.51" height="12171.45" fill="#5577aa"/>
+<rect x="733.89" y="242.82" width="47.51" height="12162.72" fill="#5577aa"/>
+<rect x="793.27" y="254.16" width="47.51" height="12151.38" fill="#5577aa"/>
+</g>
+<path d="M479.13 40.08L479.13 282.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M479.13 282.54L858 282.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M520.1 282.54L520.1 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="520.1" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every</text>
+<text x="520.1" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">write</text>
+<path d="M579.49 282.54L579.49 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="579.49" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every 4</text>
+<text x="579.49" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">writes</text>
+<path d="M638.87 282.54L638.87 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="638.87" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every 16</text>
+<text x="638.87" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">writes</text>
+<path d="M698.26 282.54L698.26 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="698.26" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">every 64</text>
+<text x="698.26" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">writes</text>
+<path d="M757.64 282.54L757.64 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="757.64" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">never</text>
+<path d="M817.03 282.54L817.03 286.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="817.03" y="296.54" font-size="10" fill="#1a1a1a" text-anchor="middle">no WAL</text>
+<text x="817.03" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">at all</text>
+<text x="668.57" y="322.89" font-size="11" fill="#1a1a1a" text-anchor="middle">when the WAL is fsynced</text>
+<path d="M479.13 236.98L475.63 236.98" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="472.63" y="239.68" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<path d="M479.13 85.64L475.63 85.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="472.63" y="88.34" font-size="10" fill="#1a1a1a" text-anchor="end">1,000</text>
+<path d="M479.13 282.54L477.03 282.54" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 270.56L477.03 270.56" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 260.42L477.03 260.42" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 251.65L477.03 251.65" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 243.91L477.03 243.91" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 191.42L477.03 191.42" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 164.77L477.03 164.77" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 145.86L477.03 145.86" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 131.2L477.03 131.2" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 119.21L477.03 119.21" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 109.08L477.03 109.08" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 100.31L477.03 100.31" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 92.56L477.03 92.56" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<path d="M479.13 40.08L477.03 40.08" fill="none" stroke="#444444" stroke-width="0.6" stroke-linejoin="round"/>
+<text x="437.33" y="164.28" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 437.33 161.31)">fsyncs (log)</text>
+<text x="520.1" y="75.97" font-size="11" fill="#1a1a1a" text-anchor="middle">1,090</text>
+<text x="579.49" y="153.13" font-size="11" fill="#1a1a1a" text-anchor="middle">337</text>
+<text x="638.87" y="207.66" font-size="11" fill="#1a1a1a" text-anchor="middle">147</text>
+<text x="698.26" y="230.09" font-size="11" fill="#1a1a1a" text-anchor="middle">104</text>
+<text x="757.64" y="238.82" font-size="11" fill="#1a1a1a" text-anchor="middle">92</text>
+<text x="817.03" y="250.16" font-size="11" fill="#1a1a1a" text-anchor="middle">77</text>
+<text x="668.57" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">The price:</text>
+<text x="668.57" y="31.35" font-size="13" fill="#1a1a1a" text-anchor="middle">fsyncs per 1,000 writes</text>
+</svg>

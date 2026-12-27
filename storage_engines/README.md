@@ -33,45 +33,49 @@ see every line.
 
 ## Files
 
+The `*.hpp` files hold the code. The `*.cpp` file of the same name is a small program that shows it at
+work: `./run storage_engines/disk`, `./run storage_engines/lsm` and so on. (`./run` compiles a program
+the first time.)
+
 | File | What it teaches |
 |------|-----------------|
-| `disk.py` | `RealDisk` (real files, real `fsync`) and `SimDisk` (in memory, with a power-cut model: unsynced bytes lost, torn and garbage tails, unsynced directory entries vanish; `arm_crash(n)` fails the n-th mutating operation). |
-| `bloom.py` | `BloomFilter` (double hashing over one blake2b digest), `optimal_k`, `expected_fpr`, `measure_fpr`; a local copy of [`../probabilistic/`](../probabilistic/)'s filter. |
-| `log_kv.py` | `SimplestDB` (scan the log on read) and `LogKV` (Bitcask): CRC + sequence number per record, tombstones, in-memory keydir, `merge()` with hint files, crash-safe recovery. |
-| `lsm.py` | `LSMTree`: CRC-framed WAL with fsync policy (`always`, `every:N`, `never`), bisect memtable, SSTables (blocks + sparse index + bloom + footer), atomic `MANIFEST`, leveled and size-tiered compaction, tombstones, range scans, WAL replay, `Stats` for R/W/space amplification, `get_explained()`. |
-| `lsm_snapshots.py` | `SnapshotLSM`: sequence numbers, `snapshot()`/`release()`, reads at a snapshot, and the compaction rule that keeps one version per (key, snapshot stripe) and drops tombstones only at the bottom. |
-| `btree.py` | `BPlusTree`: splits, borrow/merge deletes, leaf-linked range scans, `bulk_load`, LRU buffer pool (optionally pinning internal pages), page I/O counters, in-place vs copy-on-write write accounting, `check_invariants()`, `height_formula`. |
-| `aries.py` | ARIES-style recovery: `StableStorage` (durable log, pages, master record, crash points), `ARIES` (STEAL/NO-FORCE pool, WAL rule, pageLSN, ATT, DPT, fuzzy checkpoints, CLRs, `recover()`), knobs that remove one ingredient, `crash_test`, `demo()`. |
-| `columnar.py` | Row vs column layout on 200k events; dictionary, bit-packing, RLE, delta + zig-zag varints, zone maps, a vectorized predicate. |
-| `compare.py` | One workload on every engine: write amp, I/Os per get / absent get / 20-key scan, space amp (the RUM conjecture measured). ~18 s. |
-| `storage_check.py` | 32 checks in ~5 s: engines vs a `dict`, 280 simulated power cuts, B+tree invariants, bloom FPR vs formula, encodings, LSM snapshots vs brute force, and 5 negative controls that must fail. |
-| `recovery_check.py` | 16 checks in ~2 s: `aries.py` under 1,500 random power cuts plus ~700 more inside recovery, idempotence, repeating history, bounded recovery, and 7 negative controls (no undo, no redo, no pageLSN test, no CLRs twice, no WAL rule, redo from the checkpoint). |
-| `lsm_visual.py` | Terminal walkthrough of the real `LSMTree`: WAL → memtable → flush → compaction, a get walking the levels, a torn WAL tail recovered. |
-| `make_figures.py` → `images/` | The 9 figures below, computed by running the code (~1–2 minutes; `python storage_engines/make_figures.py recovery` redraws one). |
+| `disk.hpp` | `RealDisk` (real files, real `fsync`) and `SimDisk` (in memory, with a power-cut model: unsynced bytes lost, torn and garbage tails, unsynced directory entries vanish; `arm_crash(n, rng)` lets n mutating operations succeed and cuts the power in the next one). |
+| `bloom.hpp` | `BloomFilter` (double hashing over one blake2b digest), `optimal_k`, `expected_fpr`, `measure_fpr`; a local copy of [`../probabilistic/`](../probabilistic/)'s filter. |
+| `log_kv.hpp` | `SimplestDB` (scan the log on read) and `LogKV` (Bitcask): CRC + sequence number per record, tombstones, in-memory keydir, `merge()` with hint files, crash-safe recovery. |
+| `lsm.hpp` | `LSMTree`: CRC-framed WAL with fsync policy (`always`, `every:N`, `never`), a sorted map as memtable, SSTables (blocks + sparse index + bloom + footer), atomic `MANIFEST`, leveled and size-tiered compaction, tombstones, range scans, WAL replay, `Stats` for R/W/space amplification, `get_explained()`. |
+| `lsm_snapshots.hpp` | `SnapshotLSM`: sequence numbers, `snapshot()`/`release()`, reads at a snapshot, and the compaction rule that keeps one version per (key, snapshot stripe) and drops tombstones only at the bottom. |
+| `btree.hpp` | `BPlusTree`: splits, borrow/merge deletes, leaf-linked range scans, `bulk_load`, LRU buffer pool (optionally pinning internal pages), page I/O counters, in-place vs copy-on-write write accounting, `check_invariants()`, `height_formula`. |
+| `aries.hpp` | ARIES-style recovery: `StableStorage` (durable log, pages, master record, crash points), `ARIES` (STEAL/NO-FORCE pool, WAL rule, pageLSN, ATT, DPT, fuzzy checkpoints, CLRs, `recover()`), `Knobs` that remove one ingredient, `crash_test`, and the small `scenario()` that `aries.cpp` recovers step by step. |
+| `columnar.hpp` | Row vs column layout on 200k events; dictionary, bit-packing, RLE, delta + zig-zag varints, zone maps, a vectorized predicate. |
+| `compare.hpp` | One workload on every engine: write amp, I/Os per get / absent get / 20-key scan, space amp (the RUM conjecture measured). ~2 s. |
+| `storage_check.cpp` | 32 checks in <1 s: engines vs a plain dictionary, 280 simulated power cuts, B+tree invariants, bloom FPR vs formula, encodings, LSM snapshots vs brute force, and 5 negative controls that must fail. |
+| `recovery_check.cpp` | 16 checks in <1 s: `aries.hpp` under 1,500 random power cuts plus ~700 more inside recovery, idempotence, repeating history, bounded recovery, and 7 negative controls (no undo, no redo, no pageLSN test, no CLRs twice, no WAL rule, redo from the checkpoint). |
+| `lsm_visual.cpp` | Terminal walkthrough of the real `LSMTree`: WAL → memtable → flush → compaction, a get walking the levels, a torn WAL tail recovered. |
+| `make_figures.cpp` → `images/` | The 9 figures below, computed by running the code (~5 s; `./run storage_engines/make_figures recovery` redraws one). |
 
 ### Suggested order
 
 1. Read sections 1–2 (the three costs and the hardware that sets them). Run
-   `python storage_engines/disk.py` (instant) to see a file that was fsynced yet vanished.
-2. Read sections 3–4 and run `python storage_engines/log_kv.py` (<1 s): a 2,000-write log
+   `./run storage_engines/disk` (instant) to see a file that was fsynced yet vanished.
+2. Read sections 3–4 and run `./run storage_engines/log_kv` (instant): a 2,000-write log
    that reads 52 KB per get, then Bitcask doing the same with one read.
-3. Read section 5 (crash safety). Then run `python storage_engines/lsm_visual.py` and press
+3. Read section 5 (crash safety). Then run `./run storage_engines/lsm_visual` and press
    Enter through the seven steps; it is the whole LSM-tree in two minutes.
-4. Read sections 6–8 with `lsm.py` open next to you (WAL, memtable, `write_sstable`,
-   `_merge_write`, `get_explained`). Run `python storage_engines/lsm.py` (~15 s).
-5. Read section 9 and run `python storage_engines/btree.py` (~5 s): 200k inserts, a 69.3%
+4. Read sections 6–8 with `lsm.hpp` open next to you (WAL, memtable, `write_sstable`,
+   `_merge_write`, `get_explained`). Run `./run storage_engines/lsm` (~1 s).
+5. Read section 9 and run `./run storage_engines/btree` (<1 s): 200k inserts, a 69.3%
    fill factor that matches $\ln 2$, and the buffer pool turning 4 reads per get into 1.3.
-6. Run `python storage_engines/lsm_snapshots.py` (instant; section 7's snapshot subsection) and
-   `python storage_engines/storage_check.py` (~5 s): every claim so far, checked.
-7. Read section 10 and run `python storage_engines/compare.py` (~18 s): one table that
+6. Run `./run storage_engines/lsm_snapshots` (instant; section 7's snapshot subsection) and
+   `./run storage_engines/storage_check` (<1 s): every claim so far, checked.
+7. Read section 10 and run `./run storage_engines/compare` (~2 s): one table that
    explains when to pick which engine.
-8. Read sections 11–12 and run `python storage_engines/columnar.py` (~2 s).
-9. Read section 13 with `aries.py` open; run `python storage_engines/aries.py` (instant: one
-   crash recovered step by step) and `python storage_engines/recovery_check.py` (~2 s).
+8. Read sections 11–12 and run `./run storage_engines/columnar` (<1 s).
+9. Read section 13 with `aries.hpp` open; run `./run storage_engines/aries` (instant: one
+   crash recovered step by step) and `./run storage_engines/recovery_check` (<1 s).
 10. Read section 14, the case studies (15), the principal lens (16) and the tips (17); then
     answer the interview questions (18) out loud and do the exercises (19).
 
-To redraw the pictures: `python storage_engines/make_figures.py`. Real files (the RealDisk
+To redraw the pictures: `./run storage_engines/make_figures`. Real files (the RealDisk
 demos and the check) go to `storage_engines/out/` (gitignored) and are deleted afterwards.
 
 ---
@@ -79,14 +83,15 @@ demos and the check) go to `storage_engines/out/` (gitignored) and are deleted a
 ## 1. What a storage engine does, and the three costs
 
 A storage engine implements a tiny interface: `put(k, v)`, `get(k)`, `delete(k)`,
-`scan(lo, hi)`, plus the promise that anything acknowledged survives a crash. Everything above
-it (SQL, transactions, replication) is built on that interface. The engine has to answer three
+`scan(lo, hi)`, plus the promise that anything acknowledged survives a crash. (In the code here
+`delete(k)` is called `erase(k)`, because `delete` is a C++ keyword.) Everything above the engine
+(SQL, transactions, replication) is built on that interface. The engine has to answer three
 questions, and each answer has a cost you can measure:
 
 | Cost | Definition | Measured here as | Why you care |
 |---|---|---|---|
 | **Read amplification** (R) | work per lookup / the data actually wanted | disk reads per `get` / per range scan | p99 latency, IOPS budget |
-| **Write amplification** (U, for *update*) | bytes written to the device / bytes the application wrote | `Stats.write_amp()`, device bytes / user bytes | throughput ceiling, SSD wear, cloud I/O bill |
+| **Write amplification** (U, for *update*) | bytes written to the device / bytes the application wrote | `Stats::write_amp()`, device bytes / user bytes | throughput ceiling, SSD wear, cloud I/O bill |
 | **Space amplification** (M, for *memory*) | bytes on disk / bytes of live data | `disk_bytes() / live` | storage cost, how much fits per node |
 
 The **RUM conjecture** (Athanassoulis et al., EDBT 2016) says an access method can make at most
@@ -140,7 +145,7 @@ are on stable storage: tens of microseconds on enterprise SSDs with power-loss p
 milliseconds on consumer SSDs and HDDs. Three subtleties bite real systems:
 
 1. **The directory is a file too.** A new or renamed file is durably *named* only after an
-   `fsync` of its directory: in `python storage_engines/disk.py`, `b.log` is written and
+   `fsync` of its directory: in `./run storage_engines/disk`, `b.log` is written and
    fsynced, then vanishes after the crash.
 2. **Torn writes.** A write larger than the device's atomic unit (often 4 KB) can be half
    applied: detect with checksums; repair with a second copy (section 9).
@@ -150,26 +155,24 @@ milliseconds on consumer SSDs and HDDs. Three subtleties bite real systems:
 
 **`O_DIRECT`** bypasses the page cache so the engine's buffer pool is the only cache. InnoDB
 deployments commonly use it; PostgreSQL has traditionally used buffered I/O next to its
-`shared_buffers`. It needs aligned buffers and loses OS read-ahead. `SimDisk.crash()` models all
-of the above, and every engine here writes through it. **When not to care:** data you can
-rebuild (a cache, see [`../caching/`](../caching/)) needs no fsync at all.
+`shared_buffers`. It needs aligned buffers and loses OS read-ahead. `SimDisk::crash()` models
+the lost page cache, the missing directory entries and the torn writes; the log-structured
+engines here write through it. **When not to care:** data you can rebuild (a cache, see
+[`../caching/`](../caching/)) needs no fsync at all.
 
 ## 3. The simplest database: an append-only log
 
 **The problem.** You need a key-value store by tonight. The simplest correct design:
 
-```python
-# log_kv.py, SimplestDB
-def put(self, key, value):
-    self.seq += 1
-    self.disk.append(self.name, encode(self.seq, key.encode(), value.encode()))
-
-def get(self, key):
-    found = None
-    for _, _, k, _, v in scan_records(self.disk.read_all(self.name)):
-        if k == key.encode():
-            found = v                       # keep the LAST value: later records win
-    return found
+```cpp
+// log_kv.hpp, SimplestDB
+void put(const std::string& key, const Value& value) { disk.append(file, encode_record(++seq, key, value)); }
+Value get(const std::string& key) {
+    Value found;
+    for (const LogRecord& r : scan_records(disk.read_all(file)))
+        if (r.key == key) found = r.value;  // keep the LAST value: later records win
+    return found;
+}
 ```
 
 One sequential append per write, no read-before-write: a Kafka partition, a database WAL and an
@@ -178,7 +181,7 @@ event store are this at their core. A delete is appended too, as a *tombstone* (
 a torn tail after a crash, the sequence number says which copy of a key is newer.
 
 **The cost.** `get` reads everything: after 2,000 writes over 500 keys, **one get reads 52,426
-bytes, the whole log** (`python storage_engines/log_kv.py`), and the log grows forever. The two
+bytes, the whole log** (`./run storage_engines/log_kv`), and the log grows forever. The two
 fixes define the field: an **index** (section 4: hash; section 6: sorted files) and
 **compaction** (sections 4 and 7). **Use it as-is** for data read sequentially or replayed in
 full (logs, audit trails, event streams); **not** for point reads.
@@ -191,14 +194,14 @@ full (logs, audit trails, event streams); **not** for point reads.
 value lives: `(file, value offset, value length, seq)`. This is Bitcask, the engine Basho built
 for Riak (Sheehy & Smith, 2010):
 
-```python
-# log_kv.py, LogKV
-def get(self, key):
-    e = self.keydir.get(key.encode())
-    if e is None:
-        return None                         # absent keys cost ZERO disk reads
-    f, off, n, _ = e
-    return self.disk.read(f, off, n).decode()   # exactly one I/O
+```cpp
+// log_kv.hpp, LogKV
+Value get(const std::string& key) {
+    const auto e = keydir.find(key);
+    if (e == keydir.end()) return std::nullopt;  // absent keys cost ZERO disk reads
+    const Location& at = e->second;
+    return disk.read(at.file, at.offset, at.length);  // exactly one I/O
+}
 ```
 
 The active file is closed ("rolled") at a size limit and never modified again. **Merge**
@@ -207,25 +210,34 @@ files** (key, seq, offset, length; no values) for a fast restart, fsync them and
 and only then delete the old files. A crash in between leaves duplicates, never a loss; the
 sequence numbers pick the newest copy on recovery.
 
-**The numbers** (`python storage_engines/log_kv.py`): 20,000 writes over 2,000 keys leave 81
+**The numbers** (`./run storage_engines/log_kv`): 20,000 writes over 2,000 keys leave 81
 files, 1,323,829 bytes on disk for 131,571 live bytes (**space amplification 10.1×**); 100 gets
 cost exactly 100 reads; one merge brings space amp to 1.00×; a restart from the hint files
 rebuilds all 1,907 keys.
 
-![Bitcask merge](images/bitcask_merge.png)
+![Bitcask merge](images/bitcask_merge.svg)
 
 **What to look at:** left, 40,000 overwrites of 5,000 keys with a merge whenever more than 50%
 of the bytes are dead: the footprint climbs from ~0.36 MB (live data) to ~0.7 MB and a merge
-drops it back, 7 times. Right, the threshold $d$ trades space for writes: merging at 20% dead
-keeps space amp at 1.14× for write amp 8.0; at 90% dead, write amp 1.34× but 4.65× space. A
-merge rewrites the live bytes $L$ after about $L \frac{d}{1-d}$ new bytes, so
+drops it back, 7 times. Right, the threshold $d$ (the share of dead bytes that starts a merge)
+trades space for writes: merging at 20% dead keeps space amp at 1.14× for write amp 8.0; at 80%
+dead, write amp is 1.58× but space 2.89×. At 90% no merge ran at all: 40,000 writes over 5,000
+keys leave at most 1 − 5,000/40,000 = 87.5% dead, so that point only shows a log that still grows.
+
+**Where the curve comes from.** Take $d = 0.5$. A merge leaves only live bytes. The files are 50%
+dead again when as many new bytes have arrived as there are live ones; then the next merge copies
+the live bytes. So every new byte causes one copied byte. In general, files with a dead share $d$
+hold $\text{live} / (1-d)$ bytes, so $\text{live} \cdot \frac{d}{1-d}$ of them are new since the last
+merge, and the merge copies $\text{live}$ bytes. With $h$ = bytes of a record per byte of its key and
+value (an 18-byte header in front of ~53 bytes here):
 
 ```math
-\text{WA} \approx h \cdot \left(1 + \frac{1-d}{d}\right) = \frac{h}{d}, \qquad h = \frac{\text{record}}{\text{payload}} \approx \frac{18 + 50}{50} \approx 1.35
+\text{WA} \approx h \cdot \left(1 + \frac{\text{copied}}{\text{new}}\right) = h \cdot \left(1 + \frac{1-d}{d}\right) = \frac{h}{d}, \qquad h \approx \frac{18 + 53}{53} \approx 1.34
 ```
 
-2.7 at $d = 0.5$ (measured 2.97) and 6.8 at $d = 0.2$ (measured 7.97; the active file is
-never merged and merges overshoot the threshold).
+That is 2.7 at $d = 0.5$ (measured 2.97) and 6.7 at $d = 0.2$ (measured 7.97). The measured values
+are higher because a merge also writes a 32-byte hint entry for every record it copies, which the
+formula leaves out.
 
 **Trade-offs.** **Every key lives in RAM**: roughly the key plus a few tens of bytes per entry in
 a C implementation, so one billion 20-byte keys need ~50–60 GB per node. **No range scans**: a
@@ -244,17 +256,18 @@ compaction must not leave a file list that points at a half-written file.
 (WAL mode) all follow the **write-ahead logging** rule: before durable state changes, append a
 record describing the change to a sequential log and `fsync` it; only then acknowledge.
 Recovery replays the log, stopping at the first record whose length or CRC is wrong (a torn
-tail): everything after it is untrustworthy (`decode_wal` in `lsm.py`).
+tail): everything after it is untrustworthy (`decode_wal` in `lsm.hpp`).
 
-```python
-# lsm.py, LSMTree._write
-rec = encode_wal_record(op, kb, vb)          # crc32 | length | op | key len | key | value
-self.disk.append(self.wal_name, rec)
-self.unsynced += 1
-if self.sync_every and self.unsynced >= self.sync_every:
-    self.disk.fsync(self.wal_name)           # the write is durable (acked) only after this
-    self.unsynced = 0
-self._mem_insert(key, value)
+```cpp
+// lsm.hpp, LSMTree::_write (abridged)
+const std::string record = encode_wal_record(op, key, value.value_or(""));
+disk.append(wal_name, record);  // crc32 | length | op | key length | key | value
+++unsynced;
+if (sync_every > 0 && unsynced >= sync_every) {
+    disk.fsync(wal_name);  // the write is durable (acked) only after this
+    unsynced = 0;
+}
+_mem_insert(key, value);
 ```
 
 Three rules the check enforced while this code was written:
@@ -270,7 +283,7 @@ Three rules the check enforced while this code was written:
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant E as Engine in lsm.py
+    participant E as Engine in lsm.hpp
     participant W as WAL file
     participant M as Memtable in RAM
     participant S as SSTable and MANIFEST
@@ -286,7 +299,7 @@ sequenceDiagram
     E->>W: delete the old WAL (now redundant)
 ```
 
-**Proving it.** `storage_check.py` makes `SimDisk` fail at a random mutating operation, recovers,
+**Proving it.** `storage_check.cpp` makes `SimDisk` fail at a random mutating operation, recovers,
 and compares with the allowed states (everything acknowledged, plus maybe the write in flight):
 
 ```
@@ -303,20 +316,21 @@ and compares with the allowed states (everything acknowledged, plus maybe the wr
 |---|---|---|---|
 | fsync per commit | ack after the record is fsynced | nothing acked | Postgres default, InnoDB `innodb_flush_log_at_trx_commit=1`, Redis `appendfsync always` |
 | **group commit** | concurrent committers share ONE fsync | nothing acked | Postgres and InnoDB under concurrency |
-| periodic fsync | ack now, fsync every N writes or T ms | up to N writes / T ms | Redis `everysec`, Cassandra `commitlog_sync: periodic`, `lsm.py` `every:N` |
+| periodic fsync | ack now, fsync every N writes or T ms | up to N writes / T ms | Redis `everysec`, Cassandra `commitlog_sync: periodic`, `lsm.hpp` `every:N` |
 | no fsync | rely on OS writeback (or on replicas) | up to ~30 s of writes | Kafka's defaults rely on replication instead |
 
 Group commit is the one to remember: with a 1 ms fsync, one commit per fsync caps at ~1,000
 commits/s; 50 commits sharing each fsync give ~50,000/s with no durability loss, for at most
 one fsync of extra latency.
 
-![Durability vs fsync policy](images/durability.png)
+![Durability vs fsync policy](images/durability.svg)
 
 **What to look at:** left, acknowledged writes lost per power cut (40 crashes per policy):
-0.0 with an fsync per write; 1.1 / 3.5 / 12.8 with an fsync every 4 / 16 / 64 writes (below
-the naive $(N-1)/2$, partly because every memtable flush, here every 2 KB, also makes all
-earlier writes durable); 42 with a never-fsynced WAL;
-70 with no WAL (the whole memtable). Right, the price: 1,090 fsyncs per 1,000 writes for full
+0.0 with an fsync per write; 1.1 / 3.5 / 12.8 with an fsync every $N$ = 4 / 16 / 64 writes; 42 with a
+never-fsynced WAL; 70 with no WAL (the whole memtable). A first guess for the middle bars is
+$(N-1)/2$: the crash comes after 0, 1, ... or $N-1$ unsynced writes with equal chance, so 1.5 for
+$N = 4$. The real loss is smaller, partly because every memtable flush, here every 2 KB, also
+makes all earlier writes durable. Right, the price: 1,090 fsyncs per 1,000 writes for full
 durability (the extra 90 are flushes and manifest swaps) versus 337, 147 and 104. Group commit
 needs concurrency, so it is not on the chart; it gets the right-hand bars of the periodic
 policies with the left-hand bar of "fsync every write".
@@ -337,24 +351,26 @@ merge-tree** (O'Neil et al., 1996; popularized by Bigtable in 2006) sorts in mem
 sorted files sequentially, and merges them in the background.
 
 **The write path.** A put goes to the WAL and into the **memtable**, a sorted in-memory structure
-(a skip list in LevelDB/RocksDB, `bisect` here). When full (RocksDB's default
+(a skip list in LevelDB/RocksDB, a `std::map` here). When full (RocksDB's default
 `write_buffer_size` is 64 MB; ours is 4 KB so you can watch), it becomes **immutable**, a new
 memtable and WAL take over, and it is written out as one **SSTable** in level 0:
 
-```python
-# lsm.py, write_sstable (abridged)
-for k, v in items:                       # already sorted
-    buf += _enc(k, v)
-    if len(buf) >= block_size:           # cut a data block (4 KB in RocksDB, 512 B here)
-        emit()                           # block + crc32; remember (first key, offset, length)
+```cpp
+// lsm.hpp, write_sstable (abridged)
+for (const Entry& e : entries) {  // already sorted
+    if (block.empty()) first_key = e.key;
+    block += encode_entry(e);
+    // Cut a data block (4 KB in RocksDB, 512 B here): block + crc32; remember (first key, offset, length).
+    if (std::ssize(block) >= block_size) emit();
+}
 ...
-disk.append(name, index + bloom_bytes + footer)   # sparse index, bloom filter, fixed footer
-disk.fsync(name)                                  # durable BEFORE the manifest names it
+disk.append(name, index + bloom + footer);  // sparse index, bloom filter, fixed footer
+disk.fsync(name);                           // durable BEFORE the manifest names it
 ```
 
-Opening an SSTable reads only its footer, index and bloom filter (kept in RAM); a lookup then
-costs **at most one block read per file**. SSTables are immutable, which makes caching,
-backup (copy the file), replication and lock-free reads simple.
+Opening an SSTable reads its footer, index and bloom filter (kept in RAM), and one block to learn
+the largest key; a lookup then costs **at most one block read per file**. SSTables are immutable,
+which makes caching, backup (copy the file), replication and lock-free reads simple.
 
 ```mermaid
 flowchart TD
@@ -373,25 +389,27 @@ flowchart TD
 
 **The read path** goes newest to oldest and stops at the first hit (a tombstone means deleted):
 
-```python
-# lsm.py, LSMTree.get_explained (abridged)
-for lvl, files in enumerate(self.levels):
-    cands = files if lvl == 0 else self._file_for(files, key)   # L0 overlaps; L1+ do not
-    for t in cands:
-        found, v = t.get(self.disk, key, self.stats)  # key range -> bloom -> index -> 1 block
-        if found:
-            return v, steps
+```cpp
+// lsm.hpp, LSMTree::get_explained (abridged)
+for (std::size_t level = 0; level < levels.size(); ++level)
+    for (const SSTable* t : _candidates(level, key)) {   // all of L0 (its files overlap), at most one below
+        const Lookup result = t->get(disk, key, stats);  // key range -> bloom -> index -> 1 block
+        if (result.found) {
+            out.value = result.value;
+            return out;
+        }
+    }
 ```
 
-From `lsm_visual.py`, after two flushes and a compaction: `get('grape')` = memtable miss,
+From `lsm_visual.cpp`, after two flushes and a compaction: `get('grape')` = memtable miss,
 L0 `bloom: no`, L1 `bloom: maybe -> 1 block read -> hit`; `get('kiwi')` (deleted and
 compacted away) = memtable miss, L0 `bloom: no`, and no L1 file's range covers it: zero reads.
 
-**Range scans** cannot use bloom filters; `scan()` merges an iterator per overlapping source with
-`heapq.merge` (newest wins ties) and skips tombstones, so its cost grows with the number of runs
-(6.5 reads per 20-key scan leveled, 14 tiered, section 10).
+**Range scans** cannot use bloom filters; `scan()` merges one sorted stream per overlapping source
+with a heap (`merge_newest`: the newest wins ties) and skips tombstones, so its cost grows with the
+number of runs (6.5 reads per 20-key scan leveled, 14 tiered, section 10).
 
-**The numbers** (`python storage_engines/lsm.py`: 60,000 writes over 20,000 keys, 10% deletes,
+**The numbers** (`./run storage_engines/lsm`: 60,000 writes over 20,000 keys, 10% deletes,
 4 KB memtable, 512 B blocks, 10 bloom bits per key):
 
 | Policy | WA (incl. WAL) | WA (SSTables) | files | levels / runs | space amp | I/O per get | files probed per get |
@@ -401,7 +419,7 @@ compacted away) = memtable miss, L0 `bloom: no`, and no L1 file's range covers i
 
 A get *probes* 5–8 files (range and bloom, in RAM) but *reads* about one block: bloom filters
 absorb the read amplification, while each user byte becomes ~15 device bytes (section 7). On
-real files (`RealDisk`) the same code does 5,000 writes, close and reopen in a few seconds.
+real files (`RealDisk`) the same code does 5,000 writes, close and reopen in about a second.
 
 **When not to use an LSM-tree:** read-mostly, scan-heavy workloads (a B+tree is simpler and more
 predictable), or data that fits in RAM (a hash map plus a snapshot).
@@ -410,37 +428,49 @@ predictable), or data that fits in RAM (a hash map plus a snapshot).
 
 **The problem.** Without compaction L0 gains a file per flush: reads probe them all and
 overwritten values and tombstones are never reclaimed. Compaction is the LSM-tree's garbage
-collector: a streaming k-way merge (`heapq.merge`) keeping the newest version of each key. Its
+collector: a streaming k-way merge (`merge_newest`) keeping the newest version of each key. Its
 policy decides which of R, U, M you pay. The subtle line is when a tombstone may go:
 
-```python
-# lsm.py, LSMTree._merge_write
-if v is TOMB and (self.drop_tombstones_anywhere or
-                  not any(t.min_key <= k <= t.max_key for t in deeper)):
-    self.stats.tombstones_dropped += 1
-    continue                                # safe: nothing older can exist below
+```cpp
+// lsm.hpp, LSMTree::_merge_write
+if (e.value == TOMB && (opt.drop_tombstones_anywhere || !may_exist_below(e.key))) {
+    ++stats.tombstones_dropped;
+    return;  // safe: nothing older can exist below
+}
 ```
 
 A tombstone shadows older values below; drop it early and the key comes back. The check's
-negative control (`drop_tombstones_anywhere=True`) resurrects **230 deleted keys** (448 wrong
+negative control (`drop_tombstones_anywhere = true`) resurrects **230 deleted keys** (448 wrong
 reads); the correct engine dropped 775 tombstones and none survive in the bottom level.
 
 **Leveled** (LevelDB, RocksDB's default, Cassandra LCS): L0 holds overlapping flushed files; at a
 trigger (4 files, RocksDB's default `level0_file_num_compaction_trigger`) L0 is merged into the
 overlapping part of L1. Each level $i \ge 1$ is one sorted run of non-overlapping files with a
-budget $\text{base} \cdot f^{\,i-1}$ (RocksDB: 256 MB, $f = 10$; ours: 16 KB, 10); an
-over-budget level pushes one file (round-robin) into the next. A file moving down overlaps
-$f/2$ to $f$ times its size below, all rewritten:
+budget $\text{base} \cdot f^{i-1}$ (RocksDB: 256 MB, $f = 10$; ours: 16 KB, 10); an
+over-budget level pushes one file (round-robin) into the next. The next level is $f$ times larger
+but covers the same keys, so a file that moves down overlaps up to $f$ files there (about $f/2$
+while that level is still filling), and all of them are rewritten. With $L$ levels, counting L0, a
+byte moves down $L - 1$ times:
 
 ```math
-\text{WA}_{\text{leveled}} \approx \underbrace{1}_{\text{WAL}} + \underbrace{1}_{\text{flush}} + \sum_{i=1}^{L-1} \left(\tfrac{f}{2}\text{ to } f\right) \;\Rightarrow\; 10\text{–}30, \qquad \text{space} \approx 1 + \tfrac{1}{f} + \tfrac{1}{f^2} + \dots \approx 1.11
+\text{WA}_{\text{leveled}} \approx \underbrace{1}_{\text{WAL}} + \underbrace{1}_{\text{flush}} + (L - 1) \cdot \left(\tfrac{f}{2}\text{ to } f\right)
 ```
 
-(the last level holds ~90% of the data; RocksDB's dynamic level sizing keeps it so, Dong et al.,
-CIDR 2017). Reads probe every L0 file plus one file per level.
+For $f = 10$ that is 12–22 with 3 levels and 17–32 with 4. Space is cheap: the last level holds
+~90% of the data, and the levels above it add at most a tenth, a hundredth, and so on:
+
+```math
+\text{space} \approx 1 + \tfrac{1}{f} + \tfrac{1}{f^2} + \dots = 1 + 0.1 + 0.01 + \dots = 1.111\dots = \tfrac{10}{9}
+```
+
+(RocksDB's dynamic level sizing keeps the last level that full, Dong et al., CIDR 2017.) Reads
+probe every L0 file plus one file per level.
 
 **Size-tiered** (Cassandra STCS, RocksDB "universal"): merge $T$ similar-size runs into one run of
-the next tier. Each byte is rewritten once per tier:
+the next tier. Each byte is rewritten once per tier. The number of tiers is how often you must
+multiply one memtable by $T$ to get the whole data size $N$: that is the logarithm with base $T$.
+In the figure below, 2 MB of writes are 500 memtables of 4 KB; with $T = 4$ that makes
+$\log_4 500 = 4.5$ tiers, so WA = 2 + 4.5 = 6.5, exactly the measured value.
 
 ```math
 \text{WA}_{\text{tiered}} \approx 2 + \log_T\frac{N}{\text{memtable}}, \qquad \text{runs to probe} \le (T - 1) \cdot \log_T\frac{N}{\text{memtable}}
@@ -449,14 +479,14 @@ the next tier. Each byte is rewritten once per tier:
 Cheap writes, but a key can sit in every run, reads probe more runs, and merging the largest tier
 needs free space equal to its inputs (STCS's rule of thumb: keep up to half the disk free).
 
-![Write and space amplification](images/write_amplification.png)
+![Write and space amplification](images/write_amplification.svg)
 
 **What to look at:** 40,000 random writes over 20,000 keys (~2 MB). Left: leveled write
 amplification climbs as levels are added (14.5× at fan-out 10) while tiered flattens at ~6.5×.
 Fan-out 4 (13.3×) writes *less* than fan-out 10: more levels, each move cheaper; a smaller
 multiplier trades space and reads for writes. Right: leveled space amp settles at 1.39×
-(fan-out 10) and 1.54× (fan-out 4), above the ideal 1.11 because of 6-byte entry headers, bloom
-filters and indexes; tiered is a sawtooth reaching ~2× before each big merge.
+(fan-out 10) and 1.54× (fan-out 4), above the ideal 1.11 and 1.33 because of 6-byte entry headers,
+bloom filters and indexes; tiered is a sawtooth reaching ~2× before each big merge.
 
 | Policy | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -485,21 +515,20 @@ writes and compactions continue. Locking out writers is unacceptable, and so is 
 internal keys `(user key, seq)` (RocksDB packs a 56-bit sequence number and a type byte after the
 user key). A **snapshot is just a number** $S$: a read at $S$ returns the newest version with
 seq $\le S$, and costs nothing to create. The price is paid by compaction, which may no longer
-keep only the newest version. Sort the open snapshots $s_1 < \dots < s_k$: they cut the sequence
-space into *stripes* $(0, s_1], (s_1, s_2], \dots, (s_k, \infty)$, and inside one stripe only the
+keep only the newest version. The open snapshots cut the sequence numbers into *stripes*: with
+snapshots at 5 and 9, the stripes are 1–5, 6–9, and 10 and later. Inside one stripe only the
 newest version of a key is visible to anybody:
 
-```python
-# lsm_snapshots.py, SnapshotLSM._gc (entries sorted by key, newest first)
-stripe = bisect.bisect_left(snaps, seq)      # index of the first snapshot >= seq
-if stripe == last_stripe:
-    continue                                 # an older version in the same stripe: invisible
+```cpp
+// lsm_snapshots.hpp, SnapshotLSM::_gc (the versions of one key, newest first; abridged)
+const u64 stripe = stripe_of(v->seq);  // the first snapshot that sees this version
+if (stripe == last_stripe) continue;   // a newer version hides it from every reader
 ...
-while bottommost and kept and kept[-1][2] is TOMB:
-    kept.pop()                               # a tombstone with nothing older below it
+// A tombstone with nothing older below it hides nothing.
+while (bottommost && !kept.empty() && kept.back().value == TOMB) kept.pop_back();
 ```
 
-`python storage_engines/lsm_snapshots.py`: 21,000 writes of 1,000 keys leave **1,000** versions
+`./run storage_engines/lsm_snapshots`: 21,000 writes of 1,000 keys leave **1,000** versions
 after a full compaction, but **2,000** while one early snapshot is open: each open snapshot can
 pin one extra version of every key overwritten after it. The check reads every open snapshot
 through random flushes and partial compactions (38,640 reads, 0 wrong), shows that a full
@@ -522,36 +551,44 @@ insert-if-absent, dedup, joins.
 
 **The mechanism.** Each SSTable carries a bloom filter: $m$ bits, $k$ hash functions; `add` sets
 $k$ bits and `might_contain` says "maybe" only if all are set (false positives possible, false
-negatives never). After $n$ keys a bit is still 0 with probability
-$(1 - \frac{1}{m})^{kn} \approx e^{-kn/m}$, so
+negatives never). Adding $n$ keys sets a random bit $kn$ times; one bit is missed every time, and so
+still 0, with probability $(1 - \frac{1}{m})^{kn} \approx e^{-kn/m}$ (here $e \approx 2.718$, and
+$\ln$ is the logarithm with base $e$). An absent key gets a wrong "maybe" when its $k$ bits all happen
+to be 1; this is the false-positive rate (FPR):
 
 ```math
-\text{FPR} \approx \left(1 - e^{-kn/m}\right)^{k}, \qquad k^{*} = \frac{m}{n} \ln 2, \qquad \text{FPR}(k^{*}) = 2^{-k^{*}} \approx 0.6185^{\,m/n}
+\text{FPR} \approx \left(1 - e^{-kn/m}\right)^{k}, \qquad k^{\ast} = \frac{m}{n} \ln 2, \qquad \text{FPR}(k^{\ast}) = 2^{-k^{\ast}} \approx 0.6185^{m/n}
 ```
 
-10 bits per key: $k^* = 6.9 \to 7$, FPR $= (1 - e^{-0.7})^7 = 0.82\%$, for 1.25 bytes per key
-whatever the key size; each extra 4.8 bits per key divides the FPR by 10. One hash call per key,
-split in two (Kirsch & Mitzenmacher, 2006):
+**Why $k^{\ast}$ is best.** Too few hash functions test too little; too many fill the filter with
+ones. Let $x = e^{-kn/m}$ be the share of zeros. Then $k = -\frac{m}{n} \ln x$, and
+$\ln \text{FPR} = k \ln(1 - x) = -\frac{m}{n} \ln x \cdot \ln(1 - x)$. Swapping $x$ and $1 - x$
+changes nothing, so the best point is in the middle, $x = \frac{1}{2}$: a filter works best when
+half of its bits are set. From $e^{-kn/m} = \frac{1}{2}$ follows $k = \frac{m}{n} \ln 2$.
 
-```python
-# bloom.py, BloomFilter.might_contain
-h1, h2 = _two_hashes(key)                 # one blake2b digest -> two 64-bit halves
-for i in range(self.k):
-    p = (h1 + i * h2) % m                 # the i-th "hash function"
-    if not bits[p >> 3] & (1 << (p & 7)):
-        return False                      # definitely absent
-return True                               # maybe present
+10 bits per key: $k^{\ast} = 6.9 \to 7$ and FPR $= (1 - e^{-0.7})^7 = 0.0082$, or 0.82%, for 1.25 bytes
+per key whatever the key size. Each extra 4.8 bits per key divides the FPR by 10, because
+$0.6185^{4.8} = 0.1$. One hash call per key, split in two (Kirsch & Mitzenmacher, 2006):
+
+```cpp
+// bloom.hpp, BloomFilter::might_contain
+const auto [h1, h2] = two_hashes(key);  // one blake2b digest -> two 64-bit halves
+for (int i = 0; i < k; ++i) {
+    const u64 p = (h1 % m + i * (h2 % m)) % m;           // (h1 + i * h2) mod m: the i-th "hash function"
+    if (!(bits[p >> 3] & (1 << (p & 7)))) return false;  // definitely absent
+}
+return true;  // maybe present
 ```
 
-![Bloom filter FPR](images/bloom_fpr.png)
+![Bloom filter FPR](images/bloom_fpr.svg)
 
 **What to look at:** left, measured rates (5,000 keys, 100,000 probes) sit on the formula from 1
 to 16 bits per key: 14.7% at 4 bits, 2.1% at 8, 0.84% at 10, 0.05% at 16; with the optimal $k$
 memory alone sets the FPR ($0.6185^{m/n}$, dotted). Right, at 10 bits per key the FPR is flat
-from $k = 5$ to $9$ (0.82% at $k^* \approx 7$) and 9.5% at $k = 1$: being off by one or two
-from $k^*$ costs almost nothing.
+from $k = 5$ to $9$ (0.82% at $k^{\ast} \approx 7$) and 9.5% at $k = 1$: being off by one or two
+from $k^{\ast}$ costs almost nothing.
 
-![Read cost and bloom filters](images/read_cost.png)
+![Read cost and bloom filters](images/read_cost.svg)
 
 **What to look at:** left, absent-key gets on trees built from 30,000 random writes: without
 filters the leveled tree reads 2.73 blocks per get and the tiered one 8.0 (one per covering
@@ -559,10 +596,17 @@ run); at 10 bits per key, 0.029 and 0.076: ~100× less, ~10× per 5 bits as pred
 the tree grows the unfiltered cost is a sawtooth tracking L0 files and runs, while the filtered
 cost stays near zero. Wasted reads per absent get ≈ (files probed) × FPR.
 
+**Present keys gain too.** A present key sits in one run, but the lookup asks the newer runs first,
+and the filters skip those: reads ≈ 1 + (newer runs probed) × FPR instead of 1 + (newer runs
+probed). On the trees of section 10 such a get reads 1.04 blocks (leveled) and 1.06 (tiered); without
+filters it reads 4.08 and 7.70. Only range scans gain nothing.
+
 Name these refinements: **Monkey** (Dayan et al., SIGMOD 2017) gives small upper levels more
-bits per key and the huge last level fewer, minimizing total FPR for fixed memory; RocksDB's
+bits per key and the huge last level fewer, minimizing total FPR for fixed memory. (One more bit per
+key costs $n_j$ bits on a level with $n_j$ keys, and cuts that level's rate $p_j$ by a fixed share. At
+the best split every bit buys the same, so $p_j / n_j$ is equal on all levels.) RocksDB's
 **Ribbon filters** save memory for CPU; **prefix bloom filters** serve scans within a prefix; the
-**block cache** makes many "1 I/O" reads free. Blooms do nothing for range scans or present keys.
+**block cache** makes many "1 I/O" reads free.
 
 ## 9. B+trees: pages, fan-out, splits and the buffer pool
 
@@ -593,60 +637,69 @@ flowchart TD
 (Some leaves omitted.) A lookup reads one page per level; a range scan descends once, then
 follows the sibling pointers.
 
-**Height math.** With fan-out $f$ and $b$ keys per leaf:
+**Height math.** With $b$ keys per leaf, $N$ keys fill $N/b$ leaves. Each level above has $f$ times
+fewer pages than the one below it ($f$ is the fan-out). Example: with $f = 500$, two internal levels
+reach $500 \times 500 = 250{,}000$ leaves and three reach 125 million, so $10^7$ leaves need three.
+This number is the logarithm with base $f$, rounded up; here
+$\log_{500} 10^7 = \ln 10^7 / \ln 500 = 2.59$. Add one level for the leaves:
 
 ```math
 \text{height} = 1 + \left\lceil \log_f \frac{N}{b} \right\rceil, \qquad N = 10^9,\ b = 100,\ f = 500:\ 1 + \lceil 2.59 \rceil = 4
 ```
 
-`btree.py` prints, for one billion keys at 100 per leaf: fan-out 16 → 7 levels, 100 → 5,
-500 → 4, 1,000 → 4. With 16 KB pages the fan-out is in the hundreds, so **four levels index a
-billion rows**, and the internal levels are tiny: $10^7/500 = 20{,}000$ pages (320 MB) above
-160 GB of leaves. Cache them and every lookup costs **one** disk read.
+`./run storage_engines/btree` prints, for one billion keys at 100 per leaf: fan-out 16 → 7 levels,
+100 → 5, 500 → 4, 1,000 → 4. With 16 KB pages the fan-out is in the hundreds, so **four levels index
+a billion rows**, and the internal levels are tiny: $10^7/500 = 20{,}000$ pages (320 MB) above 160
+GB of leaves. Cache them and every lookup costs **one** disk read.
 
 **Insert and split.** Insert into the leaf; on overflow split it into two half-full pages and
 push a separator up (which may split the parent; a root split adds a level, the only way the
 tree grows taller):
 
-```python
-# btree.py, BPlusTree._split_leaf
-mid = len(node.keys) // 2
-right = self._new(leaf=True)
-right.keys, right.values = node.keys[mid:], node.values[mid:]
-node.keys, node.values = node.keys[:mid], node.values[:mid]
-right.next, node.next = node.next, right
-return right.keys[0], right     # the separator is COPIED up (it stays in the leaf)
+```cpp
+// btree.hpp, BPlusTree::_split_leaf (abridged)
+const std::size_t mid = left.keys.size() / 2;
+Page& right = _new(true);
+right.keys.assign(left.keys.begin() + mid, left.keys.end());
+right.values.assign(left.values.begin() + mid, left.values.end());
+left.keys.resize(mid), left.values.resize(mid);
+right.next = std::exchange(left.next, right.id);  // left -> right -> left's old neighbour
+return {right.keys[0], right.id};                 // the separator is COPIED up (it stays in the leaf)
 ```
 
 An internal split *moves* the middle separator up. Deletes borrow from a sibling or merge two
 siblings; the root collapses when it has one child. (Many production B-trees only reclaim
 completely empty pages and accept some bloat.)
 
-**Fill factor.** After random inserts leaves average $\ln 2 \approx 69.3\%$ full (Yao, 1978):
-`btree.py` measures **69.3%** on 200,000 inserts. So B-trees carry ~1.45× space amplification
-from slack; a **bulk load** (what `CREATE INDEX` does) packs leaves to 100%: 3,226 pages instead
-of 4,704, height 3 instead of 4. Append-only keys would leave pages half full with 50/50
-splits, so engines split the rightmost page unevenly; PostgreSQL B-tree indexes default to a
-fill factor of 90% to leave room for updates.
+**Fill factor.** After random inserts leaves are on average $\ln 2 \approx 0.693$ full (Yao, 1978):
+`btree.hpp` measures **69.3%** on 200,000 inserts. Why not 75%, halfway between a fresh page (half
+full) and a full one? Because the tree keeps growing, there are always more young pages than old
+ones: a page of fill $x$ turns up with weight $1/x^2$. The average is then the area under
+$x \cdot 1/x^2 = 1/x$ from $\frac{1}{2}$ to 1, which is $\ln 1 - \ln \frac{1}{2} = \ln 2$. So
+B-trees carry ~1.44× space amplification from slack; a **bulk load** (what `CREATE INDEX` does)
+packs leaves to 100%: 3,226 pages instead of 4,704, height 3 instead of 4. Append-only keys would
+leave pages half full with 50/50 splits, so engines split the rightmost page unevenly; PostgreSQL
+B-tree indexes default to a fill factor of 90% to leave room for updates.
 
-![B+tree height and buffer pool](images/btree_height.png)
+![B+tree height and buffer pool](images/btree_height.svg)
 
-**What to look at:** left, height grows in steps of $\log_f N$; the measured heights of
-`btree.py` (order 16: 3, 4, 5, 6 levels at 300, 3k, 30k, 300k keys; order 64: 2, 3, 3, 4) sit
-on the formula, and 1 billion keys need 4–5 levels at fan-out 256–1,024. Right, page reads per
-get on a 100,000-key tree of height 3: no cache costs 3; internal pages are only **2.5%** of
-the tree, and pinning them gives **0.99** reads per get with a 3% pool, while a plain LRU of the
-same size gives 1.47 because random leaf reads keep evicting internal pages. That is why
-InnoDB's LRU inserts new pages at a midpoint and PostgreSQL's clock sweep counts usage. Beyond
-that, each extra 1% of RAM saves ~1% of reads under uniform access, far more under skew.
+**What to look at:** left, height grows in steps of $\log_f N$. Internal pages are only ~69% full
+too, so the real fan-out is about 0.69 × order: 11 for order 16, 44 for order 64. With it the
+formula meets all eight measured heights of `btree.hpp` (order 16: 3, 4, 5, 6 levels at 300, 3k,
+30k, 300k keys; order 64: 2, 3, 3, 4), and 1 billion keys need 4–5 levels at order 256–1,024. Right,
+page reads per get on a 100,000-key tree of height 3: no cache costs 3; internal pages are only
+**2.5%** of the tree, and pinning them gives **0.99** reads per get with a 3% pool, while a plain
+LRU of the same size gives 1.47 because random leaf reads keep evicting internal pages. That is why
+InnoDB's LRU inserts new pages at a midpoint and PostgreSQL's clock sweep counts usage. Beyond that,
+each extra 1% of RAM saves ~1% of reads under uniform access, far more under skew.
 
-**Writes, WAL and torn pages.** An update dirties one leaf (1.05 pages per insert including
-splits); the page is written back at a checkpoint and the redo log provides durability (and, because the pool may write pages that
-hold uncommitted changes, an undo log too: section 13). Costs:
-a 51-byte update eventually rewrites a 4–16 KB page unless other updates share it before the
-checkpoint (34.7× write amplification in section 10), and a 16 KB page can be **torn**. InnoDB
-writes pages to a **doublewrite buffer** first; PostgreSQL logs a **full-page image** on the first
-change after each checkpoint (`full_page_writes`).
+**Writes, WAL and torn pages.** An update dirties one leaf (1.05 pages per insert including splits);
+the page is written back at a checkpoint and the redo log provides durability (and, because the pool
+may write pages that hold uncommitted changes, an undo log too: section 13). Costs: a 51-byte update
+eventually rewrites a 4–16 KB page unless other updates share it before the checkpoint (34.7× write
+amplification in section 10), and a 16 KB page can be **torn**. InnoDB writes pages to a
+**doublewrite buffer** first; PostgreSQL logs a **full-page image** on the first change after each
+checkpoint (`full_page_writes`).
 
 **Copy-on-write B-trees** (LMDB, btrfs) never overwrite: an update copies the leaf and each
 ancestor up to the root, and publishing the new root is the atomic commit. No WAL, no recovery,
@@ -661,7 +714,7 @@ and cheaper).
 ## 10. Write, read and space amplification: the RUM conjecture, measured
 
 **The question behind "Cassandra or Postgres?"** is which cost the workload can afford.
-`compare.py` runs one workload on every engine (load 20,000 keys in random order, then 40,000
+`compare.hpp` runs one workload on every engine (load 20,000 keys in random order, then 40,000
 uniformly random overwrites; 11-byte keys, ~40-byte values):
 
 | Engine | Write amp | I/O per get | I/O per absent get | I/O per 20-key scan | Space amp |
@@ -676,20 +729,21 @@ uniformly random overwrites; 11-byte keys, ~40-byte values):
 (In-RAM structures are warm: keydir; SSTable indexes and blooms; B+tree internal pages, here
 1.84 bytes of RAM per key.)
 
-![RUM measured](images/rum.png)
+![RUM measured](images/rum.svg)
 
-**What to look at:** left, nobody reaches the bottom-left corner. Bitcask writes least (2.2×)
-but pays in space (2.5×) and scans (38 reads); leveled LSM has the best space (1.4×) and pays in
-writes (16×); tiered moves left (6.7×) and up (2.5×); the B+tree has by far the best scans (1.5
-reads, marker size) and the worst writes (35×; 286× for one-update CoW transactions). Right,
-present-key gets cost ~1 I/O everywhere, so point-read latency does not decide; absent keys
-(0, ~0.05, 1) and range scans (a 25× spread) do. Caveats: B+tree write amp falls when updates
-share pages before a checkpoint (skewed or sequential keys) and rises with 16 KB pages; its space
-amp of 2.01 is $1/0.695$ (leaf fill) × 65 B per slot (4,096 B / 63 keys) ÷ 47.5 live bytes per
-key × 1.02 (9 internal pages over 457 leaves) $= 1.44 \times 1.37 \times 1.02$. The live
-record averages 47.5 B, not 51: $e^{-2} \approx 13.5\%$ of keys are never overwritten in 2N
-uniform overwrites and keep their 14-byte load value. LSM numbers grow by ~5–10 per extra
-level. The order is robust, the absolute values are not constants.
+**What to look at:** left, nobody reaches the bottom-left corner. Bitcask writes least (2.2×) but
+pays in space (2.5×) and scans (38 reads); leveled LSM has the best space (1.4×) and pays in writes
+(16×); tiered moves left (6.7×) and up (2.5×); the B+tree has by far the best scans (1.5 reads,
+marker size) and the worst writes (35×; 286× for one-update CoW transactions). Right, present-key
+gets cost ~1 I/O everywhere, so point-read latency does not decide; absent keys (0, ~0.05, 1) and
+range scans (a 25× spread) do. Caveats: B+tree write amp falls when updates share pages before a
+checkpoint (skewed or sequential keys) and rises with 16 KB pages; its space amp of 2.01 is
+$1/0.695$ (leaf fill) × 65 B per slot (4,096 B / 63 keys) ÷ 47.5 live bytes per key × 1.02 (9
+internal pages over 457 leaves) $= 1.44 \times 1.37 \times 1.02$. The live record averages 47.5 B,
+not 51, because some keys are never overwritten and keep their 14-byte load value. One random
+overwrite misses a given key with probability $1 - \frac{1}{N}$, so all $2N$ of them miss it with
+probability $(1 - \frac{1}{N})^{2N} \approx e^{-2} \approx 0.135$: 13.5% of the keys. LSM numbers
+grow by ~5–10 per extra level. The order is robust, the absolute values are not constants.
 
 | | LSM-tree | B+tree |
 |---|---|---|
@@ -722,14 +776,16 @@ bits), **RLE** (value, count), **delta + varint** (sorted timestamps → 1-byte 
 maps** (min/max per row group: skip groups), and **vectorized execution** over batches instead of
 row-at-a-time interpretation (MonetDB/X100, Boncz et al., CIDR 2005).
 
-```python
-# columnar.py, ColumnStore.sum_where_country
-code = self.country_dict.index(country)          # compare 1-byte codes, not 16-byte strings
-total = sum(amount[i] for i in range(self.n) if codes[i] == code)
-return total, self.sizes["country"] + self.sizes["amount"]   # bytes read: 2 columns
+```cpp
+// columnar.hpp, ColumnStore::sum_where_country (abridged)
+const int code = _code_of(country);  // compare 1-byte codes, not 16-byte strings
+i64 total = 0;
+for (i64 i = 0; i < n; ++i)
+    if (country_codes[i] == code) total += amount[i];
+return {total, sizes.at("country") + sizes.at("amount")};  // bytes read: 2 columns
 ```
 
-**The numbers** (`python storage_engines/columnar.py`, 200,000 events; bytes):
+**The numbers** (`./run storage_engines/columnar`, 200,000 events; bytes):
 
 | Column | Raw | Encoded | Encoding |
 |---|---|---|---|
@@ -742,15 +798,17 @@ return total, self.sizes["country"] + self.sizes["amount"]   # bytes read: 2 col
 
 Sort order matters: the country column has 175,258 runs in time order but **20** once sorted by
 country (hence ClickHouse's `ORDER BY` key and Vertica's sorted projections). A zone map lets a
-5,000-row time window read 1 of 20 row groups. The vectorized count (one C-level call over the
-code column) ran about 25× faster than a row-at-a-time loop on the same machine.
+5,000-row time window read 1 of 20 row groups. The vectorized count (a loop over the code column
+that compares 16 or more codes with one CPU instruction) ran about 40× faster than a row-at-a-time
+loop on the same machine.
 
-![Row vs column](images/row_vs_column.png)
+![Row vs column](images/row_vs_column.svg)
 
 **What to look at:** left, bytes the query reads: 9.6 MB (rows), 4.0 MB (two raw columns),
-0.93 MB (two encoded columns, **10× fewer**); encoding gains as much as column pruning. Right,
-low-cardinality strings shrink 25–30×, sorted integers 8×, high-entropy `user_id` and `amount`
-not at all: compression follows the data distribution, not the format.
+0.93 MB (two encoded columns, **10× fewer**): reading only two columns saves 2.4×, and encoding them
+saves another 4.3×. Right, strings with few distinct values shrink 26–32× and sorted integers 8×.
+`user_id` and `amount` do not shrink at all: every value is about equally likely (high *entropy*), so
+no value deserves a shorter code. Compression follows the data distribution, not the format.
 
 **Parquet** splits a file into large row groups, each column into a *column chunk* of encoded and
 compressed pages, with schema and min/max statistics in the footer; nested data is shredded with
@@ -801,6 +859,7 @@ Zstd trades CPU for ratio (a common LSM setup: fast codec on upper levels, stron
 level where ~90% of the data sits). Immutable SSTables compress once; B-tree pages change size
 on every update, which is why page compression is awkward in update-in-place engines.
 Domain encodings win big: Facebook's Gorilla (VLDB 2015) stores timestamps as delta-of-deltas
+(100, 110, 120, 131 has deltas 10, 10, 11 and second deltas 0, 1: almost always zero or tiny)
 and values as XORs of consecutive floats, about **1.37 bytes per point** on average instead of
 16; Prometheus uses the same idea
 ([`../interviews/16-metrics-monitoring.md`](../interviews/16-metrics-monitoring.md)). For large
@@ -834,12 +893,12 @@ it. In memory the engine keeps the **transaction table** (ATT: lastLSN, status) 
 page table** (DPT: page → **recLSN**, the first LSN that dirtied it since it was last written).
 One rule ties them to the disk:
 
-```python
-# aries.py, ARIES._write_back: the WAL rule, run whenever the pool evicts or cleans a page
-if self.wal_rule:
-    self.flush_log(f.page_lsn)          # the log reaches disk before the page
-self.st.write_page(page, f.page_lsn, f.data, self.phase)
-self.dpt.pop(page, None)
+```cpp
+// aries.hpp, ARIES::_write_back: the WAL rule, run whenever the pool evicts or cleans a page
+if (knobs.wal_rule) flush_log(f.lsn);  // WAL: the log reaches disk before the page
+st.write_page(page, f, phase);
+f.dirty = false;
+dpt.erase(page);
 ```
 
 **Fuzzy checkpoints.** Writing every dirty page at a checkpoint would stall the system, so ARIES
@@ -868,22 +927,25 @@ flowchart LR
    `COMMIT` are the **losers**.
 2. **Redo repeats history** from the smallest recLSN: for each update or CLR, redo it unless the
    page is not in the DPT, or the LSN is below its recLSN (the page was written after this change),
-   or **pageLSN ≥ LSN** (the change is already on the page). Losers' changes are redone too, so
-   undo starts from the exact pre-crash state; that is what lets ARIES lock records rather than
-   pages, with winners and losers interleaved on one page.
+   or **pageLSN ≥ LSN** (the change is already on the page). That last test makes redo
+   **idempotent**: doing it twice gives the same result as doing it once. "Set x to 5" is idempotent
+   by itself; "add 3 to x" is not, and needs the test. Losers' changes are redone too, so undo
+   starts from the exact pre-crash state; that is what lets ARIES lock records rather than pages,
+   with winners and losers interleaved on one page.
 3. **Undo** rolls back all losers in one backward pass, always taking the largest LSN still to
    undo. Each undone change writes a **compensation log record** (CLR) whose `undoNextLSN` is the
    undone record's prevLSN:
 
-```python
-# aries.py, ARIES._undo (abridged)
-clr = self._append(Rec("clr", txn, t.last, rec.page, rec.slot,
-                       redo=rec.undo, undo_next=rec.prev))
-apply_action(f.data, rec.slot, rec.undo)
-f.page_lsn = clr                     # the undo is itself a logged, redo-able change
+```cpp
+// aries.hpp, ARIES::_undo (abridged)
+rec.undo.apply(f.slots[rec.slot]);
+t.last = _append({.kind = Rec::Clr, .txn = txn, .prev = t.last, .page = rec.page, .slot = rec.slot,
+                  .redo = rec.undo, .undo_next = rec.prev});
+f.lsn = t.last;  // the undo is itself a logged, redo-able change
 ...
-elif rec.kind == "clr":
-    nxt = rec.undo_next              # skip everything this CLR already undid
+} else if (rec.kind == Rec::Clr) {
+    next = rec.undo_next;  // skip everything this CLR already undid
+}
 ```
 
 CLRs are redo-only: a crash in the middle of undo is followed by a recovery that *redoes* the CLRs
@@ -904,9 +966,9 @@ strictly page-oriented, only undo may be logical (ARIES/IM, Mohan & Levine, SIGM
 gets the same effect from mini-transactions (a split is one atomic group of redo records, never
 undone; row changes are undone logically from undo logs); PostgreSQL logs a split atomically and
 lets the next inserter finish one whose parent downlink was never added (an incomplete-split
-flag). `aries.py` updates fixed slots, so it never needs this; the B+tree of section 9 would.
+flag). `aries.hpp` updates fixed slots, so it never needs this; the B+tree of section 9 would.
 
-**One crash, recovered step by step** (`python storage_engines/aries.py`; three pages of two
+**One crash, recovered step by step** (`./run storage_engines/aries`; three pages of two
 slots, a two-frame pool):
 
 ```
@@ -938,7 +1000,7 @@ STEAL is visible on disk: T2's uncommitted `add 3` and `add 5` were written by e
 only undo removes them. The redo pass replays the aborted T3's update *and* its CLR (history
 repeated exactly), plus T2's last change, which undo then compensates.
 
-**Proving it.** `recovery_check.py` runs random concurrent transactions (strict locking on
+**Proving it.** `recovery_check.cpp` runs random concurrent transactions (strict locking on
 slots, set and add updates, commits, rollbacks, background page writes, fuzzy checkpoints) and
 cuts the power at a random durable action; recovery itself is cut at random points and recovered
 again:
@@ -951,7 +1013,7 @@ again:
 Recovering three times in a row equals recovering once (100 of 100 histories), redo replayed
 1,460 loser updates that undo then removed, and redo scanned 17 of the 48 LSNs written on average.
 
-![ARIES negative controls and checkpoint interval](images/recovery.png)
+![ARIES negative controls and checkpoint interval](images/recovery.svg)
 
 **What to look at:** left, the same 200 crash trials with one ingredient removed. Redo-only recovery
 leaves stolen uncommitted pages on disk (96% end wrong); undo-only loses committed changes still in
@@ -978,7 +1040,7 @@ instead of waiting for crash recovery.
 | ARIES (DB2, SQL Server), InnoDB | stolen uncommitted changes, missing committed ones | logged undo (CLRs; InnoDB's undo logs are themselves redo-logged) | from min recLSN / the checkpoint LSN | fuzzy |
 | PostgreSQL | uncommitted tuple *versions* in heap pages | **none**: a tuple is visible only if its creating transaction is marked committed in `pg_xact`, and a crashed one never is; `VACUUM` removes the dead versions later | WAL from the last checkpoint's REDO point, with full-page images | writes every dirty buffer, spread over the interval |
 | SQL Server with Accelerated Database Recovery (2019) | versions in a persistent version store | logical revert, near-instant | from the checkpoint | fuzzy |
-| LSM (`lsm.py`; RocksDB's default write-committed transactions) | only committed writes reach the memtable | none | WAL replay into a memtable | flush + MANIFEST |
+| LSM (`lsm.hpp`; RocksDB's default write-committed transactions) | only committed writes reach the memtable | none | WAL replay into a memtable | flush + MANIFEST |
 
 PostgreSQL moved the undo cost into MVCC: dead versions, vacuum, bloat and the vacuum horizon of
 [`../databases/`](../databases/) section 8. **When not to reach for ARIES:** you will rarely
@@ -1025,7 +1087,7 @@ provision disk bandwidth for it").
   SSTables (blocks, typically 64 KB, plus a block index loaded at open); *merging* compactions
   bound the file count; a *major* compaction rewrites everything and finally drops deleted
   data; optional bloom filters skip disk reads for absent rows. Each tablet server writes **one**
-  commit log for all its tablets (fewer files), and recovery sorts it by tablet first. `lsm.py`
+  commit log for all its tablets (fewer files), and recovery sorts it by tablet first. `lsm.hpp`
   is a one-tablet toy.
 - **Trade-off / what it cost:** reads merge several SSTables; the shared log complicates recovery.
 - **Lesson for your interviews:** "Memtable plus immutable sorted files turn random writes into
@@ -1113,10 +1175,11 @@ provision disk bandwidth for it").
   availability zones.
 - **Problem:** a classic engine on networked storage turns each write into many network I/Os
   (redo, pages, doublewrite, binlog), mirrored again for replication.
-- **What they did:** the database sends only **redo log records** to storage; storage is split
-  into 10 GB segments replicated 6 ways across 3 AZs (write quorum 4/6, read quorum 3/6); storage
-  nodes apply the log to materialize pages in the background, so the database writes no pages,
-  does no checkpoints and does not replay the log before serving after a crash.
+- **What they did:** the database sends only **redo log records** to storage; storage is split into
+  10 GB segments replicated 6 ways across 3 AZs (write quorum 4/6, read quorum 3/6: 4 + 3 is more
+  than 6, so every read set shares at least one node with every write set); storage nodes apply the
+  log to materialize pages in the background, so the database writes no pages, does no checkpoints and does
+  not replay the log before serving after a crash.
 - **Trade-off / what it cost:** a purpose-built storage service, one writer per cluster, platform
   lock-in.
 - **Lesson for your interviews:** "If the WAL is durable and replicated, pages are a cache you
@@ -1161,7 +1224,7 @@ provision disk bandwidth for it").
 |---|---|---|---|
 | Choosing an engine | names LSM vs B-tree and their textbook trade-off | maps the workload's read/write/scan mix and key distribution to R, U, M with numbers | asks what the data will look like in 3 years and which cost will dominate the bill then |
 | Durability | "we fsync the WAL" | group commit, torn pages, directory fsync, replication vs local fsync | defines the durability contract per data class and proves it with fault injection in CI |
-| Capacity and cost | sizes disk for the data | adds space amp, replication and compaction headroom; checks SSD endurance | turns R/U/M into $ per month and per request and picks the knob with the best $ return |
+| Capacity and cost | sizes disk for the data | adds space amp, replication and compaction headroom; checks SSD endurance | turns R/U/M into \$ per month and per request and picks the knob with the best \$ return |
 | Operability | knows compaction exists | alerts on compaction debt, L0 count, stalls, tombstone scans, bloat | designs so a node can be rebuilt fast (bulk-load SSTables, snapshots) and failure stays local |
 | Migration | swaps the engine and hopes | shadow writes, dual reads, data diffs, staged cut-over | owns a migration plan with exit criteria and rollback, like MyRocks' and Discord's |
 
@@ -1245,7 +1308,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    Data and metadata of that file reach stable storage before it returns. Mistakes: acking before
    fsync; not fsyncing the directory after creating/renaming a file (it can vanish, see
-   `disk.py`); retrying a failed fsync and continuing (Linux may have dropped the dirty pages:
+   `disk.cpp`); retrying a failed fsync and continuing (Linux may have dropped the dirty pages:
    PostgreSQL's fsyncgate; crash and replay the log instead).
 
    **Follow-up:** Your database runs on a replicated cloud block volume; does fsync now mean the
@@ -1275,11 +1338,11 @@ Answer each one out loud in under two minutes, then open the answer.
 
    Append and fsync a description of each change before applying or acknowledging it. Recovery
    loads the last consistent state (checkpoint or MANIFEST) and replays newer log records up to
-   the first bad CRC/length. `lsm.py` then flushes the replayed memtable and starts a fresh WAL.
+   the first bad CRC/length. `lsm.hpp` then flushes the replayed memtable and starts a fresh WAL.
 
    **Follow-up:** Why must recovery never append new records after a torn tail? — The next replay
    stops at the first bad CRC and silently drops every acknowledged record after the garbage.
-   Truncate to the last valid record (or start a fresh WAL, as `lsm.py` does) before accepting
+   Truncate to the last valid record (or start a fresh WAL, as `lsm.hpp` does) before accepting
    writes; exercise 2 makes exactly this bug.
 
    </details>
@@ -1380,7 +1443,7 @@ Answer each one out loud in under two minutes, then open the answer.
     Every write gets an increasing sequence number and internal keys are `(key, seq)`; a snapshot is
     just a number $S$ and a read returns the newest version with seq ≤ $S$. Compaction keeps the
     newest version per key in each stripe between open snapshots and drops tombstones only at the
-    bottom (`lsm_snapshots.py`; 712 versions kept = brute force, and ignoring snapshots returned
+    bottom (`lsm_snapshots.hpp`; 712 versions kept = brute force, and ignoring snapshots returned
     17,970 wrong reads). Cost: each open snapshot pins up to one extra version of every key
     overwritten after it (1,000 → 2,000 versions for 1,000 keys), so a day-long snapshot under heavy
     overwrites can double space and slow scans, just like a long transaction pins PostgreSQL's
@@ -1397,14 +1460,16 @@ Answer each one out loud in under two minutes, then open the answer.
 13. [Senior] Derive the bloom filter FPR and optimal k. Bits per key for 1%?
     <details><summary>Answer</summary>
 
-    A bit stays 0 with probability $e^{-kn/m}$; FPR $= (1-e^{-kn/m})^k$, minimized at
-    $k = (m/n)\ln 2$, giving $0.6185^{m/n}$. For 1%: $m/n = \ln 100 / \ln(1/0.6185) \approx 9.6$
-    bits, k = 7. Measured 0.84% at 10 bits.
+    A bit stays 0 with probability $x = e^{-kn/m}$, so FPR $= (1-x)^k$ and
+    $\ln \text{FPR} = -\frac{m}{n} \ln x \cdot \ln(1-x)$. This is the same for $x$ and $1-x$, so the
+    minimum is at $x = \frac{1}{2}$ (half the bits set): $k = (m/n)\ln 2$, giving $0.6185^{m/n}$.
+    For 1%: $m/n = \ln 100 / \ln(1/0.6185) \approx 9.6$ bits, k = 7. Measured 0.84% at 10 bits.
 
     **Follow-up:** Filters take 1.25 GB per node and you may only spend 0.6 GB; where do you take
     the bits from? — From the last level, which holds ~90% of the keys: Monkey-style allocation
-    gives the small upper levels more bits per key and the bottom fewer, or drop bottom-level
-    filters entirely if most gets are for keys that exist (a filter only saves I/O on absent keys).
+    gives the small upper levels more bits per key and the bottom fewer. If most gets are for keys
+    that exist, drop the bottom-level filters entirely: the last level's own filter only helps absent
+    keys. Keep the others: they let a get of a present key skip the newer levels (section 8).
 
     </details>
 
@@ -1438,8 +1503,9 @@ Answer each one out loud in under two minutes, then open the answer.
 16. [Senior] Why are B+tree leaves ~69% full after random inserts? What do you do about it?
     <details><summary>Answer</summary>
 
-    Pages are half full after a split and fill until the next; the average is $\ln 2 \approx 69.3\%$
-    (Yao 1978; 69.3% measured). Bulk-load sorted data (3,226 vs 4,704 pages), split the rightmost
+    Pages are half full after a split and fill until the next. In a growing tree there are always more
+    young pages than old ones, so the average is below 75%: it is $\ln 2 \approx 0.693$ (section 9; Yao
+    1978; 69.3% measured). Bulk-load sorted data (3,226 vs 4,704 pages), split the rightmost
     page unevenly for append-mostly keys, use a fill factor < 100% if rows grow in place.
 
     **Follow-up:** Why do engines leave free space in table pages too (PostgreSQL's table
@@ -1491,7 +1557,7 @@ Answer each one out loud in under two minutes, then open the answer.
     redo. ARIES (section 13): analysis from the last fuzzy checkpoint rebuilds the transaction and
     dirty-page tables; redo repeats history from the smallest recLSN, skipping changes whose pageLSN
     shows they are on the page; undo rolls losers back largest-LSN-first, one CLR per undone change,
-    whose undoNextLSN points past it so a crash during undo never undoes twice. `recovery_check.py`:
+    whose undoNextLSN points past it so a crash during undo never undoes twice. `recovery_check.cpp`:
     0 wrong after 1,500 crashes plus 705 inside recovery; removing undo, redo, the pageLSN test,
     CLRs or the WAL rule breaks 61.5–99.5% of trials.
 
@@ -1557,9 +1623,9 @@ Answer each one out loud in under two minutes, then open the answer.
     ([`../probabilistic/`](../probabilistic/)).
 
     **Follow-up:** For (c) the service must also return when the URL was crawled; do bloom filters
-    still help? — Only for the absent keys: a present key must be read anyway, ~1 I/O per get with
-    internal structures cached. Filters still save the I/O for the uncrawled majority; size the
-    cache for present-key reads.
+    still help? — Yes. An absent key still costs almost nothing. A present key needs one read, the one
+    that finds it, and the filters save the reads of the newer files that do not hold it (1.04 blocks
+    per get instead of 4.08 on our leveled tree, section 8). Size the cache for the present-key reads.
 
     </details>
 
@@ -1699,31 +1765,31 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 19. Exercises
 
-1. **Break it (fsync).** In `lsm.py` `write_sstable`, delete `disk.fsync(name)`. Predict which
-   `storage_check.py` lines fail and how recovery reacts. Why does the directory sync in
+1. **Break it (fsync).** In `lsm.hpp` `write_sstable`, delete `disk.fsync(name);`. Predict which
+   `storage_check.cpp` lines fail and how recovery reacts. Why does the directory sync in
    `_commit_manifest` not save you?
    <details><summary>Observed</summary>
 
    Sections 1–3 pass, then the check dies at the first trial of section 4 with an uncaught
-   `OSError: sst-000011.sst: bad footer` raised by `open_sstable` inside `_recover`: no section-4
+   exception, `sst-000011.sst: bad footer`, thrown by `open_sstable` inside `_recover`: no section-4
    line (or any later one) is printed and the run exits non-zero. The manifest named an SSTable
    whose bytes were still in the page cache at the power cut. The directory sync makes the
    *name* durable, not the file's contents; a real engine would refuse to start the same way.
 
    </details>
-2. **Break it (torn tail).** In `LSMTree._recover`, replace the final `self.flush()` with code that
+2. **Break it (torn tail).** In `LSMTree::_recover`, replace the final `flush()` with code that
    keeps appending to the newest replayed WAL. Predict how many of the 120 crash recoveries go
    wrong, which acknowledged writes are lost, and why only after a *second* crash.
    <details><summary>Observed</summary>
 
-   (Change tried: point `self.wal_name` at the newest replayed WAL instead of flushing.) Two
+   (Change tried: point `wal_name` at the newest replayed WAL instead of flushing.) Two
    lines fail: "fsync every write: recover == all acked writes" (3 of 120 crashes wrong) and
    "periodic fsync every 8 writes" (2 of 120 wrong); the torn-tail line still passes. Each trial
    crashes twice: writes acknowledged after the first recovery were appended *behind* a torn or
    garbage tail, so the second replay stops at the bad CRC and drops them.
 
    </details>
-3. **Break it (separator).** In `BPlusTree._split_leaf`, return `node.keys[-1]` instead of
+3. **Break it (separator).** In `BPlusTree::_split_leaf`, return `left.keys.back()` instead of
    `right.keys[0]`. Predict which checks fail. Why do gets for keys equal to the separator descend
    into the wrong leaf?
    <details><summary>Observed</summary>
@@ -1731,38 +1797,41 @@ Answer each one out loud in under two minutes, then open the answer.
    The four "== dict, invariants every 400 ops" lines fail (orders 3/4/5/32: 413, 279, 254 and
    252 mismatches; 7,011, 4,021, 2,962 and 1,013 invariant violations). The fill-factor, height,
    bulk-load and no-rebalance lines still pass: they never look a key up through a split. The
-   separator must be the smallest key of the right page; with `node.keys[-1]` a key equal to it
-   is routed left, to a page that no longer holds it.
+   separator must be the smallest key of the right page, because a key equal to a separator is
+   routed right. With `left.keys.back()` that key is still in the left page, so gets miss it.
 
    </details>
-4. **Break it (recLSN).** In `ARIES.recover`'s analysis loop, replace
-   `dpt.setdefault(rec.page, lsn)` with `dpt[rec.page] = lsn`. Predict which
-   `recovery_check.py` lines fail and why the *first* LSN matters.
+4. **Break it (recLSN).** In `ARIES::recover`'s analysis loop, replace
+   `crash_dpt.try_emplace(rec.page, lsn)` with `crash_dpt[rec.page] = lsn`. Predict which
+   `recovery_check.cpp` lines fail and why the *first* LSN matters.
    <details><summary>Observed</summary>
 
-   Four lines fail: the scenario's "redo from min recLSN ..." (redo starts at LSN 8 instead of 2,
-   2 redone and 1 skipped instead of 3 and 3; in this small history every skipped change was
-   already on disk, so "recovered == T1's writes only" still passes by luck); both random-crash
-   lines ("recovered == committed writes": 1,093 crashes, 293 of 500 trials wrong; "crashes
-   during recovery are recovered from too": the same 293 of 500); and "physical before/after
-   images: even redo WITHOUT the pageLSN test" (512 crashes, 72 of 200 trials wrong): idempotent images do not help when redo never *visits* the change. recLSN
-   must be the first LSN that dirtied the page since it was last written; a later one makes redo
-   skip committed changes that existed only in the lost pool.
+   Four lines fail: the scenario's "redo from min recLSN ..." (redo starts at LSN 8 instead of 2, 2
+   redone and 1 skipped instead of 3 and 3; in this small history every skipped change was already
+   on disk, so "recovered == T1's writes only" still passes by luck); both random-crash lines
+   ("recovered == committed writes": 1,093 crashes, 293 of 500 trials wrong; "crashes during
+   recovery are recovered from too": the same 293 of 500); and "physical before/after images: even
+   redo WITHOUT the pageLSN test" (512 crashes, 72 of 200 trials wrong): idempotent images do not
+   help when redo never *visits* the change. recLSN must be the first LSN that dirtied the page
+   since it was last written; a later one makes redo skip committed changes that existed only in the
+   lost pool.
 
    </details>
 5. **Monkey.** Give each LSM level its own bloom bits per key (same total memory as 10 bits/key,
    more on small levels) and beat the uniform allocation on absent-key I/O. *Success:* on
-   `compare.py`'s leveled tree (runs of 70, 70, 202, 2,569 and 20,000 keys) uniform 10 bits/key
-   measures 0.050 blocks per absent get (0.041 predicted); the optimal allocation ($p_j \propto
-   n_j$: ~21, 21, 19, 14 and 9.4 bits/key) predicts 0.013, ~3.2× fewer. Reach ≤ 0.025 measured
-   over 5,000 absent keys with total filter bits within 1% of uniform.
-6. **Block cache.** Add an LRU block cache to `LSMTree`; with Zipf-distributed gets, plot reads
-   per get vs cache size, and check that cached reads return the same values. *Success:* 0
-   mismatches vs the model over 20,000 Zipf(0.99) gets on the same tree (2,383 blocks); reference
+   `compare.hpp`'s leveled tree (runs of 70, 70, 202, 2,569 and 20,000 keys) uniform 10 bits/key
+   measures 0.050 blocks per absent get (0.041 predicted, 5 runs × 0.0082); the optimal allocation
+   (rates proportional to the level sizes, section 8: ~21, 21, 19, 14 and 9.4 bits/key) predicts
+   0.013, ~3.2× fewer. Reach ≤ 0.025 measured over 5,000 absent keys with total filter bits within 1%
+   of uniform.
+6. **Block cache.** Add an LRU block cache to `LSMTree`; with Zipf-distributed gets (the $i$-th most
+   popular key has weight $1/i^{0.99}$; popular keys are spread at random over the key space), plot
+   reads per get vs cache size, and check that cached reads return the same values. *Success:* 0
+   mismatches vs the model over 20,000 such gets on the same tree (2,383 blocks); reference
    block reads per get: 1.02 without a cache, 0.83 / 0.63 / 0.53 / 0.36 with 1% / 5% / 10% / 25%
    of the blocks cached (an offline LRU replay of the block trace). Match within ±0.03.
 7. **Range tombstones.** Implement `delete_range(lo, hi)` as one record honoured by gets, scans
-   and compaction; add a dict-reference check with random range deletes. *Success:* 0 mismatches
+   and compaction; compare with a plain dictionary under random range deletes. *Success:* 0 mismatches
    over 10,000 ops with 2% range deletes (leveled and tiered); a 1,000-key range delete writes 1
    record, not 1,000; no range tombstone survives a compaction into the bottom level.
 8. **Prefix compression.** Store block keys as (shared prefix length, suffix) with a full key
@@ -1775,12 +1844,12 @@ Answer each one out loud in under two minutes, then open the answer.
    for 3,000 keys loaded then overwritten 6,000 times with 1 KB values (64 KB memtable, 4 KB
    blocks), the reference is 8.35× today (7.34× without the WAL); with the value log as the WAL
    expect ~1.06× before GC, and ≤ 2.5× with GC at 50% garbage (each pass copies one live byte per
-   byte reclaimed, so ~2 + 0.06); == dict throughout.
+   byte reclaimed, so ~2 + 0.06); equal to a plain dictionary throughout.
 10. **Time-window compaction.** Compact only within time buckets and delete whole files past a
    TTL; show compaction write amplification near 1 on a metrics-like workload. *Success:* 30,000
    time-ordered keys (40-byte values) cost 4.79× (leveled) and 5.39× (tiered) excluding the WAL
    today; reach ≤ 1.3× and show that expiring a bucket deletes files without rewriting any byte.
-11. **Savepoints.** Add `savepoint(txn)` and `rollback_to(txn, sp)` to `aries.py` using the same
+11. **Savepoints.** Add `savepoint(txn)` and `rollback_to(txn, sp)` to `aries.hpp` using the same
     CLR machinery (ARIES' partial rollbacks); extend `crash_test` so transactions sometimes roll
     back to a savepoint and continue, and keep 0 wrong under the existing crash counts.
     *Success:* "recovered == committed writes" still 0 wrong over ≥ 1,500 crashes with ≥ 20% of
