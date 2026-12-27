@@ -383,7 +383,7 @@ void check_work_queue(Checks& checks) {
     for (const double h : {0.25, 0.5, 1.0}) {
         const double formula = 60 * 100 / (100 * h);  // backlog / spare capacity
         const double measured = simulate_backlog({.headroom = h}).drain_time.value_or(0);
-        worst = std::max(worst, std::fabs(measured - formula) / formula);
+        worst = worse(worst, std::fabs(measured - formula) / formula);
     }
     checks.report("backlog drain time == backlog / (capacity - arrival rate)", worst < 0.05,
                   f("max relative error {:.1%} for 25/50/100% headroom", worst));
@@ -452,7 +452,7 @@ void check_lag(Checks& checks) {
             const int partitions = 12 / consumers + (i < 12 % consumers ? 1 : 0);
             growth += std::max(0, 1000 * partitions - 2500);
         }
-        worst = std::max(worst, std::fabs(simulate_lag(consumers).lag.back() - growth * 60) / (growth * 60));
+        worst = worse(worst, std::fabs(simulate_lag(consumers).lag.back() - growth * 60) / (growth * 60));
     }
     checks.report("lag growth == sum over consumers of (assigned rate - capacity)+", worst < 0.01,
                   f("max relative error {:.2%} for 3/4/5 consumers", worst));

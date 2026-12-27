@@ -78,7 +78,7 @@ void check_clocks(Checks& checks) {
             if (const auto it = last.find(e.proc); it != last.end() && !(e.hlc > it->second)) monotone = false;
             last[e.proc] = e.hlc;
             const i64 gap = e.hlc.l - e.pt;
-            max_gap = std::max(max_gap, gap);
+            max_gap = worse(max_gap, gap);
             max_c = std::max(max_c, e.hlc.c);
             if (gap > 21) bounded = false;  // 20 ms of skew, and 1 ms because the clocks cut to whole ms
         }
@@ -636,7 +636,7 @@ void check_phi(Checks& checks, Random& rng) {
     double worst = 0;
     for (const double silence : {900.0, 1000.0, 1080.0, 1150.0, 1200.0}) {
         const double exact = -std::log10(integrated_tail(silence, mu, sigma));
-        worst = std::max(worst, std::fabs(det.phi(t + silence) - exact));
+        worst = worse(worst, std::fabs(det.phi(t + silence) - exact));
     }
     const double at_timeout = det.phi(t + det.timeout(8));
     checks.report("phi == -log10 of the numerically integrated normal tail; timeout inverts it",

@@ -221,7 +221,7 @@ void check_idempotency(Checks& checks) {
         const u64 seed = static_cast<u64>(p * 100);
         const PaymentStats keys = simulate_payments(3'000, p, seed);
         const PaymentStats none = simulate_payments(3'000, p, seed, {.use_keys = false});
-        worst = std::max(worst, std::fabs(none.charges_per_payment * (1 - p) - 1));
+        worst = worse(worst, std::fabs(none.charges_per_payment * (1 - p) - 1));
         exactly_one &= keys.charges_per_payment == 1.0 && keys.double_charged == 0 && keys.answered == 3'000;
         if (p == 0.2)
             detail = f("p=0.2: with keys {:.3f}, without {:.3f} vs 1/(1-p) = {:.3f}", keys.charges_per_payment,

@@ -76,7 +76,7 @@ void check_structure(const HNSW& index, const Dataset& d) {
         const auto observed =
             std::count_if(index.levels.begin(), index.levels.end(), [&](int l) { return l >= level; });
         const double p = std::pow(index.opt.M, -level), sigma = std::sqrt(N * p * (1 - p));
-        worst = std::max(worst, std::abs(static_cast<double>(observed) - N * p) / sigma);
+        worst = worse(worst, std::abs(static_cast<double>(observed) - N * p) / sigma);
         details += f(">= {}: {} vs {:.1f}{}", level, observed, N * p, level == 1 ? "; " : "");
     }
     checks.report("layer assignment floor(-ln U / ln M): P(level >= l) = M^-l", worst < 4,

@@ -58,7 +58,7 @@ void check_simple_balancers(Checks& checks) {
         for (int window = 0; window < 5; ++window) {
             std::vector<int> missing = weights;
             for (int k = std::accumulate(weights.begin(), weights.end(), 0); k > 0; --k) --missing[wrr.pick()];
-            for (const int m : missing) worst = std::max(worst, std::abs(m));
+            for (const int m : missing) worst = worse(worst, std::abs(m));
         }
     }
     checks.report("smooth WRR: every window of sum(weights) picks has exactly the weights", worst == 0,
@@ -159,7 +159,7 @@ void check_lb_sim(Checks& checks) {
                              [&](const SimResult& r) { return r.name == name; });
     };
     double little = 0;
-    for (const SimResult& r : race.results) little = std::max(little, std::fabs(r.area - r.mean * r.count) / r.area);
+    for (const SimResult& r : race.results) little = worse(little, std::fabs(r.area - r.mean * r.count) / r.area);
     checks.report("Little's law: time-integral of requests in system == sum of latencies", little < 1e-9,
                   f("max relative error {:.1e} over 9 runs", little));
     const double base = race.healthy.p99;
@@ -261,7 +261,7 @@ void check_cdn(Checks& checks) {
     const std::vector<std::pair<double, double>> cases = {{0.2, 10}, {1, 5}, {5, 2}};
     for (const auto& [rate, ttl] : cases) {
         const double measured = simulated_hit_ratio(rate, ttl, 40000 / rate, rng);
-        worst = std::max(worst, std::fabs(measured - ttl_hit_ratio(rate, ttl)));
+        worst = worse(worst, std::fabs(measured - ttl_hit_ratio(rate, ttl)));
     }
     checks.report("TTL cache hit ratio == lam*T / (1 + lam*T)", worst < 0.01,
                   f("3 (rate, TTL) pairs, 40k requests each, max |error| {:.4f}", worst));
@@ -312,7 +312,7 @@ void check_ws(Checks& checks) {
     double worst = 0;
     for (const int size : {3, 20, 150}) {
         const Fanout r = fanout_experiment(100, size, std::max(40, 2000 / size), 0.6, size);
-        worst = std::max(worst, std::fabs(r.topic - r.expected) / r.expected);
+        worst = worse(worst, std::fabs(r.topic - r.expected) / r.expected);
     }
     checks.report("mean copies per message == S(1 - (1 - p/S)^g)", worst < 0.05,
                   f("S = 100, g = 3/20/150, worst relative error {:.1f}%", 100 * worst));
@@ -390,7 +390,7 @@ void check_jitter_and_congestion(Checks& checks) {
     const std::vector<double> steady = jitter_trace(3, {{120, 10}});
     double worst = 0;
     for (const int d : {10, 20, 30})
-        worst = std::max(worst, std::fabs(fixed_buffer(steady, d) / std::exp(-d / 10.0) - 1));
+        worst = worse(worst, std::fabs(fixed_buffer(steady, d) / std::exp(-d / 10.0) - 1));
     checks.report("fixed jitter buffer: late fraction == P(jitter > D) = exp(-D / mean)", worst < 0.1,
                   f("6,000 packets, exponential jitter mean 10 ms, D = 10/20/30 ms, worst rel. err {:.1%}", worst));
     const std::vector<double> changing = jitter_trace(2);

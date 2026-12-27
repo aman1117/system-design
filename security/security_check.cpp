@@ -763,7 +763,7 @@ void check_degraded(Checks& checks) {
         for (const double part : {0.25, 0.5, 0.75, 1.0, 1.5})
             for (const double renew_at : {0.5, 2.0 / 3}) {
                 const double outage = part * lifetime;
-                worst = std::max(worst, std::fabs(cert_expiry_fraction(outage, lifetime, renew_at, 4000) -
+                worst = worse(worst, std::fabs(cert_expiry_fraction(outage, lifetime, renew_at, 4000) -
                                                   cert_expiry_formula(outage, lifetime, renew_at)));
                 ++n;
             }

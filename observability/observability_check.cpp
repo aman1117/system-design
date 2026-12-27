@@ -118,7 +118,7 @@ void check_sketches(Checks& checks) {
             const Values xs = latency_sample(rng, 5000, kind);
             const DDSketch s = filled(DDSketch(alpha), xs);
             for (const double q : QUANTILES) {
-                worst = std::max(worst, relative_error(s.quantile(q), exact_quantile(xs, q)) / alpha);
+                worst = worse(worst, relative_error(s.quantile(q), exact_quantile(xs, q)) / alpha);
                 ++quantiles;
             }
         }
@@ -249,7 +249,7 @@ void check_metrics(Checks& checks) {
     double worst_good = 0, best_bad = 1;
     for (int seed = 0; seed < 10; ++seed) {
         const Scrape s = scrape(seed, 1 + seed % 4);
-        worst_good = std::max(worst_good, relative_error(increase(s.samples), s.served));
+        worst_good = worse(worst_good, relative_error(increase(s.samples), s.served));
         best_bad = std::min(best_bad, relative_error(naive_increase(s.samples), s.served));
     }
     checks.report("increase() with reset detection matches the requests served", worst_good < 0.01,
@@ -465,7 +465,7 @@ void check_events(Checks& checks) {
     const double total_error = relative_error(total_weight(dynamic), static_cast<double>(events.size()));
     double worst = 0;
     for (const auto& [endpoint, n] : exact_counts(events, "endpoint"))
-        if (n > 5000) worst = std::max(worst, relative_error(estimate.at(endpoint), n));
+        if (n > 5000) worst = worse(worst, relative_error(estimate.at(endpoint), n));
     checks.report("sum of sample_rate estimates counts (unbiased)", total_error < 0.03 && worst < 0.2,
                   f("total off {:.1%}; worst busy endpoint off {:.1%}", total_error, worst));
     const std::vector<Suspect> found = find_needle(dynamic), missed = find_needle(uniform);
@@ -565,8 +565,8 @@ void check_assignment(Checks& checks) {
     double worst = 0;
     for (int i = 1; i < 400; ++i) {
         const double x = i * 0.1, e = std::exp(-x / 2);
-        worst = std::max({worst, std::fabs(chi2_sf(x, 1) - std::erfc(std::sqrt(x / 2))), std::fabs(chi2_sf(x, 2) - e),
-                          std::fabs(chi2_sf(x, 4) - e * (1 + x / 2))});
+        worst = worse(worst, std::fabs(chi2_sf(x, 1) - std::erfc(std::sqrt(x / 2))), std::fabs(chi2_sf(x, 2) - e),
+                          std::fabs(chi2_sf(x, 4) - e * (1 + x / 2)));
     }
     checks.report("chi2_sf (incomplete gamma) == closed forms for df 1, 2, 4", worst < 1e-12,
                   f("max abs error {:.1e} over x in (0, 40)", worst));
@@ -586,7 +586,7 @@ void check_assignment(Checks& checks) {
     double ks = 0;
     for (std::size_t i = 0; i < pvals.size(); ++i) {
         const auto below = static_cast<double>(i);
-        ks = std::max({ks, std::fabs((below + 1) / n - pvals[i]), std::fabs(below / n - pvals[i])});
+        ks = worse(ks, std::fabs((below + 1) / n - pvals[i]), std::fabs(below / n - pvals[i]));
     }
     checks.report("hash assignment: sticky, and SRM p-values under a correct split are uniform",
                   sticky && ks < 1.63 / std::sqrt(n),

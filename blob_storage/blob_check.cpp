@@ -453,7 +453,7 @@ void check_durability() {
 
     double worst = 0;
     for (const Scheme& s : {replication(3), mds("RS(6,3)", 9, 6), mds("RS(10,4)", 14, 10)})
-        worst = std::max(worst, std::fabs(mttdl_approx(s, afr, mttr) / mttdl(s, afr, mttr) - 1));
+        worst = worse(worst, std::fabs(mttdl_approx(s, afr, mttr) / mttdl(s, afr, mttr) - 1));
     report("closed-form f! mu^f (n-f-1)! / (n! lam^(f+1)) within 1% of exact (lam << mu)", worst < 0.01,
            f("max relative error {:.2e}", worst));
 

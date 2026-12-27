@@ -290,7 +290,7 @@ void check_cells(Checks& checks) {
     double worst = 0;
     for (const Plan& plan : {GLOBAL, WAVES}) {
         const Blast exact = expected_blast(plan, 30, 15), sim = simulate_rollouts(plan, 30, 15, 40'000, 7);
-        worst = std::max({worst, std::fabs(sim.affected - exact.affected) / exact.affected, std::fabs(sim.minutes - exact.minutes) / exact.minutes});
+        worst = worse(worst, std::fabs(sim.affected - exact.affected) / exact.affected, std::fabs(sim.minutes - exact.minutes) / exact.minutes);
     }
     checks.report("expected blast radius closed form == Monte Carlo", worst < 0.02,
                   f("max relative error {:.2%}; waves {:.1%} vs global {:.0%} of tenants", worst, expected_blast(WAVES, 30, 15).affected, expected_blast(GLOBAL, 30, 15).affected));
@@ -336,11 +336,11 @@ void check_composition(Checks& checks) {
     std::vector<Node> trees = {example_tree()};
     for (int i = 0; i < 5; ++i) trees.push_back(random_tree(rng, 9));
     double error = 0;
-    for (const Node& t : trees) error = std::max(error, std::fabs(tree_availability(t) - brute_force_availability(t)));
+    for (const Node& t : trees) error = worse(error, std::fabs(tree_availability(t) - brute_force_availability(t)));
     checks.report("call-tree availability: closed form == brute force over all up/down states", error < 1e-12,
                   f("6 trees, up to 2^10 states each, max error {:.1e}; checkout tree {:.4%}", error, tree_availability(trees[0])));
     double worst = 0;
-    for (const int k : {1, 10, 50, 100}) worst = std::max(worst, std::fabs(fanout_slow_fraction(k, 0.01, 20'000, k) - (1 - std::pow(0.99, k))));
+    for (const int k : {1, 10, 50, 100}) worst = worse(worst, std::fabs(fanout_slow_fraction(k, 0.01, 20'000, k) - (1 - std::pow(0.99, k))));
     checks.report("fan-out: P(any of k leaves slow) == 1 - (1 - p)^k", worst < 0.015, f("k = 1..100, p = 1%, max abs error {:.4f}", worst));
 }
 
@@ -354,7 +354,7 @@ void check_regions(Checks& checks) {
     std::vector<std::string> pairs;
     for (const double delay : {0.05, 0.2, 1.0}) {
         const Conflicts sim = lww_sim(0.5, 0.5, delay, 36'000, 5), exact = lww_expected(0.5, 0.5, delay, 36'000);
-        worst = std::max({worst, std::fabs(sim.pairs - exact.pairs) / exact.pairs, std::fabs(sim.lost - exact.lost) / exact.lost});
+        worst = worse(worst, std::fabs(sim.pairs - exact.pairs) / exact.pairs, std::fabs(sim.lost - exact.lost) / exact.lost);
         pairs.push_back(f("{:.0f} ms: {:.0f}/{:.0f}", delay * 1000, sim.pairs, exact.pairs));
     }
     checks.report("active-active LWW: concurrent pairs == 2 lam^2 d T, lost writes formula", worst < 0.05,

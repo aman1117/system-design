@@ -80,7 +80,7 @@ void check_bloom(Checks& checks) {
         missing += n - claimed(filter, 0, n);
         const double measured = measure_fpr(filter, queries), predicted = expected_fpr(n, {filter.m, filter.k});
         const double sigma = std::sqrt(predicted * (1 - predicted) / static_cast<double>(queries));
-        worst_gap = std::max(worst_gap, std::abs(measured - predicted) / (4 * sigma + 0.05 * predicted));
+        worst_gap = worse(worst_gap, std::abs(measured - predicted) / (4 * sigma + 0.05 * predicted));
         details.push_back(f("{:.3%} vs {:.3%}", measured, predicted));
     }
     checks.report("no false negatives over 15,000 inserted keys", missing == 0, f("{} missing", missing));
@@ -170,7 +170,7 @@ void check_cms(Checks& checks) {
             const i64 e = plain.estimate(x), e_cu = cu.estimate(x);
             under += (e < c) + (e_cu < c);
             over += static_cast<double>(e - c) > limit;
-            worst = std::max(worst, e - c);
+            worst = worse(worst, e - c);
             cu_worse += e_cu > e;
             ++total;
         }
@@ -277,7 +277,7 @@ void check_hll(Checks& checks) {
             HyperLogLog h(12, 7 + r);
             h.add_ints(n * 3, n * 4);
             error = std::abs(h.estimate() / static_cast<double>(n) - 1);
-            worst = std::max(worst, error / standard_error(12));
+            worst = worse(worst, error / standard_error(12));
         }
         details.push_back(f("{:.0e}: {:.2%}", n, error));
     }
@@ -403,7 +403,7 @@ void check_similarity(Checks& checks) {
             hits += any_band_equal(short_minhash.signature(a), short_minhash.signature(b), bands, rows);
         }
         const double rate = share(hits, tries), theory = candidate_probability(s, bands, rows);
-        worst = std::max(worst, std::abs(rate - theory) / (std::sqrt(theory * (1 - theory) / tries) + 0.01));
+        worst = worse(worst, std::abs(rate - theory) / (std::sqrt(theory * (1 - theory) / tries) + 0.01));
         details.push_back(f("s={}: {:.2f} vs {:.2f}", s, rate, theory));
     }
     checks.report("LSH candidate rate == 1 - (1 - s^r)^b", worst <= 4.0,

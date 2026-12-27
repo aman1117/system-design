@@ -428,7 +428,7 @@ void check_shuffle(Checks& checks) {
     for (const auto& [n, k] : {std::pair(8, 2), std::pair(20, 4), std::pair(50, 5)}) {
         const std::vector<double> simulated = overlap_histogram(n, k, 30000, static_cast<u64>(n)),
                                   formula = overlap_pmf(n, k);
-        for (std::size_t m = 0; m < formula.size(); ++m) worst = std::max(worst, std::abs(simulated[m] - formula[m]));
+        for (std::size_t m = 0; m < formula.size(); ++m) worst = worse(worst, std::abs(simulated[m] - formula[m]));
     }
     checks.report("overlap of two shards == hypergeometric C(k,m)C(n-k,k-m)/C(n,k)", worst < 0.01,
                   f("max |simulated - formula| = {:.4f}", worst));
@@ -541,7 +541,7 @@ void check_fair_queueing(Checks& checks) {
     std::vector<std::string> shares;
     for (const auto& [t, weight] : weights) {
         const double share = flooded.at(t).served / served;
-        error = std::max(error, std::abs(share - weight / 8));
+        error = worse(error, std::abs(share - weight / 8));
         shares.push_back(f("{} {:.1%}", t, share));
     }
     checks.report("DRR weights 1/1/2/4 with everyone flooding: shares 12.5/12.5/25/50%", error < 0.02,

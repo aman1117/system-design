@@ -43,9 +43,9 @@ void check_units(Checks& checks) {
         const double bytes = std::pow(10, rng.uniform(0, 21));
         const double time = std::pow(10, rng.uniform(-9, 12));
         const double count = std::pow(10, rng.uniform(0, 15));
-        worst = std::max(worst, rel(parse_quantity(human_bytes(bytes)), bytes));
-        worst = std::max(worst, rel(parse_quantity(human_time(time)), time));
-        worst = std::max(worst, rel(parse_quantity(human_count(count), true), count));
+        worst = worse(worst, rel(parse_quantity(human_bytes(bytes)), bytes));
+        worst = worse(worst, rel(parse_quantity(human_time(time)), time));
+        worst = worse(worst, rel(parse_quantity(human_count(count), true), count));
     }
     checks.report("parse_quantity(human_*(x)) == x for bytes, times, counts", worst < 0.006,
                   f("9,000 random values from 1 ns to 10^21 B, worst error {:.2%} (3 significant digits)", worst));
@@ -53,7 +53,7 @@ void check_units(Checks& checks) {
     double worst_rule = 0;
     std::vector<std::string> errors;
     for (const RuleOfThumb& r : rules_of_thumb()) {
-        worst_rule = std::max(worst_rule, std::fabs(r.error()));
+        worst_rule = worse(worst_rule, std::fabs(r.error()));
         if (errors.size() < 4) errors.push_back(f("{} {:+.1%}", split(r.name, " ~")[0], r.error()));
     }
     checks.report("rules of thumb within their stated error", worst_rule < 0.16, join(errors, ", "));
@@ -102,7 +102,7 @@ void check_units(Checks& checks) {
             if (usl(n, sigma, kappa) > usl(best, sigma, kappa)) best = n;
         const double peak = usl_peak(sigma, kappa);
         ok &= best == std::floor(peak) || best == std::ceil(peak) || peak > 3'000;
-        worst_amdahl = std::max(worst_amdahl, rel(usl(1e9, sigma, 0), 1 / sigma));
+        worst_amdahl = worse(worst_amdahl, rel(usl(1e9, sigma, 0), 1 / sigma));
     }
     checks.report("USL peak sqrt((1-sigma)/kappa) == brute-force argmax; kappa = 0 -> Amdahl 1/sigma",
                   ok && worst_amdahl < 1e-6,
@@ -138,7 +138,7 @@ void check_queues(Checks& checks) {
         const std::vector<double> waits = fcfs_waits(t, q.c);
         const EventLog run = event_sim(t, q.c);
         for (std::size_t i = 0; i < waits.size(); ++i)
-            worst = std::max(worst, std::fabs(waits[i] - (run.start[i] - t.arrivals[i])));
+            worst = worse(worst, std::fabs(waits[i] - (run.start[i] - t.arrivals[i])));
     }
     checks.report("fast FCFS recursion == discrete-event simulator", worst < 1e-9,
                   f("M/M/1, E2/LN/3, D/H2/2; 20k customers each; max |diff| {:.1e}", worst));
@@ -215,7 +215,7 @@ void check_little(Checks& checks) {
                            Queue{3, deterministic(0.4), lognormal(1.0, 2.0), Discipline::Fifo},
                            Queue{4, hyperexp(0.3, 2.0), erlang(1.0, 3), Discipline::Lifo}}) {
         const LittlesLaw r = littles_law(generate(q.arrival, q.service, 20'000, q.c * 7), q.c, q.order);
-        worst = std::max({worst, rel(r.L, r.lamW), rel(r.Lq, r.lamWq)});
+        worst = worse(worst, rel(r.L, r.lamW), rel(r.Lq, r.lamWq));
         measured.push_back(f("L {:.2f}", r.L));
     }
     checks.report("L == lambda W and Lq == lambda Wq in every simulation", worst < 1e-9,
@@ -333,7 +333,7 @@ void check_availability(Checks& checks) {
         const Block diagram = random_diagram(rng, names);
         Availabilities a;
         for (const std::string& name : names) a[name] = rng.uniform(0.9, 0.9999);
-        worst = std::max(worst, std::fabs(availability(diagram, a) - brute_force(diagram, a)));
+        worst = worse(worst, std::fabs(availability(diagram, a) - brute_force(diagram, a)));
     }
     checks.report("series/parallel/k-of-n composition == brute force over all 2^n states", worst < 1e-12,
                   f("200 random block diagrams, 2-8 components, max |diff| {:.1e}", worst));

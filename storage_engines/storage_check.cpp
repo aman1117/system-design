@@ -100,7 +100,7 @@ void check_bloom(Checks& checks) {
     std::vector<std::string> detail;
     for (const int bits : {4, 8, 12}) {
         const FprTest t = measure_fpr(bits, 4000, 40000, bits);
-        worst = std::max(worst, std::abs(t.measured - t.formula) / t.formula);
+        worst = worse(worst, std::abs(t.measured - t.formula) / t.formula);
         detail.push_back(f("{} b/key k={}: {:.3%} vs {:.3%}", bits, t.k, t.measured, t.formula));
     }
     checks.report("measured FPR ~= (1-e^(-kn/m))^k", worst < 0.2, join(detail, "; "));

@@ -85,7 +85,7 @@ void check_cost(Checks& checks) {
     for (int i = 0; i < 500; ++i) {
         const double v = rng.uniform(0, 1e7);
         for (const Tiers* tiers : {&INTERNET_EGRESS_TIERS, &CDN_EGRESS_TIERS, &OBJECT_STORAGE_TIERS})
-            worst = std::max(worst, std::fabs(tiered_cost(v, *tiers) - egress_clamp(v, *tiers)));
+            worst = worse(worst, std::fabs(tiered_cost(v, *tiers) - egress_clamp(v, *tiers)));
     }
     checks.report("tiered cost == clamp formulation (3 price lists)", worst < 1e-6,
                   f("1,500 cases up to 10 PB, max diff ${:.2e}", worst));
@@ -207,7 +207,7 @@ void check_capacity(Checks& checks) {
     const Growth fit = fit_growth(sample_history());
     double worst = 0;
     for (std::size_t m = 0; m < 12; ++m)
-        worst = std::max(worst, std::fabs(fit.seasonal[m] / (SEASONAL[m] / average(SEASONAL)) - 1));
+        worst = worse(worst, std::fabs(fit.seasonal[m] / (SEASONAL[m] / average(SEASONAL)) - 1));
     checks.report("growth fit recovers g and seasonality from 36 noisy months",
                   std::fabs(fit.monthly - 0.04) < 0.003 && worst < 0.04,
                   f("g = {:.2f}% (true 4.00%), worst seasonal error {:.1f}%", 100 * fit.monthly, 100 * worst));
@@ -223,7 +223,7 @@ void check_capacity(Checks& checks) {
     for (int spares = 0; spares <= 3; ++spares) {
         const double formula = overload_probability(60, spares, 0.02);
         const double simulated = simulate_overload(60, spares, 0.02, 20'000, spares);
-        worst_z = std::max(worst_z, std::fabs(simulated - formula) / std::sqrt(formula * (1 - formula) / 20'000));
+        worst_z = worse(worst_z, std::fabs(simulated - formula) / std::sqrt(formula * (1 - formula) / 20'000));
     }
     checks.report("P(more than spares down): binomial formula == simulation", worst_z < 4,
                   f("n=60, p=2%, N+0..N+3, 20,000 h each, worst |z| = {:.2f}", worst_z));
@@ -483,7 +483,7 @@ void check_drill(Checks& checks) {
         const DrillProblem p = make_problem(seed);
         const Estimate e = solve(p);
         const double writes = p.dau * p.writes_per_user / 86'400, reads = p.dau * p.reads_per_user / 86'400;
-        const auto compare = [&](double chain, double again) { worst = std::max(worst, std::fabs(chain / again - 1)); };
+        const auto compare = [&](double chain, double again) { worst = worse(worst, std::fabs(chain / again - 1)); };
         compare(e.peak_qps, (writes + reads) * p.peak_factor);
         compare(e.storage_tb_year, writes * p.write_bytes * 3 * 31'536'000 / 1e12);  // seconds in a year
         compare(e.egress_gbps, reads * p.read_bytes / 125e6);                        // 1 Gbit = 125 MB

@@ -244,8 +244,8 @@ void check_pooling() {
     for (const auto& [rate, tx_ms, pool] : setups) {
         const PoolStats m = simulate_pool(rate, tx_ms, pool, 30'000, rate);
         const double load = rate * tx_ms / 1000;
-        worst_little = std::max(worst_little, std::abs(m.mean_busy - load) / load);
-        worst_erlang = std::max(worst_erlang, std::abs(m.p_wait - erlang_c(pool, load)));
+        worst_little = worse(worst_little, std::abs(m.mean_busy - load) / load);
+        worst_erlang = worse(worst_erlang, std::abs(m.p_wait - erlang_c(pool, load)));
     }
     checks.report("Little's law: mean busy connections = arrival rate x hold time", worst_little < 0.03,
                   f("worst error {:.1%} over 4 loads", worst_little));
