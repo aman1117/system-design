@@ -14,6 +14,7 @@
 /// size-1 dimension is repeated to match the other side.
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <functional>
@@ -72,8 +73,9 @@ template <class T> class Array {
     bool empty() const { return v_.empty(); }
     T* data() { return v_.data(); }
     const T* data() const { return v_.data(); }
-    std::vector<T>& vec() { return v_; }
-    const std::vector<T>& vec() const { return v_; }
+    std::vector<T>& vec() & { return v_; }
+    const std::vector<T>& vec() const& { return v_; }
+    std::vector<T> vec() && { return std::move(v_); }  ///< by value, so `for (T x : f(a).vec())` is safe
     auto begin() { return v_.begin(); }
     auto end() { return v_.end(); }
     auto begin() const { return v_.begin(); }
@@ -195,7 +197,9 @@ template <class T> class Array {
         using R = std::decay_t<std::invoke_result_t<F, T>>;
         using S = std::conditional_t<std::is_same_v<R, bool>, u8, R>;
         Array<S> out(shape_);
-        for (i64 i = 0; i < size(); ++i) out[i] = static_cast<S>(fn(v_[i]));
+        const T* in = v_.data();
+        S* o = out.data();
+        for (i64 i = 0, n = size(); i < n; ++i) o[i] = static_cast<S>(fn(in[i]));
         return out;
     }
     void fill(T x) { std::fill(v_.begin(), v_.end(), x); }
@@ -248,6 +252,29 @@ using ArrI = Array<i64>;
 using Mask = Array<u8>;
 
 template <class T> std::string repr(const Array<T>& a);  ///< nested brackets, numbers as in repr()
+
+// ---------------------------------------------------------------- exp and tanh for whole arrays
+
+/// exp and tanh written so that the compiler can work on 4 or 8 numbers at once. For float they use
+/// a polynomial on a small range (error below 2 units in the last place); for double they are the
+/// library functions.
+namespace fast {
+inline double exp(double x) { return std::exp(x); }
+inline double tanh(double x) { return std::tanh(x); }
+inline float exp(float x) {
+    x = x < -87.0f ? -87.0f : x > 88.0f ? 88.0f : x;
+    const float n = std::floor(x * 1.44269504088896341f + 0.5f);  // e^x = 2^n * e^r, |r| <= ln(2)/2
+    const float r = x - n * 0.693359375f + n * 2.12194440e-4f, r2 = r * r;
+    const float p = ((((1.9875691500e-4f * r + 1.3981999507e-3f) * r + 8.3334519073e-3f) * r + 4.1665795894e-2f) * r + 1.6666665459e-1f) * r + 5.0000001201e-1f;
+    return (p * r2 + r + 1.0f) * std::bit_cast<float>((static_cast<i32>(n) + 127) << 23);
+}
+inline float tanh(float x) {
+    const float a = std::fabs(x), z = x * x;
+    const float small = ((((-5.70498872745e-3f * z + 2.06390887954e-2f) * z - 5.37397155531e-2f) * z + 1.33314422036e-1f) * z - 3.33332819422e-1f) * z * x + x;
+    const float big = 1.0f - 2.0f / (exp(2.0f * a) + 1.0f);
+    return a < 0.625f ? small : x < 0 ? -big : big;
+}
+}  // namespace fast
 
 // ---------------------------------------------------------------- element-wise with broadcasting
 
@@ -371,16 +398,16 @@ template <class T> Array<T> where(const Mask& c, std::type_identity_t<T> a, cons
 
 #define LAB_UNARY(NAME, EXPR) \
     template <class T> Array<T> NAME(const Array<T>& a) { return a.map([](T x) { return static_cast<T>(EXPR); }); }
-LAB_UNARY(exp, std::exp(x))
+LAB_UNARY(exp, fast::exp(x))
 LAB_UNARY(log, std::log(x))
 LAB_UNARY(log1p, std::log1p(x))
 LAB_UNARY(sqrt, std::sqrt(x))
 LAB_UNARY(square, x * x)
 LAB_UNARY(abs, std::abs(x))
-LAB_UNARY(tanh, std::tanh(x))
+LAB_UNARY(tanh, fast::tanh(x))
 LAB_UNARY(sin, std::sin(x))
 LAB_UNARY(cos, std::cos(x))
-LAB_UNARY(sigmoid, 1 / (1 + std::exp(-x)))
+LAB_UNARY(sigmoid, 1 / (1 + fast::exp(-x)))
 #undef LAB_UNARY
 template <class T> Array<T> pow(const Array<T>& a, double p) { return a.map([p](T x) { return static_cast<T>(std::pow(x, p)); }); }
 
@@ -416,14 +443,17 @@ template <class T> T max(const Array<T>& a) { return *std::max_element(a.begin()
 template <class T> T min(const Array<T>& a) { return *std::min_element(a.begin(), a.end()); }
 template <class T> i64 argmax(const Array<T>& a) { return std::max_element(a.begin(), a.end()) - a.begin(); }
 template <class T> i64 argmin(const Array<T>& a) { return std::min_element(a.begin(), a.end()) - a.begin(); }
-/// Variance dividing by n - ddof (ddof = 1 gives the unbiased sample variance).
-template <class T> double var(const Array<T>& a, int ddof = 0) {
+/// Average squared distance from the mean, over all elements.
+template <class T> double var(const Array<T>& a) {
     const double m = mean(a);
-    ArrD d = a.template as<double>();
-    for (double& x : d) x = (x - m) * (x - m);
-    return sum(d) / static_cast<double>(a.size() - ddof);
+    Array<double> d({a.size()});
+    for (i64 i = 0; i < a.size(); ++i) d[i] = (a[i] - m) * (a[i] - m);
+    return sum(d) / static_cast<double>(a.size());
 }
-template <class T> double stddev(const Array<T>& a, int ddof = 0) { return std::sqrt(var(a, ddof)); }
+template <class T> double stddev(const Array<T>& a) { return std::sqrt(var(a)); }
+/// The same, divided by n - 1: for a sample that stands for something bigger.
+template <class T> double sample_var(const Array<T>& a) { return var(a) * static_cast<double>(a.size()) / static_cast<double>(a.size() - 1); }
+template <class T> double sample_stddev(const Array<T>& a) { return std::sqrt(sample_var(a)); }
 /// Euclidean length of the whole array.
 template <class T> double norm(const Array<T>& a) {
     double s = 0;
@@ -641,8 +671,9 @@ template <class T> Array<T> softmax(const Array<T>& x) {
     for (i64 r = 0; r < x.size() / std::max<i64>(1, m); ++r) {
         const T* in = x.data() + r * m;
         T* o = out.data() + r * m;
-        const T top = *std::max_element(in, in + m);
-        for (i64 i = 0; i < m; ++i) o[i] = std::exp(in[i] - top);
+        T top = in[0];
+        for (i64 i = 1; i < m; ++i) top = in[i] > top ? in[i] : top;
+        for (i64 i = 0; i < m; ++i) o[i] = in[i] == -std::numeric_limits<T>::infinity() ? T{0} : fast::exp(in[i] - top);
         const T s = pairwise_sum(o, m);
         for (i64 i = 0; i < m; ++i) o[i] /= s;
     }

@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 902.45 340.4" width="1203.27" height="453.87" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="148.59" y="23.48" width="417" height="279.26"/></clipPath>
+<clipPath id="c1"><rect x="616.33" y="23.48" width="278.67" height="279.26"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="902.45" height="340.4" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<rect x="149.59" y="238.78" width="165.27" height="15.01" fill="#C44E52"/>
+<rect x="149.59" y="253.79" width="142.82" height="15.01" fill="#4C72B0"/>
+<rect x="149.59" y="197.09" width="136.65" height="15.01" fill="#C44E52"/>
+<rect x="149.59" y="212.1" width="178.07" height="15.01" fill="#4C72B0"/>
+<rect x="149.59" y="155.4" width="91.81" height="15.01" fill="#C44E52"/>
+<rect x="149.59" y="170.41" width="224.44" height="15.01" fill="#4C72B0"/>
+<rect x="149.59" y="113.7" width="223.94" height="15.01" fill="#C44E52"/>
+<rect x="149.59" y="128.71" width="73.45" height="15.01" fill="#4C72B0"/>
+<rect x="149.59" y="72.01" width="62.7" height="15.01" fill="#C44E52"/>
+<rect x="149.59" y="87.02" width="262.33" height="15.01" fill="#4C72B0"/>
+<rect x="149.59" y="30.32" width="244.84" height="15.01" fill="#C44E52"/>
+<rect x="149.59" y="45.33" width="43.21" height="15.01" fill="#4C72B0"/>
+</g>
+<path d="M149.59 24.48L149.59 301.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M149.59 301.74L564.59 301.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M149.59 301.74L149.59 305.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="149.59" y="315.74" font-size="10" fill="#1a1a1a" text-anchor="middle">0</text>
+<path d="M223.04 301.74L223.04 305.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="223.04" y="315.74" font-size="10" fill="#1a1a1a" text-anchor="middle">0.2</text>
+<path d="M296.49 301.74L296.49 305.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="296.49" y="315.74" font-size="10" fill="#1a1a1a" text-anchor="middle">0.4</text>
+<path d="M369.94 301.74L369.94 305.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="369.94" y="315.74" font-size="10" fill="#1a1a1a" text-anchor="middle">0.6</text>
+<text x="357.09" y="330.09" font-size="11" fill="#1a1a1a" text-anchor="middle">Postgres's lead over the runner-up (weighted score points)</text>
+<path d="M149.59 253.79L146.09 253.79" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="143.09" y="256.63" font-size="10.5" fill="#1a1a1a" text-anchor="end">Reversibility / lock-in</text>
+<path d="M149.59 212.1L146.09 212.1" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="143.09" y="214.93" font-size="10.5" fill="#1a1a1a" text-anchor="end">Correctness (multi-row ACID)</text>
+<path d="M149.59 170.41L146.09 170.41" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="143.09" y="173.24" font-size="10.5" fill="#1a1a1a" text-anchor="end">Multi-region readiness</text>
+<path d="M149.59 128.71L146.09 128.71" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="143.09" y="131.55" font-size="10.5" fill="#1a1a1a" text-anchor="end">Cost at current scale</text>
+<path d="M149.59 87.02L146.09 87.02" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="143.09" y="89.85" font-size="10.5" fill="#1a1a1a" text-anchor="end">5-year scale headroom</text>
+<path d="M149.59 45.33L146.09 45.33" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="143.09" y="48.16" font-size="10.5" fill="#1a1a1a" text-anchor="end">Team familiarity / operability</text>
+<text x="421.36" y="256.63" font-size="10.5" fill="#1a1a1a">w = 2: never flips</text>
+<text x="421.36" y="214.93" font-size="10.5" fill="#1a1a1a">w = 5: never flips</text>
+<text x="421.36" y="173.24" font-size="10.5" fill="#1a1a1a">w = 2: flips if w &gt; 4.67</text>
+<text x="421.36" y="131.55" font-size="10.5" fill="#1a1a1a">w = 3: flips if w &lt; 0.33</text>
+<text x="421.36" y="89.85" font-size="10.5" fill="#1a1a1a">w = 3: flips if w &gt; 5.67</text>
+<text x="421.36" y="48.16" font-size="10.5" fill="#1a1a1a">w = 4: flips if w &lt; 1.33</text>
+<text x="357.09" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Tornado: which weight could change the decision?</text>
+<rect x="366.04" y="275.14" width="192.55" height="20.6" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="371.54" y="281.84" width="21" height="7.2" fill="#C44E52"/>
+<text x="398.54" y="288.14" font-size="10" fill="#1a1a1a">weight +50%</text>
+<rect x="471.07" y="281.84" width="21" height="7.2" fill="#4C72B0"/>
+<text x="498.07" y="288.14" font-size="10" fill="#1a1a1a">weight -50%</text>
+<g clip-path="url(#c1)">
+<rect x="629.91" y="79.77" width="35.93" height="221.97" fill="#55A868"/>
+<rect x="719.73" y="301.73" width="35.93" height="0.01" fill="#55A868"/>
+<rect x="809.56" y="276.17" width="35.93" height="25.57" fill="#55A868"/>
+<rect x="665.84" y="117.04" width="35.93" height="184.7" fill="#8172B2"/>
+<rect x="755.67" y="291.96" width="35.93" height="9.78" fill="#8172B2"/>
+<rect x="845.49" y="248.66" width="35.93" height="53.08" fill="#8172B2"/>
+</g>
+<path d="M617.33 24.48L617.33 301.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M617.33 301.74L894 301.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M665.84 301.74L665.84 305.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="665.84" y="316.12" font-size="10.5" fill="#1a1a1a" text-anchor="middle">Postgres</text>
+<text x="665.84" y="328.72" font-size="10.5" fill="#1a1a1a" text-anchor="middle">+ replicas</text>
+<path d="M755.67 301.74L755.67 305.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="755.67" y="316.12" font-size="10.5" fill="#1a1a1a" text-anchor="middle">DynamoDB-style</text>
+<text x="755.67" y="328.72" font-size="10.5" fill="#1a1a1a" text-anchor="middle">KV</text>
+<path d="M845.49 301.74L845.49 305.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="845.49" y="316.12" font-size="10.5" fill="#1a1a1a" text-anchor="middle">Spanner-style</text>
+<text x="845.49" y="328.72" font-size="10.5" fill="#1a1a1a" text-anchor="middle">NewSQL</text>
+<path d="M617.33 301.74L613.83 301.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="610.83" y="304.44" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M617.33 252.23L613.83 252.23" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="610.83" y="254.93" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M617.33 202.72L613.83 202.72" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="610.83" y="205.42" font-size="10" fill="#1a1a1a" text-anchor="end">40</text>
+<path d="M617.33 153.21L613.83 153.21" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="610.83" y="155.91" font-size="10" fill="#1a1a1a" text-anchor="end">60</text>
+<path d="M617.33 103.7L613.83 103.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="610.83" y="106.4" font-size="10" fill="#1a1a1a" text-anchor="end">80</text>
+<path d="M617.33 54.19L613.83 54.19" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="610.83" y="56.89" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<text x="583.87" y="166.08" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 583.87 163.11)">% of 20,000 trials won</text>
+<text x="647.87" y="75.09" font-size="10.5" fill="#1a1a1a" text-anchor="middle">90%</text>
+<text x="683.8" y="112.36" font-size="10.5" fill="#1a1a1a" text-anchor="middle">75%</text>
+<text x="737.7" y="297.05" font-size="10.5" fill="#1a1a1a" text-anchor="middle">0%</text>
+<text x="773.63" y="287.28" font-size="10.5" fill="#1a1a1a" text-anchor="middle">4%</text>
+<text x="827.53" y="271.49" font-size="10.5" fill="#1a1a1a" text-anchor="middle">10%</text>
+<text x="863.46" y="243.98" font-size="10.5" fill="#1a1a1a" text-anchor="middle">21%</text>
+<text x="755.67" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">How confident is the decision?</text>
+<rect x="708.94" y="30.48" width="179.06" height="34.4" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="714.44" y="37.18" width="21" height="7.2" fill="#55A868"/>
+<text x="741.44" y="43.48" font-size="10" fill="#1a1a1a">weights uncertain (about ±35%)</text>
+<rect x="714.44" y="50.98" width="21" height="7.2" fill="#8172B2"/>
+<text x="741.44" y="57.28" font-size="10" fill="#1a1a1a">+ scores uncertain (sd 0.75)</text>
+</svg>

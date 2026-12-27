@@ -82,10 +82,26 @@ template <class T, int MR, int NR> void micro(i64 k, const T* a, const T* b, T* 
 #endif
 }
 
+/// a[0] b[0] + ... + a[n-1] b[n-1], as eight running sums so that the compiler can use all of its
+/// vector registers.
+template <class T> T dot_product(const T* a, const T* b, i64 n) {
+    T s[8] = {};
+    i64 i = 0;
+    for (; i + 8 <= n; i += 8)
+        for (int j = 0; j < 8; ++j) s[j] += a[i + j] * b[i + j];
+    T total = ((s[0] + s[1]) + (s[2] + s[3])) + ((s[4] + s[5]) + (s[6] + s[7]));
+    for (; i < n; ++i) total += a[i] * b[i];
+    return total;
+}
+
 }  // namespace
 
 template <class T> void gemm(i64 n, i64 m, i64 k, const T* A, const T* B, T* C) {
-    if (n * m * k <= 4096) {  // small: the textbook triple loop, in a cache-friendly order
+    if (m == 1) {  // matrix times column: one dot product per row
+        for (i64 i = 0; i < n; ++i) C[i] += dot_product(A + i * k, B, k);
+        return;
+    }
+    if (n == 1 || n * m * k <= 4096) {  // small: the textbook triple loop, in a cache-friendly order
         for (i64 i = 0; i < n; ++i)
             for (i64 p = 0; p < k; ++p) {
                 const T x = A[i * k + p];

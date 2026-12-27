@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 767.56 462.8" width="1023.42" height="617.07" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="270.81" y="23.48" width="480.19" height="401.66"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="767.56" height="462.8" fill="#ffffff"/>
+<path d="M271.81 24.48L271.81 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M315.28 24.48L315.28 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M358.75 24.48L358.75 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M402.23 24.48L402.23 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M445.7 24.48L445.7 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M489.17 24.48L489.17 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M532.64 24.48L532.64 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M576.11 24.48L576.11 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M619.58 24.48L619.58 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M663.06 24.48L663.06 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M706.53 24.48L706.53 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M750 24.48L750 424.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="-17247.33" y="51.06" width="17832.32" height="15.24" fill="#1f77b4"/>
+<rect x="-17247.33" y="70.6" width="17783.39" height="15.24" fill="#1f77b4"/>
+<rect x="-17247.33" y="90.15" width="17791.04" height="15.24" fill="#1f77b4"/>
+<rect x="-17247.33" y="109.69" width="17790.01" height="15.24" fill="#1f77b4"/>
+<rect x="-17247.33" y="129.23" width="17784.12" height="15.24" fill="#1f77b4"/>
+<rect x="-17247.33" y="173.2" width="17832.32" height="15.24" fill="#ff7f0e"/>
+<rect x="-17247.33" y="192.75" width="17566.5" height="15.24" fill="#ff7f0e"/>
+<rect x="-17247.33" y="212.29" width="17618.85" height="15.24" fill="#ff7f0e"/>
+<rect x="-17247.33" y="256.26" width="17801.93" height="15.24" fill="#2ca02c"/>
+<rect x="-17247.33" y="275.81" width="17731.35" height="15.24" fill="#2ca02c"/>
+<rect x="-17247.33" y="319.78" width="17635.7" height="15.24" fill="#9467bd"/>
+<rect x="-17247.33" y="363.75" width="17919.26" height="15.24" fill="#d62728"/>
+<rect x="-17247.33" y="383.29" width="17897.75" height="15.24" fill="#d62728"/>
+<rect x="-17247.33" y="402.84" width="17819.23" height="15.24" fill="#d62728"/>
+</g>
+<path d="M271.81 24.48L271.81 424.14" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M271.81 424.14L750 424.14" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M271.81 424.14L271.81 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="271.81" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">3</tspan></text>
+<path d="M315.28 424.14L315.28 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="315.28" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">4</tspan></text>
+<path d="M358.75 424.14L358.75 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="358.75" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">5</tspan></text>
+<path d="M402.23 424.14L402.23 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="402.23" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">6</tspan></text>
+<path d="M445.7 424.14L445.7 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="445.7" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">7</tspan></text>
+<path d="M489.17 424.14L489.17 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="489.17" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">8</tspan></text>
+<path d="M532.64 424.14L532.64 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="532.64" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">9</tspan></text>
+<path d="M576.11 424.14L576.11 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="576.11" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">10</tspan></text>
+<path d="M619.58 424.14L619.58 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="619.58" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">11</tspan></text>
+<path d="M663.06 424.14L663.06 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="663.06" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">12</tspan></text>
+<path d="M706.53 424.14L706.53 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="706.53" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">13</tspan></text>
+<path d="M750 424.14L750 427.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="750" y="438.14" font-size="10" fill="#1a1a1a" text-anchor="middle">10<tspan dy="-3.8" font-size="7.2">14</tspan></text>
+<text x="510.9" y="452.49" font-size="11" fill="#1a1a1a" text-anchor="middle">bytes (log scale)</text>
+<path d="M271.81 58.68L268.31 58.68" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="61.38" font-size="10" fill="#1a1a1a" text-anchor="end">exact set of 64-bit fingerprints (hash table, 50% load)</text>
+<path d="M271.81 78.22L268.31 78.22" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="80.92" font-size="10" fill="#1a1a1a" text-anchor="end">Bloom filter, 1% FPR</text>
+<path d="M271.81 97.77L268.31 97.77" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="100.47" font-size="10" fill="#1a1a1a" text-anchor="end">Bloom filter, 0.1% FPR</text>
+<path d="M271.81 117.31L268.31 117.31" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="120.01" font-size="10" fill="#1a1a1a" text-anchor="end">cuckoo filter, ~0.1% FPR, deletes</text>
+<path d="M271.81 136.85L268.31 136.85" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="139.55" font-size="10" fill="#1a1a1a" text-anchor="end">information-theoretic floor, 0.1%</text>
+<path d="M271.81 180.83L268.31 180.83" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="183.53" font-size="10" fill="#1a1a1a" text-anchor="end">exact set of 64-bit hashes</text>
+<path d="M271.81 200.37L268.31 200.37" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="203.07" font-size="10" fill="#1a1a1a" text-anchor="end">HyperLogLog p=14 (Redis)</text>
+<path d="M271.81 219.91L268.31 219.91" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="222.61" font-size="10" fill="#1a1a1a" text-anchor="end">HyperLogLog p=18</text>
+<path d="M271.81 263.89L268.31 263.89" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="266.59" font-size="10" fill="#1a1a1a" text-anchor="end">exact hash map, 100,000,000 keys x (8 B key + 8 B count)</text>
+<path d="M271.81 283.43L268.31 283.43" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="286.13" font-size="10" fill="#1a1a1a" text-anchor="end">Count-Min eps=1e-6, delta=1e-3 (2,718,282 x 7, 4 B)</text>
+<path d="M271.81 327.4L268.31 327.4" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="330.1" font-size="10" fill="#1a1a1a" text-anchor="end">Space-Saving, 10,000 counters (~48 B each)</text>
+<path d="M271.81 371.37L268.31 371.37" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="374.07" font-size="10" fill="#1a1a1a" text-anchor="end">exact 4-word shingle sets, 200 shingles x 8 B</text>
+<path d="M271.81 390.92L268.31 390.92" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="393.62" font-size="10" fill="#1a1a1a" text-anchor="end">MinHash 128 x 4 B per doc</text>
+<path d="M271.81 410.46L268.31 410.46" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="265.31" y="413.16" font-size="10" fill="#1a1a1a" text-anchor="end">SimHash 64-bit per doc</text>
+<text x="274.45" y="41.97" font-size="10.5" fill="#1f77b4" font-weight="bold">Is x in the set? (membership)</text>
+<text x="589.99" y="61.38" font-size="10" fill="#1a1a1a">14.9 GiB</text>
+<text x="541.05" y="80.92" font-size="10" fill="#1a1a1a">1.1 GiB</text>
+<text x="548.71" y="100.47" font-size="10" fill="#1a1a1a">1.7 GiB</text>
+<text x="547.68" y="120.01" font-size="10" fill="#1a1a1a">1.6 GiB</text>
+<text x="541.79" y="139.55" font-size="10" fill="#1a1a1a">1.2 GiB</text>
+<text x="274.45" y="164.12" font-size="10.5" fill="#ff7f0e" font-weight="bold">How many distinct items?</text>
+<text x="589.99" y="183.53" font-size="10" fill="#1a1a1a">14.9 GiB</text>
+<text x="324.17" y="203.07" font-size="10" fill="#1a1a1a">12.0 KiB</text>
+<text x="376.52" y="222.61" font-size="10" fill="#1a1a1a">192.0 KiB</text>
+<text x="274.45" y="247.18" font-size="10.5" fill="#2ca02c" font-weight="bold">How often does x occur? (frequency)</text>
+<text x="559.6" y="266.59" font-size="10" fill="#1a1a1a">3.0 GiB</text>
+<text x="489.02" y="286.13" font-size="10" fill="#1a1a1a">72.6 MiB</text>
+<text x="274.45" y="310.69" font-size="10.5" fill="#9467bd" font-weight="bold">Which items occur most? (top-k)</text>
+<text x="393.37" y="330.1" font-size="10" fill="#1a1a1a">468.8 KiB</text>
+<text x="274.45" y="354.66" font-size="10.5" fill="#d62728" font-weight="bold">Which items are similar?</text>
+<text x="676.93" y="374.07" font-size="10" fill="#1a1a1a">1.5 TiB</text>
+<text x="655.42" y="393.62" font-size="10" fill="#1a1a1a">476.8 GiB</text>
+<text x="576.9" y="413.16" font-size="10" fill="#1a1a1a">7.5 GiB</text>
+<text x="510.9" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Memory to answer each question about 10<tspan dy="-4.94" font-size="9.36">9</tspan><tspan dy="4.94"> items: exact vs sketch</tspan></text>
+</svg>

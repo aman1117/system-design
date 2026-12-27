@@ -25,7 +25,7 @@ expected growth, team skills, deadlines, what we tried before. No solution yet.
 | <alternative 1> | | | |
 | <alternative 2> | | | |
 
-Decision-matrix weights and the flip point, if one was used (see `principal/tradeoff_matrix.py`):
+Decision-matrix weights and the flip point, if one was used (see `principal/tradeoff_matrix.hpp`):
 "<chosen> wins unless <criterion> is weighted above <value>."
 
 ## Consequences

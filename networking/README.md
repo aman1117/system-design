@@ -29,37 +29,39 @@ nginx, no Envoy, no WebRTC stack: you see every line, and a check proves each on
 
 ## Files
 
+Each `*.hpp` holds the code, with its explanation at the top; the `*.cpp` of the same name is a small
+program that prints its results.
+
 | File | What it teaches |
 |------|-----------------|
-| `lb.py` | Balancers with one method, `pick(key, now)`: `RoundRobin`, `WeightedRoundRobin` (nginx's smooth WRR), `RandomChoice`, `LeastOutstanding`, `PowerOfTwoChoices`, `PeakEWMA`, `ConsistentHash`, `BoundedLoadHash`, `maglev_table`/`Maglev`; a stable `h64` hash. |
-| `lb_sim.py` | Discrete-event simulation: 10 backends (one 2x big, one silently 5x slow), Poisson + bursts, common random numbers; p50/p99 per algorithm. `balls_into_bins`, `stale_herding`, `bounded_load_experiment`. |
-| `request_timeline.py` | RTT accounting of one request, `timeline(protocol, rtt, ...)`, for TLS 1.2/1.3, 0-RTT, QUIC, warm connections; `slow_start_rounds`; `hol_trial`: HOL blocking under loss, TCP vs QUIC. |
-| `cdn.py` | TTL-cache hit ratio `λT/(1+λT)` (CDN and DNS), `origin_rate_analytic`, `simulate_cdn` (Zipf objects, P PoPs, optional origin shield). |
-| `ws_fanout.py` | Real-time tier: `servers_needed` (memory, fds, fan-out CPU, N+2), `Cluster` (connection servers + topic pub/sub), `fanout_experiment`, `reconnect_storm` (lockstep vs jittered). |
-| `rtc.py` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month` (extra egress per relayed participant: (1 + (n − 1)) streams via third-party TURN, 0 co-located with the SFU, 2 for P2P 1:1) checked against `turn_extra_egress_kbps_from_flows`. |
-| `networking_check.py` | 40 checks in ~5 s against theory, brute force and invariants, with seven **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control, billing co-located SFU↔relay legs). |
-| `request_visual.py` | Terminal walkthrough of typing a URL: DNS, TCP, TLS 1.3, slow start, where 670 ms went, other protocols, then Maglev and P2C inside the data center. |
-| `make_figures.py` → `images/` | Draws the eleven figures below from the module's own simulations (~35 s). |
+| `lb.hpp`, `lb.cpp` | Balancers with one method, `pick(key, now)`: `RoundRobin`, `WeightedRoundRobin` (nginx's smooth WRR), `RandomChoice`, `LeastOutstanding`, `PowerOfTwoChoices`, `PeakEWMA`, `ConsistentHash`, `BoundedLoadHash`, `maglev_table`/`Maglev`; a stable `h64` hash. |
+| `lb_sim.hpp`, `lb_sim.cpp` | Discrete-event simulation: 10 backends (one 2x big, one silently 5x slow), Poisson + bursts, common random numbers; p50/p99 per algorithm. `balls_into_bins`, `stale_herding`, `bounded_load_experiment`. |
+| `request_timeline.hpp`, `request_timeline.cpp` | RTT accounting of one request, `timeline(protocol, rtt, ...)`, for TLS 1.2/1.3, 0-RTT, QUIC, warm connections; `slow_start_rounds`; `hol_trial`: HOL blocking under loss, TCP vs QUIC. |
+| `cdn.hpp`, `cdn.cpp` | TTL-cache hit ratio `λT/(1+λT)` (CDN and DNS), `origin_rate_analytic`, `simulate_cdn` (Zipf objects, P PoPs, optional origin shield). |
+| `ws_fanout.hpp`, `ws_fanout.cpp` | Real-time tier: `servers_needed` (connections per box, fan-out CPU, N+2), `Cluster` (connection servers + topic pub/sub), `fanout_experiment`, `reconnect_storm` (lockstep vs jittered). |
+| `rtc.hpp`, `rtc.cpp` | Real-time media: `topology_load` vs `flows` (mesh, SFU, MCU), `cascade_cross_region` (cascaded SFUs), `best_layer` and `simulcast_experiment`, `fixed_buffer` vs `adaptive_buffer` (jitter buffers), `cc_sim` (GCC-like delay-based vs loss-based congestion control), `turn_cost_per_month` (extra egress per relayed participant: (1 + (n − 1)) streams via third-party TURN, 0 co-located with the SFU, 2 for P2P 1:1) checked against `turn_extra_egress_kbps_from_flows`. |
+| `networking_check.cpp` | 40 checks in about 1 s against theory, brute force and invariants, with seven **negative controls** (round robin + slow server, plain ring vs the load bound, stale "least loaded", lockstep reconnects, no simulcast, loss-based congestion control, billing co-located SFU↔relay legs). |
+| `request_visual.cpp` | Terminal walkthrough of typing a URL: DNS, TCP, TLS 1.3, slow start, where 670 ms went, other protocols, then Maglev and P2C inside the data center. |
+| `make_figures.cpp` → `images/` | Draws the eleven figures below from the module's own simulations. |
 
 ### Suggested order
 
-1. Read sections 1–2 (the map and DNS). Run `python networking/request_visual.py` and press
+1. Read sections 1–2 (the map and DNS). Run `./run networking/request_visual` and press
    Enter through the eight steps (~2 minutes of reading).
-2. Read sections 3–5 (TCP, TLS, HTTP versions). Run `python networking/request_timeline.py`
-   (< 1 s) and compare its table with the RTT counts you derive by hand.
-3. Read sections 6–7. Run `python networking/lb.py` (< 1 s), then
-   `python networking/lb_sim.py` (~4 s) and read `lb.py` top to bottom: every algorithm is 5–15
-   lines.
+2. Read sections 3–5 (TCP, TLS, HTTP versions). Run `./run networking/request_timeline`
+   and compare its table with the RTT counts you derive by hand.
+3. Read sections 6–7. Run `./run networking/lb`, then `./run networking/lb_sim`, and read
+   `lb.hpp` top to bottom: every algorithm fits on one screen.
 4. Read sections 8–11 (two choices, consistent hashing, health checks, global traffic).
-5. Run `python networking/networking_check.py` (~5 s): every claim so far, checked.
-6. Read section 12 and run `python networking/cdn.py` (~5 s).
-7. Read sections 13–14 and run `python networking/ws_fanout.py` (~4 s); then section 15 with
-   `python networking/rtc.py` (< 1 s), and section 16.
+5. Run `./run networking/networking_check`: every claim so far, checked.
+6. Read section 12 and run `./run networking/cdn`.
+7. Read sections 13–14 and run `./run networking/ws_fanout`; then section 15 with
+   `./run networking/rtc`, and section 16.
 8. Read the case studies and the principal lens (17–18), then answer the interview questions
    out loud (20) and do the exercises (21).
 
-To redraw the pictures: `python networking/make_figures.py` (~35 s, needs `matplotlib` and
-`numpy`; everything else is standard library). Run every script from the repo root.
+To redraw the pictures: `./run networking/make_figures`. Run every command from the repo root.
+The first run of a program compiles it; after that each one takes about a second or less.
 
 ---
 
@@ -93,7 +95,7 @@ sequenceDiagram
     E-->>B: response, slow start rounds (1+ RTT)
 ```
 
-Measured by `request_timeline.py` (DNS cached, a 14.6 KB response that fits in the first
+Measured by `./run networking/request_timeline` (DNS cached, a 14.6 KB response that fits in the first
 congestion window, no server time):
 
 | Protocol | RTTs to last byte | at 10 ms | at 50 ms | at 100 ms | at 200 ms |
@@ -111,17 +113,16 @@ work takes 670 ms (figure below, right). **Server work is 4% of the user's wait.
 arithmetic is the case for CDNs, connection pooling, TLS 1.3, HTTP/3, and terminating TLS at an
 edge near the user that talks to the origin over warm connections (paid once, not per user).
 
-![Connection setup latency](images/setup_latency.png)
+![Connection setup latency](images/setup_latency.svg)
 
 **What to look at:** left, time to the last byte of a 50 KB response (three slow-start rounds)
 plus 20 ms of server time, versus RTT. Every line is straight, and the slope *is* the number of
-round trips: 6 for
-HTTP/1.1 + TLS 1.2 (1 TCP + 2 TLS + 1 request + 2 extra slow-start rounds), 5 for HTTP/2 +
-TLS 1.3, 4 for QUIC or TLS 0-RTT (the dashed green line lies exactly on the red QUIC line), 3
-for QUIC 0-RTT or a warm connection (also overlapping). At RTT 300 ms the gap between the worst
-and best protocol is 1,820 − 920 = 900 ms (6 × 300 + 20 vs 3 × 300 + 20). Right, the cold
-670 ms request at RTT 100 ms broken
-down: the server's 30 ms (green) is the thinnest slice.
+round trips, written at the end of the line: 6 for HTTP/1.1 + TLS 1.2 (1 TCP + 2 TLS + 1 request +
+2 extra slow-start rounds), 5 for HTTP/2 + TLS 1.3, 4 for QUIC or TLS 0-RTT (the dashed green line
+lies exactly on the wide red QUIC line), 3 for QUIC 0-RTT or a warm connection (also
+overlapping). At RTT 300 ms the gap between the worst and best protocol is
+1,820 − 920 = 900 ms (6 × 300 + 20 vs 3 × 300 + 20). Right, the cold 670 ms request at RTT 100 ms,
+step by step: the server's 30 ms (green) is the shortest bar.
 
 ## 2. DNS: names, caching and TTLs
 
@@ -136,24 +137,28 @@ billions of devices, change when you fail over, and never be a single point of f
   servers, which refer it to the domain's **authoritative** servers.
 - Every answer carries a **TTL**; resolvers and clients cache it that long. TLD referrals live for
   days, so a resolver miss usually costs one round trip to the authoritative server, not three
-  (`request_visual.py` shows the worst case: 20 + 3 × 40 = 140 ms).
+  (`./run networking/request_visual` shows the worst case: 20 + 3 × 40 = 140 ms).
 - Records you use in designs: `A`/`AAAA`, `CNAME` (alias, e.g. to a CDN hostname), `NS`, `SRV`
   (service discovery), and `HTTPS`/`SVCB` (can advertise HTTP/3 before the first connection).
 
-**The numbers: the TTL cache formula.** A cache that keeps an answer for $T$ seconds after each
-miss, fed by Poisson requests at rate $\lambda$: each miss opens a window of length $T$, during
-which on average $\lambda T$ requests hit. So
+**The numbers: the TTL cache formula.** Start with one request per second on average and a TTL of
+10 s. A miss fetches the answer; during the next 10 s about 10 requests hit; then the answer
+expires and the next request is a miss again. So every cycle has 1 miss and 10 hits: the hit
+ratio is 10/11 = 0.909. In general a cache keeps an answer for $T$ seconds after each miss, and
+Poisson requests (independent, at random moments) arrive at rate $\lambda$. On average
+$\lambda T$ requests hit during those $T$ seconds, so a cycle has $1 + \lambda T$ requests, one of
+them a miss:
 
 ```math
 \text{hit ratio} = \frac{\lambda T}{1 + \lambda T}, \qquad \text{misses per second} = \frac{\lambda}{1 + \lambda T}
 ```
 
-(`cdn.py`: rate 1/s, TTL 10 s → 0.9091 by formula, 0.9090 simulated.) A resolver serving 1,000
-queries/s for your name with TTL 300 s asks you $1000 / (1 + 300{,}000) \approx 0.0033$ times/s;
-at TTL 30 s, 0.033/s. Authoritative load scales with **the number of resolvers**, not users, so
-low TTLs are affordable. **DNS failover is slower than the TTL in practice**: some clients and
-resolvers clamp or ignore TTLs and open connections never re-resolve, so keep the old endpoint
-serving until its traffic drains (minutes to hours).
+(`./run networking/cdn`: rate 1/s, TTL 10 s → 0.9091 by formula, 0.9090 simulated.) A resolver
+serving 1,000 queries/s for your name with TTL 300 s asks you
+$1000 / (1 + 300{,}000) \approx 0.0033$ times/s; at TTL 30 s, 0.033/s. Authoritative load scales
+with **the number of resolvers**, not users, so low TTLs are affordable. **DNS failover is slower
+than the TTL in practice**: some clients and resolvers clamp or ignore TTLs and open connections
+never re-resolve, so keep the old endpoint serving until its traffic drains (minutes to hours).
 
 **When not to use it.** DNS steers *where* a client connects (region, provider); it is too coarse
 and slow to balance *requests* or fail over inside a region. It is also in the path of every new
@@ -170,14 +175,18 @@ problems limited its deployment; QUIC solves the same problem differently.)
 
 **Slow start.** The sender may have at most `cwnd` unacknowledged bytes in flight. It starts at
 the **initial window**, 10 segments since RFC 6928 (2013): $10 \times 1460 = 14{,}600$ bytes on a
-1,500-byte MTU, and doubles every RTT while no loss occurs. From `request_timeline.py`:
+1,500-byte MTU, and doubles every RTT while no loss occurs. After 3 rounds the sender has sent
+1 + 2 + 4 = 7 initial windows, or 102,200 bytes; after $k$ rounds it is
+$1 + 2 + 4 + \dots + 2^{k-1} = 2^k - 1$ windows. The number of round trips is the smallest $k$ that
+covers the response (`request_timeline.hpp`):
 
-```python
-def slow_start_rounds(nbytes: int, initcwnd: int = INITCWND, mss: int = MSS) -> int:
-    k = 1
-    while initcwnd * mss * (2 ** k - 1) < nbytes:
-        k += 1
-    return k
+```cpp
+inline int slow_start_rounds(i64 nbytes, int initcwnd = INITCWND, int mss = MSS) {
+    const i64 window = i64{initcwnd} * mss;
+    int k = 1;
+    while (window * ((i64{1} << k) - 1) < nbytes) ++k;  // 1 << k is 2^k
+    return k;
+}
 ```
 
 | Response size | RTTs to deliver (fresh connection) |
@@ -202,15 +211,16 @@ packet on a fresh connection can cost more than the whole transfer**.
 **Operational facts that show up in debugging and interviews:**
 
 - **Reused connections are faster twice over**: no handshake, and possibly a grown window
-  (`request_visual.py` step 7: a warm connection whose window has grown to 80 segments delivers
+  (`request_visual` step 7: a warm connection whose window has grown to 80 segments delivers
   100 KB in 130 ms instead of 330 ms). Linux restarts slow start after an idle period by
   default (`tcp_slow_start_after_idle`), so idle keep-alive connections lose that second
   benefit.
 - **Ephemeral ports**: a client's connections to one `(dst IP, dst port)` are distinguished by
   the source port. Linux's default range is 32768–60999 (28,232 ports), and a closed connection
-  sits in `TIME_WAIT` for 60 s on the side that closed first. A proxy opening fresh connections
-  to one backend at more than ~470/s (28,232 / 60) exhausts its ports. The fix is connection
-  pooling (or more backend IPs/ports), not kernel hacks.
+  sits in `TIME_WAIT` for 60 s on the side that closed first. By Little's law, ports in use =
+  (new connections per second) × 60 s, and that cannot exceed 28,232. So a proxy opening fresh
+  connections to one backend at more than ~470/s (28,232 / 60) exhausts its ports. The fix is
+  connection pooling (or more backend IPs/ports), not kernel hacks.
 - **Nagle + delayed ACK** can stall small writes by tens of ms; RPC stacks set `TCP_NODELAY`.
   Media and games that prefer a dropped packet to a stalled stream use UDP (RTP, WebRTC).
 
@@ -227,6 +237,15 @@ users notice.
 | TLS 1.3, wrong key-share guess | 2 | the server answers with a **HelloRetryRequest** naming a group it supports; the client sends a second ClientHello: +1 RTT (clients send the share(s) they expect the server to take; see below for today's hybrid post-quantum default) |
 | TLS 1.3 0-RTT resumption | 0 | the request rides in the first flight as "early data" under a key from the previous session |
 | QUIC (TLS 1.3 inside) | 1 for transport + crypto together, 0 on resumption | the transport handshake *is* the TLS handshake |
+
+**What a key share is.** Diffie-Hellman key exchange in miniature, with the public numbers $p = 23$
+and $g = 5$ (together they are the *group*). The client picks a secret 6 and sends
+$5^6 \bmod 23 = 8$; the server picks a secret 15 and sends $5^{15} \bmod 23 = 19$. These two public
+numbers are the key shares. Now both can compute the same key: the client
+$19^6 \bmod 23 = 2$, the server $8^{15} \bmod 23 = 2$. An eavesdropper sees 8 and 19 but not the
+secrets, and with real groups (such as X25519, with 256-bit numbers) no computer of today can find
+them. A large quantum computer could, so new handshakes add ML-KEM, a key exchange built on a
+different problem, with bigger messages.
 
 **What the first flights really weigh.** The RTT counts above assume each flight fits in the
 network's first window, which is less true than it was:
@@ -308,20 +327,23 @@ independently), connection IDs that survive a client's IP change (Wi-Fi → cell
 and 1-RTT/0-RTT setup. Costs: more CPU per byte than kernel TCP, and UDP is blocked on some
 networks (clients fall back to TCP).
 
-`request_timeline.hol_trial` models the difference. Ten responses of ten packets each are
+`hol_trial` in `request_timeline.hpp` models the difference. Ten responses of ten packets each are
 interleaved on the wire; a lost transmission arrives one RTT late; TCP releases bytes to the
 application in connection order, QUIC in stream order:
 
-```python
-    for t, s in zip(arrivals, stream_of):
-        conn_ready = max(conn_ready, t)          # TCP: wait for every earlier byte
-        stream_ready[s] = max(stream_ready[s], t)  # QUIC: wait for earlier bytes of this stream
-        h2[s] = conn_ready
-        h3[s] = stream_ready[s]
+```cpp
+    for (int k = 0; k < n_streams * pkts_per_stream; ++k) {
+        const int s = k % n_streams;
+        double arrival = k * pkt_ms + rtt_ms / 2;
+        while (rng.random() < loss) arrival += rtt_ms;
+        connection_ready = std::max(connection_ready, arrival);
+        done.h2[s] = connection_ready;               // TCP: wait for every earlier byte
+        done.h3[s] = std::max(done.h3[s], arrival);  // QUIC: wait for earlier bytes of this stream
+    }
 ```
 
 Results over 300 page loads per loss rate (RTT 50 ms, 1 ms per packet), from
-`python networking/request_timeline.py`:
+`./run networking/request_timeline`:
 
 | Loss | HTTP/2 mean stream (ms) | HTTP/3 mean stream (ms) | HTTP/2 p95 | HTTP/3 p95 | Whole page (both) |
 |---|---|---|---|---|---|
@@ -331,16 +353,17 @@ Results over 300 page loads per loss rate (RTT 50 ms, 1 ms per packet), from
 | 2% | 139.7 | 122.6 | 169.0 | 149.0 | 143.7 |
 | 5% | 158.3 | 127.6 | 201.0 | 167.0 | 163.3 |
 
-![HOL blocking under loss](images/hol_blocking.png)
+![HOL blocking under loss](images/hol_blocking.svg)
 
 **What to look at:** with no loss the two protocols are identical (the check asserts equal
-completion times). At 1% loss the HTTP/2 p95 stream jumps from 124 ms to 166 ms (+42 ms, almost
-one full RTT) while HTTP/3's p95 does not move, because a loss now delays only its own stream.
-The dotted line is the subtle part: **the whole page finishes at the same time under both**,
-because the last byte waits for the worst retransmission either way (the check asserts this
-too). HOL blocking hurts *time to useful content* (the CSS, the first rows of the feed, the
-first frames) and *interactive multiplexing* (many RPCs on one connection), not bulk transfer.
-That is why QUIC's measured wins are largest on lossy mobile networks and at the tail.
+completion times). At 1% loss the HTTP/2 p95 stream jumps from 124 ms to 166 ms (+42 ms, almost one
+full RTT) while HTTP/3's p95 hardly moves (124 to 127 ms here, 124 in the table's run), because a
+loss now delays only its own stream. The dotted line is the subtle part: **the whole page finishes
+at the same time under both**, because the last byte waits for the worst retransmission either way
+(the check asserts this too). HOL blocking hurts *time to useful content* (the CSS, the first rows
+of the feed, the first frames) and *interactive multiplexing* (many RPCs on one connection), not
+bulk transfer. That is why QUIC's measured wins are largest on lossy mobile networks and at the
+tail.
 
 **Interview comparison.**
 
@@ -403,7 +426,7 @@ protocols, extreme packet rates, or when one more proxy to run is not worth it.
 
 ## 7. Load-balancing algorithms, and the slow-server test
 
-Every algorithm in `lb.py` answers "which backend?" from what a balancer can actually know.
+Every algorithm in `lb.hpp` answers "which backend?" from what a balancer can actually know.
 
 | Algorithm | Knows | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -421,30 +444,34 @@ than five `a`s in a row (the check verifies exact shares in every window). Peak 
 fits in its update: a slower-than-average sample replaces the average at once, a faster one is
 blended with a weight that decays with *time*:
 
-```python
-    def on_finish(self, i, latency, now=0.0):
-        super().on_finish(i, latency, now)
-        if latency > self.ewma[i]:
-            self.ewma[i] = latency
-        else:
-            w = math.exp(-max(now - self.stamp[i], 0.0) / self.tau)
-            self.ewma[i] = self.ewma[i] * w + latency * (1.0 - w)
-        self.stamp[i] = now
+```cpp
+    void on_finish(int i, double latency, double now = 0) override {
+        Balancer::on_finish(i, latency, now);
+        if (latency > ewma_[i]) {
+            ewma_[i] = latency;
+        } else {
+            const double w = std::exp(-std::max(now - updated_[i], 0.0) / tau_);  // share of the old estimate
+            ewma_[i] = ewma_[i] * w + latency * (1 - w);
+        }
+        updated_[i] = now;
+    }
 ```
 
-and `pick` runs two random choices on `cost = ewma × (outstanding + 1)`.
+The old estimate keeps the share $w = e^{-\Delta t/\tau}$, where $\Delta t$ is the time since the last
+sample and $\tau$ = 500 ms by default: after $\tau$ the old value still counts 37%, after $3\tau$
+only 5%. `pick` then compares two random backends on `cost = ewma × (outstanding + 1)`.
 
-**The experiment (`lb_sim.py`).** Ten backends: eight with 4 workers, one with 8 (weight 2), and
+**The experiment (`lb_sim.hpp`).** Ten backends: eight with 4 workers, one with 8 (weight 2), and
 one with 4 workers that is **silently 5x slower** (100 ms mean service instead of 20 ms: a gray
-failure that passes health checks). Nominal capacity, counting the slow backend at its nominal
-20 ms as a balancer configured with static weights does, is
+failure that passes health checks). Nominal capacity, counting the slow backend at its nominal 20 ms
+as a balancer configured with static weights does, is
 $8 \times \frac{4}{20} + \frac{8}{20} + \frac{4}{20} = 2.2$ requests/ms; offered load 60% = 1,320
 req/s (65% of the *real* capacity of 2.04 requests/ms), with 2x bursts for 100 ms of every second
-(so the mean arrival rate is 1.1 × 1,320 ≈ 1,450 req/s);
-every algorithm sees the same 20,000 arrivals (~13.8 s of traffic) and per-request work. Predict
-first: the slow backend can serve $4 / 100\text{ ms} = 40$ req/s. Round robin sends it
-$1{,}450 / 10 = 145$ req/s: utilization $\rho \approx 3.6$, so its queue grows by ~105 requests
-every second for as long as traffic lasts (~1,400 after 13.8 s)
+(90% of the time at the normal rate and 10% at twice that, 0.9 × 1 + 0.1 × 2 = 1.1, so the mean
+arrival rate is 1.1 × 1,320 ≈ 1,450 req/s); every algorithm sees the same 20,000 arrivals (~13.7 s
+of traffic) and per-request work. Predict first: the slow backend can serve $4 / 100\text{ ms} = 40$
+req/s. Round robin sends it $1{,}450 / 10 = 145$ req/s: utilization $\rho \approx 3.6$, so its queue
+grows by ~105 requests every second for as long as traffic lasts (~1,400 after 13.7 s)
 ([`../estimation/`](../estimation/): an M/M/c queue with $\rho > 1$ has no steady state).
 
 | Algorithm | p50 (ms) | p99 (ms) | p99.9 (ms) | share to slow backend |
@@ -460,22 +487,22 @@ every second for as long as traffic lasts (~1,400 after 13.8 s)
 | Maglev | 27.2 | 34,122.0 | 37,876.1 | 10.3% |
 | consistent hash | 27.3 | 35,255.4 | 38,379.2 | 10.5% |
 
-![p99 per algorithm](images/lb_p99.png)
+![p99 per algorithm](images/lb_p99.svg)
 
-**What to look at:** two clusters three orders of magnitude apart. Every load-aware algorithm
+**What to look at:** two clusters, 150 to 280 times apart. Every load-aware algorithm
 (blue) keeps p99 within 1.3–2x of the healthy fleet's 96 ms; every load-blind one (red) is at
 28–35 *seconds*. The p50s (grey) are almost identical, around 20 ms: **the average user never
 notices, the p99 user times out**. That is what a gray failure looks like on a dashboard that
 only shows the median. Peak EWMA wins because it sees latency directly; least outstanding
 infers it from queue length; P2C sees only two candidates; bounded loads only caps the queue.
 
-![Slow backend queue over time](images/lb_slow_queue.png)
+![Slow backend queue over time](images/lb_slow_queue.svg)
 
 **What to look at:** left, the number of requests held by the slow backend (log scale). Under
 round robin and random it climbs steadily to ~1,400 while traffic lasts and then needs another
 ~35 s to drain after arrivals stop; the check verifies it roughly doubles between the middle and
 the end of the arrival period (430 → 841 in the check's shorter run). Under load-aware
-algorithms it oscillates between 1 and ~15 for the whole run. Right, the share of traffic each
+algorithms it stays between 0 and 18 for the whole run. Right, the share of traffic each
 algorithm sends to the slow backend; the dashed line is the share it can actually absorb
 (40 / 1,450 = 2.8%). Load-blind algorithms sit at ~10% (its 1/N share); load-aware ones settle
 at or below the line (bounded loads, which only caps the queue, sits right on it), which is
@@ -490,12 +517,23 @@ when backends fail *fast* (section 10).
 
 ## 8. The power of two choices, and why "least loaded" herds
 
-**The math.** Throw $n$ balls into $n$ bins uniformly at random: the fullest bin gets
-$\approx \frac{\ln n}{\ln \ln n}$ balls (leading term). Let each ball look at $d \ge 2$ random
-bins and join the least full: the maximum drops to $\frac{\ln \ln n}{\ln d} + O(1)$ (Azar,
-Broder, Karlin, Upfal, *Balanced Allocations*, 1994). Going from one choice to two is an
-**exponential** improvement; going from two to three only changes the constant. Measured by
-`lb_sim.py` (mean of 20 trials):
+**The math.** Throw 10,000 balls into 10,000 bins at random. The number of balls in one bin is
+close to a Poisson variable with mean 1, so a bin gets exactly $k$ balls with probability about
+$0.37/k!$, where $k! = 1 \times 2 \times \dots \times k$. That makes 3,700/720 ≈ 5 bins with 6 balls
+and 3,700/5,040 ≈ 0.7 bins with 7: the fullest bin should hold 6 or 7 (measured: 6.8). In general
+the fullest of $n$ bins holds the $k$ at which $k!$ grows past $n$, and that is
+$\approx \frac{\ln n}{\ln \ln n}$ balls (leading term; $\ln$ is the natural logarithm, the power of
+$e \approx 2.718$ that gives the number, and $\ln\ln n$ applies it twice).
+
+Now let each ball look at $d \ge 2$ random bins and join the least full: the maximum drops to
+$\frac{\ln \ln n}{\ln d} + O(1)$, where $O(1)$ is a constant that does not grow with $n$ (Azar,
+Broder, Karlin, Upfal, *Balanced Allocations*, 1994). Why so low? With $d = 2$ a ball lands on top of
+$k$ others only if *both* its bins already hold at least $k$. If a share $s$ of the bins does, the
+probability is $s^2$, so at most a share $s^2$ of the bins gets to $k + 1$. Start with 1/4 of the
+bins holding at least 2 balls: at most 1/16 hold 3, 1/256 hold 4, 1/65,536 hold 5. Squaring again
+and again reaches $1/n$ after only about $\log_2 \log_2 n$ steps, which is the formula for $d = 2$ up
+to a constant. Going from one choice to two is an **exponential** improvement; going from two to
+three only changes the constant. Measured by `./run networking/lb_sim` (mean of 20 trials):
 
 | n = m | random max load | $\ln n / \ln\ln n$ | P2C max load | $\ln\ln n / \ln 2$ |
 |---|---|---|---|---|
@@ -520,7 +558,7 @@ Stale load info, 50 backends, snapshot refreshed every 50 requests:
   P2C           worst backend holds 31 requests (mean is 25)
 ```
 
-![Balls into bins and herding](images/balls_bins.png)
+![Balls into bins and herding](images/balls_bins.svg)
 
 **What to look at:** left, random placement's maximum grows steadily with $n$ (2.7 → 7.9 from 10
 to 100,000 bins) while two choices stays at 2–3.5 and three choices at 2–3. Right, the ratio of
@@ -529,8 +567,9 @@ is best (1.04x vs P2C's 1.16x); at 10 placements per refresh it has already cros
 1.20x), at 50 it passes random (2.68x vs 1.92x), and at 200 it is 8.04x: every balancer sees the
 same "emptiest" backend and they all pile onto it (**herding**). P2C stays between 1.16x and
 1.44x across the whole range because the random sampling breaks the symmetry (Mitzenmacher
-analysed this in *How Useful Is Old Information?*, 2000). This is why Envoy's least-request balancer, nginx's `random two least_conn`, and Finagle all use
-two random choices rather than a global minimum.
+analysed this in *How Useful Is Old Information?*, 2000). This is why Envoy's least-request
+balancer, nginx's `random two least_conn`, and Finagle all use two random choices rather than a
+global minimum.
 
 **Subsetting.** $M$ clients fully meshed to $N$ backends hold $M \times N$ connections (1,000 ×
 1,000 = 1 M, each with memory, health checks and TLS state). Each client instead uses a subset of
@@ -543,31 +582,40 @@ connections, chosen so every backend gets about the same number of clients.
 should hit the same warm cache), session state, a WebSocket room, or, at L4, every packet of a
 TCP flow must reach the same server even when it arrives through a different balancer. Hashing
 the key gives affinity; `hash(key) mod N` destroys it on every resize (moving $N/(N+1)$ of the
-keys when you add one server, i.e. ~90% for 10 → 11).
+keys when you add one server). For 10 → 11 servers a key stays only if its hash leaves the same
+remainder when divided by 10 and by 11: that is true for 10 of every 110 hash values, so 1/11 of
+the keys stay and ~91% move.
 
 **The ring** (Karger et al. 1997): backends own points on a hash circle (100 virtual nodes each
-in `lb.py`); a key goes to the first point clockwise. Removing a backend moves only that
+in `lb.hpp`); a key goes to the first point clockwise. Removing a backend moves only that
 backend's keys: the check removes 1 of 10 backends and finds 2,233 of 20,000 keys moved, all of
 them owned by the removed backend, and 0 others. The variance of ownership with virtual nodes
 is covered in [`../partitioning/`](../partitioning/).
 
 **Hot keys break pure hashing.** Hashing balances *keys*, not *load*. With ~400 requests in flight
 over 10 backends (`bounded_load_experiment`), the worst backend carries 2.00x the average under
-uniform keys and 3.91x under Zipf(1.0) keys, and nothing in the algorithm can react.
+uniform keys and 3.91x under Zipf(1.0) keys (the $k$-th most popular key gets a share proportional
+to $1/k$: the first is twice as popular as the second and ten times as popular as the tenth), and
+nothing in the algorithm can react.
 
 **Consistent hashing with bounded loads** (Mirrokni, Thorup, Zadimoghaddam, SODA 2018): give
 each backend a capacity of $\lceil (1+\varepsilon) \cdot \text{average} \rceil$ and walk
 clockwise past full backends:
 
-```python
-    def pick(self, key=None, now=0.0):
-        cap = self.capacity()   # ceil((1 + eps) * (total_outstanding + 1) / n)
-        j = self._start(key)
-        for step in range(len(self.ring_owner)):
-            owner = self.ring_owner[(j + step) % len(self.ring_owner)]
-            if self.outstanding[owner] < cap:
-                return owner
+```cpp
+    int pick(const std::string& key = "", double = 0) override {
+        const int cap = capacity();  // ceil((1 + eps) * (total outstanding + 1) / n)
+        const std::size_t home = start(key);
+        for (std::size_t step = 0; step < ring_.size(); ++step) {
+            const int owner = ring_[(home + step) % ring_.size()].owner;
+            if (outstanding[owner] < cap) return owner;
+        }
+        throw std::logic_error("unreachable: total capacity always exceeds total load");
+    }
 ```
+
+The walk always finds a backend: if all $n$ were at the cap, the total load would be at least
+$1+\varepsilon$ times itself, which is impossible.
 
 | ε | uniform keys: worst max/avg | off home | Zipf(1.0) keys: worst max/avg | off home |
 |---|---|---|---|---|
@@ -577,7 +625,7 @@ clockwise past full backends:
 | 0.5 | 1.61 | 0.6% | 1.61 | 17.3% |
 | 1.0 | 2.00 | 0.1% | 2.10 | 11.6% |
 
-![Consistent hashing with bounded loads](images/bounded_loads.png)
+![Consistent hashing with bounded loads](images/bounded_loads.svg)
 
 **What to look at:** left, the worst load ratio follows the $1+\varepsilon$ line (dashed) whatever the
 key skew, while the plain ring sits at 2.00 (uniform) or 3.91 (Zipf). The measured points sit
@@ -593,22 +641,21 @@ fills to its cap and the rest overflows.
 
 **Maglev hashing** (Eisenbud et al., NSDI 2016). An L4 balancer needs a lookup that is O(1) per
 packet, identical on every balancer machine, nearly even, and barely changes when a backend
-comes or goes. Each backend gets a pseudo-random permutation of $M$ table slots ($M$ prime, e.g.
-65,537), and backends take turns claiming their next preferred free slot:
+comes or goes. Each backend gets a pseudo-random permutation of $M$ table slots (start at an
+offset, then jump by a fixed skip, both from its name's hash), and backends take turns claiming
+their next preferred free slot:
 
-```python
-    while True:
-        for i in range(n):
-            c = (offset[i] + nxt[i] * skip[i]) % m
-            while table[c] >= 0:
-                nxt[i] += 1
-                c = (offset[i] + nxt[i] * skip[i]) % m
-            table[c] = i
-            nxt[i] += 1
-            filled += 1
-            if filled == m:
-                return table
+```cpp
+    const auto favourite = [&](int i) { return (offset[i] + next[i] * skip[i]) % m; };
+    for (i64 filled = 0; filled < m; ++filled) {
+        const int i = static_cast<int>(filled % n);  // whose turn it is
+        while (table[favourite(i)] >= 0) ++next[i];  // taken: try its next choice
+        table[favourite(i)] = i;
+    }
 ```
+
+$M$ is a prime number (e.g. 65,537), so that every skip visits all slots. Skips of 2 in a table of 6
+visit only slots 0, 2, 4; in a table of 7 they visit 0, 2, 4, 6, 1, 3, 5.
 
 Backends fill in strict rotation, so **entry counts differ by at most one** (409..410 for 10
 backends, $M$ = 4,099). Removing a backend changes 45 of 3,690 surviving entries (1.22%; worst
@@ -616,14 +663,19 @@ backends, $M$ = 4,099). Removing a backend changes 45 of 3,690 surviving entries
 balance and a flat array lookup. It is load-blind (34 s p99 in section 7): use it where
 *consistency across balancers* matters and put a load-aware L7 tier behind it.
 
+With $N$ backends and $V$ virtual nodes per backend:
+
 | Scheme | Lookup | Balance | Keys moved on change | Use |
 |---|---|---|---|---|
 | mod-N | O(1) | perfect | ~all | never for stateful backends |
-| ring + vnodes | O(log V) | std/mean ≈ $1/\sqrt{V}$ per backend: ~10% with 100 vnodes | minimal | caches, partitioned stores |
+| ring + vnodes | O(log NV) | std/mean ≈ $1/\sqrt{V}$ per backend: ~10% with 100 vnodes | minimal | caches, partitioned stores |
 | rendezvous (HRW) | O(N) | good | minimal | small N, weights |
 | jump hash | O(log N) | perfect | minimal, but only append/remove-last | numbered shards |
 | Maglev | O(1) | ±1 entry | small, not minimal | L4 packet forwarding |
-| bounded loads | O(log V) + walk | ≤ ⌈(1+ε)·avg⌉ | minimal + overflow | caching tiers with hot keys |
+| bounded loads | O(log NV) + walk | ≤ ⌈(1+ε)·avg⌉ | minimal + overflow | caching tiers with hot keys |
+
+(Why $1/\sqrt{V}$: a backend's share is the sum of $V$ random arcs of the circle. The mean of such a sum
+grows like $V$ but its spread only like $\sqrt{V}$, because long and short arcs partly cancel.)
 
 ## 10. Health checks, outlier ejection, draining and slow start
 
@@ -724,8 +776,10 @@ keep the origin's load bounded.
 - Also at the edge: TLS termination, signed URLs, WAF and DDoS absorption, and warm connections
   to the origin for uncacheable APIs.
 
-**The numbers.** $P$ PoPs split object $o$'s rate $\lambda_o$, so each is a TTL cache at
-$\lambda_o / P$ and the origin sees
+**The numbers.** $P$ PoPs split object $o$'s rate $\lambda_o$. Roll a $P$-sided die for every request
+to choose its PoP: what each PoP receives is again a Poisson stream, only slower, at rate
+$\lambda_o / P$. So each PoP is a TTL cache with the formula of section 2, and the origin sees the
+misses of all of them:
 
 ```math
 \text{origin rate} = \sum_o P \cdot \frac{\lambda_o / P}{1 + \lambda_o T / P} = \sum_o \frac{\lambda_o}{1 + \lambda_o T / P}
@@ -734,8 +788,9 @@ $\lambda_o / P$ and the origin sees
 More PoPs, less traffic per cache, lower hit ratio, more origin load. With a shield the origin
 sees at most one fetch per object per TTL whatever $P$ is (the check: at most 10 fetches per
 object in 300 s at TTL 30 s, vs 197 without a shield). The shield's input is not Poisson (a PoP
-miss is followed by $T$ seconds of hits), so the formula does not apply there; `simulate_cdn` is
-exact. From `python networking/cdn.py`, 500 req/s, 20,000 Zipf(0.9) objects, TTL 60 s:
+miss is followed by $T$ seconds of hits), so the formula does not apply there and the last column is
+simulated (`simulate_cdn`). From `./run networking/cdn`, 500 req/s, 20,000 Zipf(0.9) objects (the
+$k$-th most popular gets a share proportional to $1/k^{0.9}$), TTL 60 s:
 
 | PoPs | edge hit ratio | origin req/s (formula) | (simulated) | with shield (simulated) |
 |---|---|---|---|---|
@@ -743,7 +798,7 @@ exact. From `python networking/cdn.py`, 500 req/s, 20,000 Zipf(0.9) objects, TTL
 | 10 | 49.0% | 255.0 | 254.8 | 120.0 |
 | 100 | 26.2% | 368.9 | 370.1 | 122.7 |
 
-![CDN origin load](images/cdn_origin.png)
+![CDN origin load](images/cdn_origin.svg)
 
 **What to look at:** left, origin load versus TTL. Without a shield, 100 PoPs (red) send the
 origin 3x more than one PoP (green) at TTL 60 s (369 vs 122 req/s); the black markers (10 and 100
@@ -800,27 +855,29 @@ flowchart LR
     API --> PR["Presence service"]
 ```
 
-`ws_fanout.Cluster.publish`: one copy per *subscribed* server, then one write per local member.
-The check churns connections through 3,000 publishes and verifies exactly-once delivery to every
-online member and copies == distinct servers hosting online members.
+`Cluster::publish` in `ws_fanout.hpp`: one copy per *subscribed* server, then one write per local
+member. The check churns connections through 3,000 publishes and verifies exactly-once delivery to
+every online member and copies == distinct servers hosting online members.
 
-```python
-        targets = range(self.n) if broadcast else sorted(self.subscribers[channel])
-        for s in targets:
-            self.broker_msgs += 1
-            for user in sorted(self.local.get((s, channel), ())):
-                self.socket_writes += 1
-                delivered.append(user)
+```cpp
+        for (const int server : broadcast ? every_server_ : subscribers_[channel]) {
+            ++broker_msgs;
+            for (const std::string& user : local_[{server, channel}]) {
+                ++socket_writes;
+                delivered.push_back(user);
+            }
+        }
 ```
 
 **Capacity.** A connection server is bound by memory per connection (kernel buffers, TLS and
 session state), file descriptors, outbound-message CPU and handshake rate. With `ConnServerSpec`'s
 assumptions (64 GB box, half for connections, 32 KB per connection, 1 M fds, 200 k frames/s, 70%
-target, N+2; **replace each with a load-test number**), a box holds
-$\min(64 \cdot 2^{20} \cdot 0.5 / 32,\; 10^6) \times 0.7 = 700$ k connections, and
-`ws_fanout.py` prints:
+target, N+2; **replace each with a load-test number**), memory allows
+$64 \cdot 2^{20} \cdot 0.5 / 32 = 1{,}048{,}576$ connections (64 GB is $64 \cdot 2^{20}$ KB) and the
+file descriptors allow $10^6$, so the descriptors are the tighter limit. At 70% a box holds
+$10^6 \times 0.7 = 700$ k connections, and `./run networking/ws_fanout` prints:
 
-| concurrent users | messages delivered per user/s | boxes by memory | boxes by fan-out | servers (N+2) |
+| concurrent users | messages delivered per user/s | boxes by connections | boxes by fan-out | servers (N+2) |
 |---|---|---|---|---|
 | 1 M | 0.1 | 1.4 | 0.7 | 4 |
 | 10 M | 0.1 | 14.3 | 7.1 | 17 |
@@ -830,20 +887,23 @@ $\min(64 \cdot 2^{20} \cdot 0.5 / 32,\; 10^6) \times 0.7 = 700$ k connections, a
 For calibration, WhatsApp wrote in 2012 of over 2 million concurrent connections on one
 FreeBSD/Erlang server: per-connection memory can go far below 32 KB when you own the stack.
 
-**Fan-out cost.** A channel of $g$ members, each online with probability $p$, spread over $S$
-servers, hits on average (exactly, by the binomial generating function)
+**Fan-out cost.** A channel has $g$ members, each online with probability $p$ on a random one of $S$
+servers. One member misses a given server with probability $1 - p/S$, and all $g$ miss it with
+probability $(1 - p/S)^g$; otherwise that server gets a copy. Added up over the $S$ servers, the
+average is exactly
 
 ```math
 E[\text{copies}] = S \left(1 - \left(1 - \frac{p}{S}\right)^{g}\right) \approx \min(p\,g,\; S)
 ```
 
-With $S$ = 200 and $p$ = 0.6, simulated vs formula: group of 2 → 1.2 vs 1.2 copies; 10 → 5.9 vs 5.9;
+The simple form on the right is roughest at $pg = S$, where the truth is only 63% of $S$. With
+$S$ = 200 and $p$ = 0.6, simulated vs formula: group of 2 → 1.2 vs 1.2 copies; 10 → 5.9 vs 5.9;
 100 → 51.6 vs 51.9; 1,000 → 190.0 vs 190.1. Broadcast always costs 200.
 
-![WebSocket servers and fan-out](images/ws_servers.png)
+![WebSocket servers and fan-out](images/ws_servers.svg)
 
 **What to look at:** left, servers needed versus concurrent users: at 0.1 messages per user per
-second the fleet is memory-bound (green on the dotted line); at 0.5 and 2.0 it is fan-out-bound
+second the connections alone decide (green on the dotted line); at 0.5 and 2.0 it is fan-out-bound
 and needs 2.5x and 10x more servers. **Size on delivered messages once users are chatty**
 (typing indicators and presence multiply them). Right, pub/sub copies per message: for DMs and
 small groups topic routing sends 1–6 copies where broadcast sends 50 or 500. Broadcast load
@@ -861,20 +921,23 @@ completes 5,000 handshakes/s, so the ideal recovery is 10 s:
 
 | retry policy | peak attempts/s | total attempts | everyone back | median client back |
 |---|---|---|---|---|
-| fixed 1 s (lockstep) | 500,000 | 2,525,000 | 109.0 s | 55.1 s |
+| wait 1 s, then retry (lockstep) | 500,000 | 2,525,000 | 109.0 s | 55.1 s |
 | exponential backoff + full jitter | 72,510 | 161,694 | 59.8 s | 5.1 s |
 
-![Reconnect storm](images/reconnect_storm.png)
+(Lockstep attempts: 100 waves, each 500 clients smaller than the one before, so the total is
+500 × (100 + 99 + ... + 1) = 500 × 5,050 = 2,525,000.)
 
-**What to look at:** the red spikes are lockstep retries: every second all waiting clients arrive
-in the same 100 ms, 500 are accepted, the rest refused, and the other 900 ms of capacity idle.
-Effective capacity collapses 10x (500/s instead of 5,000/s), recovery takes 109 s instead of 10,
-and 2.5 M refused handshakes burn CPU. With full jitter (blue) the median client is back in 5.1 s
-with 15x fewer attempts; the 59.8 s tail is the 60 s backoff cap (a server "retry after" hint
-shortens it). Rules: drain servers gradually on deploys, make reconnects cheap (resume token +
-last sequence number), keep handshake headroom, jitter every retry
-([`../reliability/`](../reliability/)). **Sticky sessions** are a crutch: prefer reconnects that
-can land anywhere and resume from durable state.
+![Reconnect storm](images/reconnect_storm.svg)
+
+**What to look at:** the red spikes are lockstep retries. All waiting clients arrive in the same 100
+ms, 500 are accepted, the rest are refused, wait 1 s and come back together: one wave every 1.1 s,
+with 1 s of idle capacity in between. Effective capacity collapses 11x (500 per 1.1 s = 455/s
+instead of 5,000/s), recovery takes 109 s instead of 10, and 2.5 M refused handshakes burn CPU. With
+full jitter (blue) the median client is back in 5.1 s with 16x fewer attempts; the 59.8 s tail is
+the 60 s backoff cap (a server "retry after" hint shortens it). Rules: drain servers gradually on
+deploys, make reconnects cheap (resume token + last sequence number), keep handshake headroom,
+jitter every retry ([`../reliability/`](../reliability/)). **Sticky sessions** are a crutch: prefer
+reconnects that can land anywhere and resume from durable state.
 
 ## 15. Real-time media: WebRTC, SFUs, simulcast and jitter buffers
 
@@ -884,7 +947,7 @@ Mb/s continuously, a packet that arrives after its playout time is as useless as
 changes capacity and hides peers behind NATs. Real-time media trades completeness for
 timeliness: RTP over UDP (encrypted as SRTP), few retransmissions (a NACK only when the RTT
 leaves time), concealment of what is missing, and quality that adapts per receiver.
-`rtc.py` models the parts that decide the architecture.
+`rtc.hpp` models the parts that decide the architecture.
 
 **Connectivity: ICE, STUN, TURN.** Peers exchange session descriptions (SDP offer/answer) over
 *your* signalling channel (usually the WebSocket tier of section 14), then gather candidate
@@ -897,8 +960,9 @@ sessions around 20% for peer-to-peer calls and far lower when one side is an SFU
 and enterprise networks relay more; measure your own. In an SFU call a relayed participant's
 TURN server carries its upload **and** the $n-1$ streams it downloads: $(1 + (n-1)) \times b$
 per relayed participant, not "up + down" (half the truth at 4 people, 1/15 at 30). Whether that
-is *extra* egress depends on where the relay runs, and `turn_cost_per_month(...,
-deployment=...)` prices both (the check derives each from the flows with a relay inserted):
+is *extra* egress depends on where the relay runs, and `turn_cost_per_month` prices both
+(`Relay::third_party`, `Relay::colocated`; the check derives each from the flows with a relay
+inserted):
 
 - **Third-party TURN, billed per relayed GB** (gross): the whole $(1 + (n-1))b$. At 1 M
   meeting-minutes a day, 4 participants and 1 Mb/s that is \$9,000/month at 5% relayed and
@@ -926,7 +990,7 @@ why no SFU forwards every camera at full quality: it forwards one or two active 
 high layer and thumbnails at the low one (1.5 + 24 × 0.15 = 5.1 Mb/s per receiver for a 25-tile
 grid, 255 Mb/s for the meeting), and stops forwarding video nobody is looking at.
 
-![Mesh vs SFU vs MCU bandwidth](images/rtc_topologies.png)
+![Mesh vs SFU vs MCU bandwidth](images/rtc_topologies.svg)
 
 **What to look at:** left, a mesh client's uplink (red) crosses a 10 Mb/s home uplink at 8
 participants, while through an SFU it stays flat (1.5 Mb/s, or 2.15 Mb/s with three simulcast
@@ -938,8 +1002,12 @@ $2n$ (dotted), which is why MCUs are CPU-bound and SFUs network-bound.
 **Simulcast and SVC.** Receivers differ: a laptop on fibre and a phone on 3G watch the same
 speaker. With **simulcast** the sender encodes the same camera three times (a typical ladder:
 180p ≈ 150 kb/s, 360p ≈ 500 kb/s, 720p ≈ 1.5 Mb/s; implementations differ) and the SFU forwards
-to each receiver the best layer that fits its estimated bandwidth (`best_layer`). With 2,000
-receivers whose downlinks are lognormal around 1.2 Mb/s (`simulcast_experiment`):
+to each receiver the best layer that fits its estimated bandwidth (`best_layer`). Try it with 2,000
+receivers whose downlinks are lognormal with median 1.2 Mb/s and $\sigma = 1$
+(`simulcast_experiment`): the *logarithm* of the downlink is normally distributed, so half the
+receivers are below 1.2 Mb/s and two thirds lie within a factor $e \approx 2.7$ of it. A share of
+$\Phi(\ln(1.5/1.2)) = \Phi(0.22)$ = 59% should be below the 1.5 Mb/s of 720p ($\Phi$ is the normal
+distribution function); this sample has 57.6%:
 
 | SFU policy | Sender uploads | Smooth video per receiver | Receivers overloaded |
 |---|---|---|---|
@@ -954,11 +1022,12 @@ receiver can't take, with less uplink than simulcast but more codec complexity.
 
 **Cascaded SFUs.** A meeting with 20 people in Europe and 5 each in the US and Asia on one
 central SFU in Europe sends every remote upload and every stream a remote participant receives
-across an ocean: 450 Mb/s of inter-region traffic at 1.5 Mb/s per stream
+across an ocean: 10 remote people × (1 up + 29 down) × 1.5 Mb/s = 450 Mb/s of inter-region traffic
 (`cascade_cross_region`). With one SFU per region, each participant connects to the nearest SFU
-(shorter RTT, fewer losses) and each stream crosses once per *remote region*: 90 Mb/s, 5× less,
-and the intercontinental hop is between data centers on good links. The cost is a mesh of SFUs
-per meeting to keep in sync (Jitsi's "Octo" is one public implementation).
+(shorter RTT, fewer losses) and each stream crosses once per *remote region*: 30 streams × 2
+regions × 1.5 Mb/s = 90 Mb/s, 5× less, and the intercontinental hop is between data centers on
+good links. The cost is a mesh of SFUs per meeting to keep in sync (Jitsi's "Octo" is one public
+implementation).
 
 ```mermaid
 flowchart LR
@@ -977,10 +1046,10 @@ flowchart LR
 
 **The jitter buffer.** Packets leave every 20 ms but arrive with varying delay; the receiver holds
 them for a playout delay $D$ so that late ones still play in order. A packet whose extra delay
-exceeds $D$ is late: audio conceals it (stretches or interpolates), video freezes. For
-exponentially distributed jitter with mean $m$, $P(\text{late}) = e^{-D/m}$ (the check: within
-5.3% at $D$ = 10, 20, 30 ms). On a trace whose jitter mean jumps from 5 ms to 25 ms and back
-(Wi-Fi contention), from `python networking/rtc.py`:
+exceeds $D$ is late: audio conceals it (stretches or interpolates), video freezes. For exponentially
+distributed jitter with mean $m$, $P(\text{late}) = e^{-D/m}$: with a mean of 10 ms and a buffer of
+30 ms, $e^{-3}$ = 5% (the check: within 5.3% of the formula at $D$ = 10, 20, 30 ms). On a trace
+whose jitter mean jumps from 5 ms to 25 ms and back (Wi-Fi contention), from `./run networking/rtc`:
 
 | Playout delay | 10 ms fixed | 30 ms fixed | 60 ms fixed | 100 ms fixed | adaptive (p95 of the last 5 s) |
 |---|---|---|---|---|---|
@@ -1012,33 +1081,36 @@ draft-ietf-rmcat-gcc) watches the *growth* of queueing delay instead: when the d
 crosses a threshold it sets the rate to 0.85 × the received rate; otherwise it increases by up
 to 8% per second (multiplicatively far from the last known capacity, additively near it); a
 separate loss-based estimate caps it when loss is heavy. `cc_sim` puts a GCC-like controller and
-a loss-based AIMD controller on a 2 Mb/s link that drops to 0.8 Mb/s at 20 s and rises to
-2.5 Mb/s at 40 s:
+a loss-based AIMD controller (additive increase, multiplicative decrease: add 200 kb/s every second,
+halve on loss) on a 2 Mb/s link that drops to 0.8 Mb/s at 20 s and rises to 2.5 Mb/s at 40 s:
 
 | Controller | Utilization | Queueing delay p50 | p95 | worst |
 |---|---|---|---|---|
 | delay-based (GCC-like) | 79% | 0 ms | 1 ms | 63 ms (the capacity drop) |
 | loss-based AIMD | 93% | 638 ms | **2,448 ms** | 2,500 ms (buffer full) |
 
-![Jitter buffer and congestion control](images/rtc_media.png)
+![Jitter buffer and congestion control](images/rtc_media.svg)
 
-**What to look at:** left, the fixed-buffer trade-off curve (each extra 20 ms of playout delay
-cuts late packets 2–3× on this trace) with the adaptive buffer below it. Middle, the
-loss-based sender (red) overshoots capacity until the buffer overflows, halves, and repeats;
-the delay-based sender (green) hugs capacity from below, drops within one step when capacity
-falls at 20 s, and climbs slowly after 40 s: much of its lost utilization is that 15-second ramp
-at 8%/s from 0.8 to 2.5 Mb/s (our toy has only the multiplicative increase). Right, the price
-of the loss-based sender's extra 14 points of utilization: seconds of queueing delay, far beyond
-the 150 ms conversation threshold. Interactive media gives up a little throughput to keep the
+**What to look at:** left, the fixed-buffer trade-off curve (after the first 20 ms, each extra
+20 ms of playout delay cuts late packets 2.1–2.4× on this trace) with the adaptive buffer below it.
+Middle, the loss-based sender (red) overshoots capacity until the buffer overflows, halves, and
+repeats; the delay-based sender (green) hugs capacity from below, drops within one step when
+capacity falls at 20 s, and climbs slowly after 40 s: much of its lost utilization is that
+15-second ramp at 8%/s from 0.8 to 2.5 Mb/s ($0.8 \times 1.08^t = 2.5$ gives
+$t = \ln(2.5/0.8)/\ln 1.08 = 14.8$ s; our toy has only the multiplicative increase). Right, the
+price of the loss-based sender's extra 14 points of utilization: seconds of queueing delay, far
+beyond the 150 ms conversation threshold. Interactive media gives up a little throughput to keep the
 queue empty.
 
 **What libwebrtc runs today.** The 2016 draft mainly describes a *receiver-side* estimator that
 reports a rate in **REMB** messages; that design is legacy. Current libwebrtc does **send-side
 estimation**: each RTP packet carries a transport-wide sequence number (`transport-cc`), the
 receiver only reports arrival times (TWCC feedback; RFC 8888 is the standardized equivalent), and
-the sender fits a **trendline** (linear regression) to the accumulated delay variation instead
-of the draft's Kalman filter, takes the lower of the delay- and loss-based estimates, and probes
-with padding bursts to find capacity faster. In an SFU each receiver leg has its own send-side
+the sender fits a **trendline** to the accumulated delay variation (linear regression: the straight
+line with the smallest squared misses; its slope says whether the queue grows). This replaces the
+draft's Kalman filter (a running estimate that each new measurement corrects). The sender then takes
+the lower of the delay- and loss-based estimates, and probes with padding bursts to find capacity
+faster. In an SFU each receiver leg has its own send-side
 estimate (the `budget_kbps` that `best_layer` uses), so a slow receiver gets a lower layer
 instead of throttling the publisher.
 
@@ -1132,7 +1204,7 @@ when it is down (static stability).
   guild process sending to tens of thousands of sessions on other nodes was the bottleneck.
 - **What they did:** Guilds and sessions are Erlang/Elixir processes; their Manifold library
   groups a fan-out by destination node (one message per node, then local delivery): the "one copy
-  per server, then local writes" rule of `Cluster.publish` (section 14).
+  per server, then local writes" rule of `Cluster::publish` (section 14).
 - **Trade-off / what it cost:** Stateful processes pinned to nodes: losing a node means mass
   reconnects, and the largest guilds stay expensive.
 - **Lesson for your interviews:** "Fan-out cost is copies per server plus local writes; batch per
@@ -1148,7 +1220,7 @@ when it is down (static stability).
   stream per listener, section 15), and with a media server in every call, packets forwarded per
   server decide the bill.
 - **What they did:** Each voice server has a signalling component and a **selective forwarding
-  unit** written in C++ (section 15, `topology_load(..., "sfu")`): clients upload once, the SFU
+  unit** written in C++ (section 15, `Topology::sfu` in `topology_load`): clients upload once, the SFU
   forwards to everyone else in the channel, drops packets of moderated users, bridges browser
   and native clients, and processes RTCP feedback to tell senders how much bandwidth is
   available for video. They used the WebRTC native library on clients but replaced the
@@ -1398,7 +1470,7 @@ Answer each one out loud in under two minutes, then open the answer.
 10. [Staff] Explain the power of two choices. Why not always pick the least-loaded backend?
     <details><summary>Answer</summary>
 
-    Max load drops from ~$\ln n/\ln\ln n$ (random) to $\ln\ln n/\ln 2 + O(1)$: exponentially
+    Max load drops from about $\ln n/\ln\ln n$ (random) to $\ln\ln n/\ln 2 + O(1)$: exponentially
     better. "Least loaded" is optimal only with one balancer and fresh data; with stale shared
     information every balancer herds onto the same backend (8.04x the mean at staleness 200 vs
     1.44x for P2C).
@@ -1557,12 +1629,12 @@ Answer each one out loud in under two minutes, then open the answer.
 21. [Staff] Size the WebSocket tier for 10 M concurrent users receiving 1 message/s each.
     <details><summary>Answer</summary>
 
-    Assume 64 GB boxes, half for connections, 32 KB each, 70% target: 700 k connections per box
-    → 14.3 boxes by memory. Fan-out: 10 M frames/s ÷ (200 k × 0.7) = 71.4 boxes. Fan-out binds:
-    72 + 2 spares = 74. State assumptions, then measure them.
+    Assume 64 GB boxes, half for connections, 32 KB each, 1 M file descriptors, 70% target: 700 k
+    connections per box → 14.3 boxes by connections. Fan-out: 10 M frames/s ÷ (200 k × 0.7) = 71.4
+    boxes. Fan-out binds: 72 + 2 spares = 74. State assumptions, then measure them.
 
     **Follow-up:** Users are on phones and reconnect every five minutes as they move. What changes
-    in the sizing? — Handshakes become a binding constraint next to memory: 10 M users reconnecting
+    in the sizing? — Handshakes become a binding constraint next to connections: 10 M users reconnecting
     every 300 s is ~33,000 TLS handshakes/s at steady state. Use TLS session resumption, keep
     per-connection state cheap to rebuild, consider QUIC's connection migration, and size handshake
     CPU explicitly.
@@ -1638,12 +1710,12 @@ Answer each one out loud in under two minutes, then open the answer.
     It depends on who runs the relay. A third-party TURN service bills the gross relayed volume:
     the participant's upload *and* its 7 downloads, $(1 + (n-1)) \times b$ = 8 Mb/s at 1 Mb/s per
     stream, 3.6 GB per relayed participant-hour, \$0.18 at an assumed \$0.05/GB, ~\$0.14 per
-    meeting-hour at 10% relayed (`turn_cost_per_month(..., deployment="third_party")`; "up +
+    meeting-hour at 10% relayed (`turn_cost_per_month` with `Relay::third_party`; "up +
     down" claims a quarter of that). Cut it by owning the relay next to the SFU: make the SFU
     itself reachable on 443 (public IP, ICE-TCP/TLS; the client always dials out, no extra hop),
     or co-locate TURN with the SFU, where the relay↔SFU legs are internal and the relay→client
     leg replaces the 7 Mb/s downlink the SFU egresses anyway: extra internet egress ≈ 0
-    (`deployment="colocated"`), leaving relay capacity and internal transfer. Standalone relay
+    (`Relay::colocated`), leaving relay capacity and internal transfer. Standalone relay
     egress is real only for peer-to-peer 1:1 calls ($2b$ per relayed participant, nothing to
     replace)
     ([`../interviews/32-video-conferencing.md`](../interviews/32-video-conferencing.md) 6.3).
@@ -1659,10 +1731,11 @@ Answer each one out loud in under two minutes, then open the answer.
     of packets late. Then the user's Wi-Fi gets busy.
     <details><summary>Answer</summary>
 
-    $P(\text{late}) = e^{-D/m}$, so $D = m \ln 100 = 46$ ms. A fixed worst-case buffer wastes delay
-    when the network is calm: on `rtc.py`'s trace (mean jitter 5 → 25 → 5 ms) a fixed buffer needs
-    44 ms for 5.6% late, an adaptive one (p95 of the last 5 s) gets 5.6% at a 36 ms mean. Change
-    the delay during silence or by time-stretching (NetEQ) so nobody hears it.
+    $P(\text{late}) = e^{-D/m} = 1/100$ means $D/m = \ln 100 = 4.6$, so $D = 46$ ms. A fixed
+    worst-case buffer wastes delay when the network is calm: on `rtc.hpp`'s trace (mean jitter 5 →
+    25 → 5 ms) a fixed buffer needs 44 ms for 5.6% late, an adaptive one (p95 of the last 5 s) gets
+    5.6% at a 36 ms mean. Change the delay during silence or by time-stretching (NetEQ) so nobody
+    hears it.
 
     **Follow-up:** The one-way budget is 150 ms; propagation takes 70 ms and capture to render 40
     ms. Jitter rises to a 25 ms mean. What do you trade? — 40 ms of buffer is $e^{-40/25}$ = 20%
@@ -1762,19 +1835,21 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 21. Exercises
 
-1. **Break it: deterministic ties.** In `LeastOutstanding.pick`, `return tied[0]`. Predict which
-   backends an idle fleet uses, run `python networking/lb_sim.py`, and explain why the check
-   still passes; add a check for spread among tied backends.
+1. **Break it: deterministic ties.** In `Balancer::cheapest` (`lb.hpp`), always `return tied[0];`.
+   Predict which backends an idle fleet with least outstanding uses, run `./run networking/lb_sim`,
+   and explain why the check still passes; add a check for spread among tied backends.
    <details><summary>Observed</summary>
 
-   The check passes (39/39): no line looks at *which* tied backend is chosen, and under load ties
+   The check passes (40/40): no line looks at *which* tied backend is chosen, and under load ties
    are rare (least outstanding p99 133.7 → 132.0 ms, 2.2% → 2.0% to the slow backend). The harm
    is at low load: every tie goes to backend 0, so after a quiet period one machine takes every
-   request. A check with teeth: with equal counts, 10,000 picks land within a few percent of 1/n.
+   request. P2C does not have this problem, because its two candidates already come in random
+   order. A check with teeth: with equal counts, 10,000 picks land within a few percent of 1/n.
 
    </details>
-2. **Break it: remove the peak.** In `PeakEWMA.on_finish`, delete the `if latency > self.ewma[i]`
-   branch. Predict the change in the slow-server p99, measure it, and relate it to τ = 500 ms.
+2. **Break it: remove the peak.** In `PeakEWMA::on_finish`, delete the `if (latency > ewma_[i])`
+   branch, so that every sample is blended. Predict the change in the slow-server p99, measure it,
+   and relate it to τ = 500 ms.
    <details><summary>Observed</summary>
 
    No check fails, and the p99 *improves*: 124.4 → 112.9 ms, 1.5% → 0.9% to the slow backend. It
@@ -1784,7 +1859,7 @@ Answer each one out loud in under two minutes, then open the answer.
    slowdown starting at t = 10 s and compare the 2 s after it.
 
    </details>
-3. **Break it: unbounded loads.** Make `BoundedLoadHash.capacity` return `10 ** 9`. Which two
+3. **Break it: unbounded loads.** Make `BoundedLoadHash::capacity` return 1,000,000,000. Which two
    checks fail, and why does the algorithm now behave like the plain-ring control?
    <details><summary>Observed</summary>
 
@@ -1794,7 +1869,7 @@ Answer each one out loud in under two minutes, then open the answer.
    the walk always stops at the key's home: it *is* the plain, load-blind ring.
 
    </details>
-4. **Extend: many balancers.** Route each request in `lb_sim.simulate` through one of $k$
+4. **Extend: many balancers.** Route each request in `simulate` (`lb_sim.hpp`) through one of $k$
    independent balancers that see only their own counts. Success criteria: $k = 1$ reproduces
    the table (least outstanding **133.7 ms**, P2C **191.7 ms** p99); p99 of both for $k$ = 1, 2,
    4, 8, 16, 32; the crossover $k$ (or "none up to 32") explained with section 8's stale-load
@@ -1806,28 +1881,30 @@ Answer each one out loud in under two minutes, then open the answer.
 6. **Extend: slow start.** Add a backend at t = 5 s whose first 200 requests take 5× longer, and
    ramp its weight over 10 s. Success criteria: p99 over t = 5–15 s with and without the ramp;
    goal: within 1.5× of the healthy fleet's **96.1 ms** with it.
-7. **Extend: rendezvous and jump hashing** in `lb.py`. Success criteria, as checks over 50,000
-   keys: an 11th backend takes **9.1%** of keys (±0.5 points), all from the others; chi-square
-   over 10 backends below **21.67** (p = 0.01, 9 d.o.f.); a lookup-cost table (rendezvous 10
-   hashes, jump ~ln n steps, ring ~10 comparisons for 1,000 vnodes, Maglev one read).
+7. **Extend: rendezvous and jump hashing** in `lb.hpp`. Success criteria, as checks over 50,000
+   keys: an 11th backend takes **9.1%** of keys (±0.5 points), all from the others; the counts over
+   10 backends are even: chi-square, the sum of (count − 5,000)² / 5,000, is below **21.67**, which
+   fair hashing exceeds only once in 100 runs (p = 0.01, 9 degrees of freedom: ten counts with a
+   fixed total); a lookup-cost table (rendezvous 10 hashes, jump ~ln n steps, ring ~10 comparisons
+   for 1,000 vnodes, Maglev one read).
 8. **Extend: congestion control.** Halve a congestion window on loss in `hol_trial` (one window
    for HTTP/2, six windows of 1/6 the size for HTTP/1.1). Success criteria: at 0% loss both give
    the table's **119.5 ms** mean and **124.0 ms** p95; at 2% loss, mean and p95 per stream for
    both over 300 page loads (HTTP/2 without halving: **139.7 / 169.0 ms**), and why the winner
    wins (a loss halves all of HTTP/2's window but one sixth of HTTP/1.1's).
-9. **Extend: GCC's additive increase.** `rtc.cc_sim`'s delay-based controller only increases
-   multiplicatively (8%/s), so it takes ~15 s to climb from 0.8 to 2.5 Mb/s. Add the draft's
-   additive mode near the rate at which it last backed off (half a packet per response time),
-   and reset to multiplicative when the received rate moves far above that average. Goal:
-   utilization above 85% (today **79%**) with the p95 queueing delay still under 50 ms (today
-   **1 ms**); add both as a check.
+9. **Extend: GCC's additive increase.** The delay-based controller of `cc_sim` (`rtc.hpp`) only
+   increases multiplicatively (8%/s), so it takes ~15 s to climb from 0.8 to 2.5 Mb/s. Add the
+   draft's additive mode near the rate at which it last backed off (half a packet per response
+   time), and reset to multiplicative when the received rate moves far above that average. Goal:
+   utilization above 85% (today **79%**) with the p95 queueing delay still under 50 ms
+   (today **1 ms**); add both as a check.
 10. **Design: a WebSocket gateway for 50 M concurrent users in three regions.** One page using the
     [`../principal/`](../principal/) templates: `servers_needed` with your measured memory per
     connection, pub/sub choice, presence, drain strategy, cost.
     Success criteria:
-    - Server count from `ws_fanout.servers_needed` (default box: 64 GB, 32 KB per connection,
+    - Server count from `servers_needed` (`ws_fanout.hpp`; default box: 64 GB, 32 KB per connection,
       200k messages/s; 1 message/s per user): **122** per region for 16.7 M users (fan-out CPU
-      binds; memory alone needs 24), **181** if a region must absorb half of a failed region's
+      binds; the connections alone need 24), **181** if a region must absorb half of a failed region's
       users (25 M); differences explained by your measured inputs.
     - Names the binding constraint (memory, fan-out CPU or handshakes) and the trade-off of
       broadcast vs topic-routed pub/sub at this size.
@@ -1836,12 +1913,14 @@ Answer each one out loud in under two minutes, then open the answer.
       of losing one gateway, one zone and one region.
 11. **Design: migrate from one CDN to two** without user-visible errors: DNS steering, warm-up,
     metric parity, rollback; compute origin load during the move with
-    `cdn.origin_rate_analytic`.
+    `origin_rate_analytic` (`cdn.hpp`).
     Success criteria:
-    - Origin load per traffic step. Reference (`cdn.py`'s 500 req/s, 20,000 Zipf(0.9) objects,
-      TTL 60 s, 10 PoPs per CDN): one CDN **255 req/s**; warm 1%/10%/50% splits **257.5 / 271.6 /
-      292.1** (+15% at 50/50), plus up to the new CDN's whole share (5, 50, 250 req/s) for one TTL
-      after each step. Show the origin holds, or add a shield/warm-up plan.
+    - Origin load per traffic step. Reference (`cdn.cpp`'s 500 req/s, 20,000 Zipf(0.9) objects, TTL
+      60 s, 10 PoPs per CDN): one CDN **255 req/s**; warm 1%/10%/50% splits **257.5 / 271.6 /
+      292.1** (+15% at 50/50, because each CDN pays its own miss per object and TTL: with
+      $f(\lambda)$ misses at rate $\lambda$, $2f(\lambda/2) > f(\lambda)$), plus up to the new CDN's
+      whole share (5, 50, 250 req/s) for one TTL after each step. Show the origin holds, or add a
+      shield/warm-up plan.
     - Metric parity defined (cache hit ratio, p95 time to first byte, error rate per CDN) with
       the threshold that halts the rollout.
     - Rollback within one DNS TTL, with TTLs lowered days ahead.

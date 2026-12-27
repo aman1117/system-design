@@ -8,7 +8,7 @@ backpressure, and Flink-style aligned checkpoint barriers over a replayable log 
 random crashes with exactly-once output. **Tables**: a Delta-style lakehouse table on a simulated
 object store, with a put-if-absent transaction log, optimistic concurrency, time travel,
 compaction, vacuum and data skipping. No Hadoop, Spark, Flink, Kafka client or Delta library: you
-see every line, and a check proves every engine against a brute-force batch answer.
+see every line of the C++, and a check compares every engine with a brute-force batch answer.
 
 > **Prerequisite:** [`../messaging/`](../messaging/) (the partitioned log, offsets, idempotent
 > producers and transactions every stream job reads and writes), [`../partitioning/`](../partitioning/)
@@ -27,32 +27,32 @@ see every line, and a check proves every engine against a brute-force batch answ
 
 | File | What it teaches |
 |------|-----------------|
-| `mapreduce.py` | `run_job()`: M map and R reduce tasks, `hash_partitioner` over a process-independent `stable_hash` (CRC32), map-side sort, optional **combiner**, k-way `heapq.merge` on the reduce side, **worker deaths** (completed map output lost with the disk), flaky attempts, atomic vs non-atomic commit. Jobs: word count, inverted index, **reduce-side join**, **broadcast join**, **salted join**. `simulate_makespan()`: a cluster with stragglers and **backup tasks**. |
-| `stream.py` | `make_stream()` (Poisson events with a delay tail), `TumblingWindows`, `SlidingWindows`, `SessionWindows`, and `WindowOperator`: keyed event-time windows, **bounded-out-of-orderness watermark**, early / on-time / late firings, **allowed lateness**, **side output**, session merges with **retractions**, state cleanup. References `batch_windows`, `predict_late`, `processing_time_windows`. Joins: `interval_join`, `temporal_join`. `simulate_backpressure()`. |
-| `checkpoint.py` | Exactly-once: a replayable partitioned log, sources -> keyed counting operators -> sink, a seeded scheduler, bounded channels, **aligned checkpoint barriers**, crash at any step, restore + rewind + replay; **transactional**, **idempotent** and **direct** sinks. |
-| `lakehouse.py` | A **lakehouse table** from scratch: `ObjectStore` (PUT/GET/LIST + `put_if_absent`, `put_if_match`), `DeltaTable` (numbered JSON log of `add`/`remove`/`txn` actions, checkpoints every 10 commits, `snapshot(version)` time travel), `Transaction` (optimistic commit, Delta's conflict rules, Serializable vs WriteSerializable), `run_concurrent()` (interleaved writers and readers), `optimize`, `vacuum` (age-based retention; `vacuum_during_write`), `stream_sink` (idempotent epochs), `scan` with min/max **data skipping**, `zorder_key`, and `PointerTable` (Iceberg-style catalog pointer: CAS vs last-writer-wins). |
-| `streaming_check.py` | 40 checks: every engine vs a brute-force or batch reference over seeded random inputs, plus negative controls that must fail (inconsistent partitioner, non-atomic commit, processing-time windows, processing-time lookup join, unaligned snapshots, append sink, commits without conflict checks, a last-writer-wins table pointer, a vacuum retention shorter than a running write). ~6 s. |
-| `watermark_visual.py` | 16 click events arriving out of order into the real `WindowOperator` (watermark, windows open/fired/purged, late firings, a side-output drop), then `checkpoint.py`'s barrier protocol with a crash and replay. |
-| `make_figures.py` -> `images/` | The ten figures below, from real runs of the code (~20 s). |
+| `mapreduce.hpp`, `mapreduce.cpp` | `run_job()`: M map and R reduce tasks, `hash_partitioner` over a `stable_hash` (CRC-32) that is the same on every machine, map-side sort, optional **combiner**, k-way merge on the reduce side (`merge_runs`, a heap of run heads), **worker deaths** (completed map output lost with the disk), flaky attempts, atomic vs non-atomic commit. Jobs: word count, inverted index, **reduce-side join**, **broadcast join**, **salted join**. `simulate_makespan()`: a cluster with stragglers and **backup tasks**. |
+| `stream.hpp`, `stream.cpp` | `make_stream()` (Poisson events with a delay tail), `TumblingWindows`, `SlidingWindows`, `SessionWindows`, and `WindowOperator`: keyed event-time windows, **bounded-out-of-orderness watermark**, early / on-time / late firings, **allowed lateness**, **side output**, session merges with **retractions**, state cleanup. References `batch_windows`, `predict_late`, `processing_time_windows`. Joins: `interval_join`, `temporal_join`. `simulate_backpressure()`. |
+| `checkpoint.hpp`, `checkpoint.cpp` | Exactly-once (`Pipeline`): a replayable partitioned log, sources -> keyed counting operators -> sink, a seeded scheduler, bounded channels, **aligned checkpoint barriers**, crash at any step, restore + rewind + replay; **transactional**, **idempotent** and **direct** sinks. |
+| `lakehouse.hpp`, `lakehouse.cpp` | A **lakehouse table** from scratch: `ObjectStore` (PUT/GET/LIST + `put_if_absent`, `put_if_match`), `DeltaTable` (numbered JSON log of `add`/`remove`/`txn` actions, checkpoints every 10 commits, `snapshot(version)` time travel), `Transaction` (optimistic commit, Delta's conflict rules, Serializable vs WriteSerializable), `run_concurrent()` (writers and readers interleaved as C++20 coroutines), `optimize`, `vacuum` (age-based retention; `vacuum_during_write`), `stream_sink` (idempotent epochs), `scan` with min/max **data skipping**, `zorder_key`, and `PointerTable` (Iceberg-style catalog pointer: CAS vs last-writer-wins). |
+| `streaming_check.cpp` | 40 checks: every engine vs a brute-force or batch reference over seeded random inputs, plus negative controls that must fail (inconsistent partitioner, non-atomic commit, processing-time windows, processing-time lookup join, unaligned snapshots, append sink, commits without conflict checks, a last-writer-wins table pointer, a vacuum retention shorter than a running write). ~1 s. |
+| `watermark_visual.cpp` | 16 click events arriving out of order into the real `WindowOperator` (watermark, windows open/fired/purged, late firings, a side-output drop), then the barrier protocol of `checkpoint.hpp` with a crash and replay. |
+| `make_figures.cpp` -> `images/` | The ten figures below, from real runs of the code (~2 s). |
 
 ### Suggested order
 
-1. Read sections 1-3, run `python stream_processing/mapreduce.py` (<1 s) and read `run_job()`:
-   the whole engine is 40 lines.
+1. Read sections 1-3, run `./run stream_processing/mapreduce` (<1 s) and read `run_job()` in
+   `mapreduce.hpp`: the whole engine is about 50 lines.
 2. Read sections 4-5 (Spark, joins and skew), then section 6 with
-   `python stream_processing/lakehouse.py` (~2 s) open: read `Transaction.commit` and
+   `./run stream_processing/lakehouse` (<1 s) open: read `Transaction::commit` and
    `conflict_with`, then watch two writers race for the same log record.
-3. Read sections 7-8, then run `python stream_processing/watermark_visual.py` and press Enter
+3. Read sections 7-8, then run `./run stream_processing/watermark_visual` and press Enter
    through part 1: 16 events with the watermark drawn under them.
-4. Read sections 9-10 and run `python stream_processing/stream.py` (<1 s).
+4. Read sections 9-10 and run `./run stream_processing/stream` (<1 s).
 5. Read sections 11-12, finish part 2 of the visual (barriers, a crash, the replay) and run
-   `python stream_processing/checkpoint.py` (~5 s).
-6. Run `python stream_processing/streaming_check.py` (~5 s): every claim so far, checked.
+   `./run stream_processing/checkpoint` (<1 s).
+6. Run `./run stream_processing/streaming_check` (~1 s): every claim so far, checked.
 7. Read sections 13-16, the case studies and the principal lens; then answer the interview
    questions out loud and do the four "break it" exercises.
 
-Redraw the pictures with `python stream_processing/make_figures.py`. Run everything from the
-repo root.
+Redraw the pictures with `./run stream_processing/make_figures`. Run everything from the
+repo root. `./run` builds the program first if needed.
 
 ---
 
@@ -118,33 +118,39 @@ flowchart LR
 Split the input (16-64 MB pieces in the paper); **map** to `(k2, v2)`; **partition** with
 `hash(k2) mod R`; sort each partition on the mapper's local disk; **shuffle** (each reducer
 fetches its run from all M mappers); **merge** the sorted runs; **reduce** once per key; commit
-the output by atomic rename. The core of `mapreduce.py`:
+the output by atomic rename. The core of `mapreduce.hpp` (`Mid` is a pair `(k2, v2)`):
 
-```python
-def run_map_task(job, split, n_reducers, stats):
-    buckets = [[] for _ in range(n_reducers)]
-    for k, v in split:
-        for k2, v2 in job.mapper(k, v):
-            buckets[job.partitioner(k2, n_reducers)].append((k2, v2))
-    for b in buckets:
-        b.sort(key=lambda kv: kv[0])                       # map-side "spill" sort
-    if job.combiner is not None:
-        buckets = [[kv for key, vals in group_sorted(b) for kv in job.combiner(key, vals)]
-                   for b in buckets]
-    return buckets
+```cpp
+// abridged: the statistics are left out
+template <class In, class Mid, class Out>
+std::vector<std::vector<Mid>> run_map_task(const Job<In, Mid, Out>& job, std::span<const In> split, int n_reducers) {
+    std::vector<std::vector<Mid>> buckets(static_cast<std::size_t>(n_reducers));
+    for (const In& record : split)
+        for (const Mid& kv : job.mapper(record)) buckets[job.partitioner(kv.first, n_reducers)].push_back(kv);
+    for (std::vector<Mid>& bucket : buckets) {  // sort by key (the "spill" sort), then combine
+        std::stable_sort(bucket.begin(), bucket.end(), [](const Mid& a, const Mid& b) { return a.first < b.first; });
+        if (job.combiner) bucket = reduce_groups(bucket, job.combiner);
+    }
+    return buckets;
+}
 
-def run_reduce_task(job, runs):
-    merged = heapq.merge(*runs, key=lambda kv: kv[0])      # k-way merge of sorted runs
-    return [kv for key, values in group_sorted(merged) for kv in job.reducer(key, values)]
+template <class In, class Mid, class Out>
+std::vector<Out> run_reduce_task(const Job<In, Mid, Out>& job, const std::vector<std::vector<Mid>>& runs) {
+    return reduce_groups(merge_runs(runs), job.reducer);  // k-way merge, then one reduce call per key
+}
 ```
 
-**The partitioner must be a pure function of the key, identical on every machine.** Python's
-`hash()` of a string is salted per process, so two workers would route "the" differently; the
-module uses `zlib.crc32`. The negative control routes keys inconsistently: **140 of 140 words**
-come out of several reducers with partial counts.
+**The partitioner must be a pure function of the key, identical on every machine.** `std::hash`
+promises less: equal results only within one run of one program (a library may add a random salt),
+so two workers could route "the" differently; the module uses CRC-32 (`stable_hash`). The negative
+control routes keys inconsistently: **140 of 140 words** come out of several reducers with partial
+counts.
 
 **The combiner** is a map-side mini-reduce, legal only for associative and commutative
-aggregates (sum, count, max; mean as `(sum, count)`; not median). Each mapper then ships at most
+aggregates (sum, count, max; mean as `(sum, count)`; not median): the values may be grouped in any
+way and taken in any order. For sums that holds: (1 + 2) + 9 = 1 + (2 + 9). For medians it does
+not: the medians of {1, 2, 9} and {10} are 2 and 10, the median of all four numbers is 5.5, and no
+rule gets 5.5 from 2 and 10 alone. With a combiner each mapper ships at most
 one record per key per reducer. On the check's Zipf corpus: **18,000 shuffled records -> 1,327
 (93% less)**. The shuffle crosses the network and is usually the most expensive phase.
 
@@ -169,8 +175,8 @@ reruns a failed one. `run_job()` simulates the paper's cases: an attempt dies mi
 their outputs on its local disk are lost and **completed** maps are re-executed (completed reduces
 are safe in the replicated file system); and the reducer commit is an atomic rename. Over 20
 random jobs: **64 extra map attempts, 24 completed maps lost, output identical every time**. With
-`atomic_commit=False`, one failed attempt publishes **19 duplicate rows**. The fine print: a
-mapper that reads the clock or calls `random()` gives different output when re-executed, which is
+`atomic_commit = false`, one failed attempt publishes **19 duplicate rows**. The fine print: a
+mapper that reads the clock or draws random numbers gives different output when re-executed, which is
 why every exactly-once system (section 12) insists on determinism.
 
 **Backup tasks.** Near the end of the job, schedule a duplicate of each in-progress task on an
@@ -184,13 +190,15 @@ idle worker and take the first to finish. `simulate_makespan()` with machines 5x
 | 5% slow + **backup tasks** | **11.02** | +10% |
 | 20% slow + backup tasks | 11.75 | +18% |
 
-![MapReduce speed-up vs workers and stragglers](images/mapreduce_stragglers.png)
+![MapReduce speed-up vs workers and stragglers](images/mapreduce_stragglers.svg)
 
 **What to look at:** left (log-log), without stragglers speed-up tracks the ideal line until
-waves run out (1,000 tasks on 400 workers is 2.5 waves: speed-up 324, not 400). With 5% slow
-machines it bends early: 67x on 100 workers, 182x on 400; backups restore 91x and 320x. Right,
-job time jumps as soon as *1%* of machines is slow, because a task that lands on one in the last
-wave finishes 5x late; backups flatten the curve. The paper saw the same at scale: its 1 TB sort
+waves run out: 1,000 tasks on 400 workers is 2.5 waves, and half a wave still takes a whole
+task-time, so 3 waves are needed and the speed-up is at best 1,000 / 3 = 333 (324 here, not 400).
+With 5% slow machines it bends early: 67x on 100 workers, 182x on 400; backups restore 91x and
+320x. Right, job time jumps as soon as *1%* of machines is slow: with 100 machines at least one is
+slow 1 - 0.99^100 = 63% of the time, and one task that lands on it in the last wave finishes 5x
+late and delays the whole job; backups flatten the curve. The paper saw the same at scale: its 1 TB sort
 took 44% longer with backup tasks disabled.
 
 Backups cost a few percent of duplicated work and are safe only because tasks are idempotent.
@@ -227,8 +235,8 @@ faster and always simpler.
 
 ## 5. Batch joins and skew
 
-Enrich 50,000 clicks with each user's country: three strategies, all in `mapreduce.py` and
-checked against a nested-loop join.
+Enrich 50,000 clicks with each user's country: three strategies, the first two in `mapreduce.hpp`
+and checked against a nested-loop join.
 
 | Strategy | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -239,9 +247,11 @@ checked against a nested-loop join.
 **Skew.** Real keys follow power laws (a bot, a celebrity, a `null` user id), and hash
 partitioning sends all of a key's rows to one reducer, a straggler that backup tasks cannot fix.
 
-![Skewed join partition sizes](images/join_skew.png)
+![Skewed join partition sizes](images/join_skew.svg)
 
-**What to look at:** 50,000 Zipf(1.1) clicks joined over 16 reducers. With plain
+**What to look at:** 50,000 Zipf(1.1) clicks joined over 16 reducers. Zipf(1.1) means that the
+i-th most active user clicks in proportion to 1 / i^1.1, so user 1 has about twice as many clicks
+as user 2 (2^1.1 = 2.1). With plain
 `hash(user_id) mod 16` (red) the biggest reducer gets **11,288** records against a mean of
 **3,188** (max/mean **3.54**): the job runs ~3.5x longer than a balanced one. Salting the 8
 hottest keys 16 ways (blue) cuts the maximum to 6,135 (**1.92**); not 1.0, because the 9th, 10th
@@ -274,7 +284,7 @@ rename (section 2) does not exist on S3, and renaming 400 files is not atomic an
 Columnar Parquet (inspired by Dremel, VLDB 2010) stores each column contiguously with dictionary
 and run-length encoding, so reading 3 of 100 columns reads about 3% of the bytes. A **table
 format** adds the missing piece: an ordered log of which files make up each version of the
-table. `lakehouse.py` builds one the way the Delta Lake paper (Armbrust et al., VLDB 2020)
+table. `lakehouse.hpp` builds one the way the Delta Lake paper (Armbrust et al., VLDB 2020)
 describes, on a simulated object store whose only atomic primitive is a conditional PUT.
 
 ### 6.1 The log is the table
@@ -282,14 +292,14 @@ describes, on a simulated object store whose only atomic primitive is a conditio
 Data files are immutable and get fresh unique names, so writing one changes nothing visible.
 The table *is* `_delta_log/`: zero-padded, numbered JSON records, each a list of actions (`add`
 a file with its partition values and per-column min/max statistics, `remove` a file, `txn`,
-`commitInfo`). Version $v$ is the replay of records $0..v$. `python stream_processing/lakehouse.py`
+`commitInfo`). Version $v$ is the replay of records 0 to $v$. `./run stream_processing/lakehouse`
 prints record 1 of its demo table:
 
 ```text
 {"add": {"dataChange": true, "partitionValues": {"day": "d0"}, "path": "sales/day=d0/part-00001.parquet",
          "stats": {"maxValues": {"id": 2, "x": 900, "y": 7}, "minValues": {"id": 1, "x": 5, "y": 3}, "numRecords": 2}}}
 {"commitInfo": {"day": "d0", "isBlindAppend": true, "isolationLevel": "write_serializable", "opId": 0,
-                "operation": "WRITE", "readVersion": 0}}
+                "operation": "WRITE", "readVersion": 0, "timestamp": 0.0}}
 ```
 
 Replaying thousands of JSON records per query would be slow, so every 10th commit (Delta's
@@ -324,20 +334,25 @@ sequenceDiagram
     S-->>B: created, B is version 9
 ```
 
-```python
-# lakehouse.py, Transaction.commit (abridged; a generator, so the scheduler interleaves writers)
-payload, v = encode(self.actions()), self.read_version + 1
-while True:
-    won = self.table.store.put_if_absent(self.table.log_key(v), payload)
-    if won:
-        self.status, self.version = "committed", v
-        return
-    winner = self.table.read_commit(v)             # someone else is version v
-    conflict = self.conflict_with(winner) if check_conflicts else None
-    if conflict:
-        self.status = conflict                      # the operation re-runs on a fresh snapshot
-        return
-    v += 1                                          # rebase: no data rewritten
+```cpp
+// lakehouse.hpp, Transaction::commit (abridged; a coroutine, so the scheduler interleaves writers)
+const std::string record = encode(staged);
+for (i64 v = staged.info.read_version + 1;; ++v) {  // ++v is the rebase: no data file is rewritten
+    const bool won = table.store.put_if_absent(table.log_key(v), record);
+    co_await yield();
+    if (won) {
+        status = "committed";
+        version = v;
+        co_return;
+    }
+    const Commit winner = table.read_commit(v);  // someone else is version v
+    co_await yield();
+    const std::optional<std::string> conflict = check_conflicts ? conflict_with(winner) : std::nullopt;
+    if (conflict) {
+        status = *conflict;  // the operation runs again on a fresh snapshot
+        co_return;
+    }
+}
 ```
 
 A loser that does not conflict just retries one version later; a loser that does conflict must
@@ -352,7 +367,7 @@ A loser that does not conflict just retries one version later; a loser that does
 | MetadataChanged | changed the table's metadata (schema, properties) | `ALTER TABLE ... ADD COLUMNS` or a schema-evolving write racing any writer, even a blind append (its files match the old schema) |
 | ProtocolChanged | changed the protocol (reader/writer features), or raced a create/replace | a table upgrade (e.g. enabling deletion vectors) during writes; two jobs creating one table |
 
-In the check an `ALTER` (`Transaction.set_schema`) wins against a blind append that read the
+In the check an `ALTER` (`Transaction::set_schema`) wins against a blind append that read the
 same version, and the append fails with **MetadataChanged** instead of rebasing: schedule schema
 changes between batches.
 
@@ -364,11 +379,11 @@ moved *after* the UPDATE, even though the log shows it before. **Serializable** 
 ConcurrentAppend and re-runs the UPDATE. Compaction rewrites files with `dataChange=false`, so it
 never conflicts with appends, only with writers that touch the same files.
 
-**What the check proves** (6 writers x 6 random operations on 2 partitions: blind appends,
+**What the check shows** (6 writers x 6 random operations on 2 partitions: blind appends,
 `UPDATE ... SET v = v + 1 WHERE day = d`, partition overwrites, compactions; 10 seeded runs):
 
-- 8 concurrent blind appenders: all 40 commits land in versions 1-40, after **1,338 lost
-  put-if-absent races**, each settled by a rebase without rewriting data.
+- 8 concurrent blind appenders, 8 runs: in every run all 40 commits land in versions 1-40, after
+  **1,338 lost put-if-absent races** in total, each settled by a rebase without rewriting data.
 - Serializable: the final table equals a **serial replay in log order** after 156
   ConcurrentAppend and 15 ConcurrentDeleteRead re-executions; each of the 330 versions equals the
   replay of its log prefix (time travel); 120 readers reading their snapshot file by file while
@@ -400,7 +415,7 @@ only. S3 added conditional writes in 2024 (`If-None-Match` in August, `If-Match`
 GCS and ADLS had them earlier, and Iceberg's catalogs (Hive Metastore, JDBC, REST, AWS Glue)
 provide the compare-and-swap.
 
-![Lakehouse: contention, data skipping, small files](images/lakehouse.png)
+![Lakehouse: contention, data skipping, small files](images/lakehouse.svg)
 
 **What to look at:** left, the price of optimism on one table. Blind appends never re-execute,
 but every lost race is one more conditional PUT and log read: **9.4 log writes per commit with 16
@@ -429,14 +444,13 @@ reference, but only once they are **older than a retention threshold** (7 days b
 Delta): a removed file counts from the commit that removed it, an untracked file from when it
 was written.
 
-```python
-# lakehouse.py, vacuum
-        if k in snap.removed_at:
-            born = commit_time(table, snap.removed_at[k])     # when it stopped being current
-        else:
-            born = store.created[k]                           # orphan or in-flight staged file
-        if born <= cutoff:
-            doomed.append(k)
+```cpp
+// lakehouse.hpp, vacuum: for every data file that the latest version does not reference
+double unused_since = store.created(path);  // an orphan, or the staged file of a running writer
+if (const auto removed = snap.removed_at.find(path); removed != snap.removed_at.end())
+    unused_since = table.read_commit(removed->second).info.timestamp;  // when it stopped being current
+if (unused_since > cutoff) continue;
+store.erase(path);
 ```
 
 The threshold protects two different things, and the check covers both:
@@ -449,11 +463,11 @@ The threshold protects two different things, and the check covers both:
    lands, so to vacuum they look like orphans. In `vacuum_during_write` a vacuum runs 2 hours
    into a 3-hour write: with 168 h retention the staged file survives; with 1 h (the negative
    control) it is deleted, the commit **still succeeds**, and every read of the latest version
-   raises `FileNotFound`: a corrupted table, not a failed job.
+   throws `FileNotFound`: a corrupted table, not a failed job.
 
 Hence Delta's rule: retention must exceed the longest-running transaction *and* the longest
 reader lag, and `VACUUM` refuses less than 7 days unless you disable the safety check
-(`spark.databricks.delta.retentionDurationCheck.enabled`); `vacuum(retention_hours=24)` raises
+(`spark.databricks.delta.retentionDurationCheck.enabled`); `vacuum(table, 24)` throws
 here too. Iceberg's `remove_orphan_files` likewise only deletes files older than 3 days by default.
 
 ### 6.4 Reading less: data skipping, Z-order and joins
@@ -470,9 +484,14 @@ rows in 200 files, predicates covering 3% of a column's range:
 | sorted by x | **4%** | 100% | each file holds a narrow x-range; y is random within it |
 | Z-order on (x, y) | 17% | 12% | each file holds a compact 2-D patch: both columns skip |
 
-Sorted by x, a 32-wide range touches about $32 / (1024/200) + 1 \approx 7$ files (3.6%). The
-**Z-order** (Morton) key interleaves the bits of x and y (`zorder_key`), so nearby points share
-files and either predicate prunes most of them, at the cost of x-only queries (4% to 17%). Delta
+Sorted by x, each file covers 1024 / 200 = 5.1 values of x. A 32-wide range spans 32 / 5.1 = 6.3
+files' worth, and because it usually starts in the middle of a file it touches one more on average:
+$32 / (1024/200) + 1 \approx 7$ files (3.6%). The
+**Z-order** (Morton) key interleaves the bits of x and y (`zorder_key`). For x = 5 = 101 and
+y = 3 = 011, taking one bit of y, then one of x, gives 01 10 11 = 27. Nearby points get nearby keys, so
+they share files and either predicate prunes most of them, at the cost of x-only queries (4% to 17%).
+y skips a little more than x (12% against 17% read) because it supplies the first bit: 200 files use
+up only the first 7 or 8 bits of the key, which cut y one step finer than x. Delta
 (`OPTIMIZE ... ZORDER BY`), Iceberg (sort or Z-order rewrite strategies) and Databricks' liquid
 clustering all apply this idea. Partitioning is the coarse version: `day=` directories prune
 whole partitions, but partitioning by a high-cardinality column creates the small-file problem.
@@ -489,7 +508,7 @@ partition by partition without a shuffle.
 
 Right panel: a streaming sink with 8 writer tasks commits 8 tiny files per checkpoint. After 60
 commits a full scan opens **480 files**; with `OPTIMIZE` every 10 commits it opens **3** (and
-never more than about 75). Each file costs at least one GET (Parquet readers usually fetch the
+never more than 82, just before an `OPTIMIZE`: 2 compacted files + 10 commits x 8). Each file costs at least one GET (Parquet readers usually fetch the
 footer, then the column chunks they need), a planning entry and log metadata; object-store
 requests take tens of milliseconds to first byte, so a million 1 MB files scan far slower than a
 thousand 1 GB files holding the same bytes.
@@ -518,16 +537,18 @@ that never happened. **Event time** is when the event happened (stamped by the p
 `make_stream()` uses a 50 ms base, exponential jitter with a 200 ms mean, and 2% of clients
 offline for 2-15 s.
 
-![Event time vs processing time](images/event_vs_processing_time.png)
+![Event time vs processing time](images/event_vs_processing_time.svg)
 
 **What to look at:** left, each dot is (event time, arrival time); with no delay all dots would
 sit on the dashed diagonal. The dense band is the normal delay; the scattered dots far above are
 stragglers. The red line is a 2 s watermark (section 9): dots left of it at a given processing
 time arrived after the watermark had declared their time complete. Right, delays on a log scale:
-**p50 = 195 ms, p99 = 10,189 ms** (interpolated percentiles; `stream.py` prints 10,486 ms with a
-nearest-rank index on the same 3,000 delays), a 50x gap, and the tail is what every completeness
-decision is about. **1,341 of 3,000 events (45%)** arrive after an event with a newer timestamp:
-out-of-order is the normal case.
+**p50 = 195 ms, p99 = 10,189 ms** (p99: 99% of the delays are at or below it), a 50x gap, and the
+tail is what every completeness decision is about. `./run stream_processing/stream` prints 10,486 ms
+for the same 3,000 delays: when a percentile falls between two neighbouring values, one rule picks
+one of them and the other takes a point in between, and only 30 delays lie above the p99, so
+neighbours are far apart there. **2,006 of 3,000 events (67%)** arrive after an event with a newer
+timestamp: out-of-order is the normal case.
 
 `processing_time_windows()` buckets by arrival: **38 of 38** five-second windows get the wrong
 count (a negative control in the check). Processing time is right only for metrics about the
@@ -538,11 +559,11 @@ old events (see [`../replication/`](../replication/) on clocks).
 ## 8. Windows: tumbling, sliding, session
 
 An unbounded stream has no end at which to aggregate; windows cut it along event time.
-`TumblingWindows.assign(t)` returns `[(t - t % size, ...)]`; `SlidingWindows` returns the
-size/slide windows covering `t`; `SessionWindows` returns a proto-window `[t, t + gap)` and the
-operator merges overlapping ones per key.
+`TumblingWindows(size).assign(t)` returns the one window that starts at `t - t % size`;
+`SlidingWindows` returns the size/slide windows covering `t`; `SessionWindows` returns a
+proto-window `[t, t + gap)` and the operator merges overlapping ones per key.
 
-![Tumbling, sliding and session windows](images/windows.png)
+![Tumbling, sliding and session windows](images/windows.svg)
 
 **What to look at:** the same 56 events of one key, windowed three ways by `batch_windows()`.
 Tumbling 5 s windows partition time. Sliding 10 s windows every 5 s overlap, so every event is in
@@ -570,7 +591,9 @@ A **watermark** $W$ asserts "no more events with event time $< W$ are expected".
 $[s, e)$ fires its on-time result once $W \ge e$. If producers write in time order per partition
 (CDC, server logs), the minimum over partitions of the last timestamp is a *perfect* watermark;
 with untrusted clients it is a *heuristic*, and some data arrives behind it. The usual heuristic
-(Flink's `forBoundedOutOfOrderness`, and this module):
+(Flink's `forBoundedOutOfOrderness`, and this module) waits a fixed time $D$ for late events. If the
+newest event so far is from 14.0 s and $D$ = 2 s, then $W$ = 12.0 s: the window [5, 10) can close
+and [10, 15) cannot. In general:
 
 ```math
 W = \max(\text{event time seen so far}) - D
@@ -581,7 +604,7 @@ the minimum** of its inputs' watermarks (`interval_join` and `temporal_join` use
 `min(max_seen) - D`). So **one idle partition stalls every window of the job**; engines add an
 *idleness timeout*. That is the most common "my Flink job stopped emitting" incident.
 
-![Watermark delay: completeness vs latency](images/watermark_tradeoff.png)
+![Watermark delay: completeness vs latency](images/watermark_tradeoff.svg)
 
 **What to look at:** share of events included in their window's on-time result vs how long after
 the window's end it was emitted, 15,000 events per profile, 5 s windows. *Datacenter* (jitter
@@ -600,19 +623,19 @@ The Dataflow model (Akidau et al., VLDB 2015) asks **what** is computed, **where
 (windows), **when** in processing time results are emitted (watermarks, triggers) and **how**
 refinements relate (accumulation). `WindowOperator.process`, abridged:
 
-```python
-targets = [w for w in self.windows.assign(ev.event_time) if w[1] + self.lateness > self.wm]
-if not targets:
-    self.side_output.append(ev)           # too late: every window it belongs to is gone
-for w in targets:
-    acc = self.state[ev.key].setdefault(w, [0, 0])
-    acc[0] += 1
-    acc[1] += ev.value
-    if w[1] <= self.wm:                   # window already complete: late firing
-        self._emit("late", ev.key, w, ev.arrival)
-    elif early_every and now - last_emit >= early_every:
-        self._emit("early", ev.key, w, ev.arrival)
-self.advance_watermark(ev.event_time - self.max_delay, ev.arrival)   # fires and purges
+```cpp
+std::vector<Window> targets = windows.merging() ? _merge_session(ev) : windows.assign(ev.event_time);
+std::erase_if(targets, [&](const Window& w) { return !live(w); });  // live: w.end + lateness > watermark
+if (targets.empty()) side_output.push_back(ev);  // too late: every window it belongs to is gone
+for (const Window& w : targets) {
+    Acc& acc = state[ev.key][w];
+    acc.count += 1;
+    acc.sum += ev.value;
+    if (w.end <= watermark) emit(Firing::Late, ev.key, w, ev.arrival);  // window already complete
+    else if (early_every && ev.arrival - last_emission(ev.key, w) >= *early_every)
+        emit(Firing::Early, ev.key, w, ev.arrival);
+}
+advance_watermark(ev.event_time - max_delay, ev.arrival);  // fires and purges
 ```
 
 **On-time** firing when $W \ge e$; **early** speculative firings; **late** firings for events
@@ -631,16 +654,20 @@ combinations of $D$, $L$ and window type: the side output matches **event for ev
   side output: [6.0] s                   <- arrived at 25.0 s, after W passed 10 + 5 s
 ```
 
-![Late events vs allowed lateness](images/late_vs_lateness.png)
+![Late events vs allowed lateness](images/late_vs_lateness.svg)
 
 **What to look at:** left, share of 15,000 mobile events sent to the side output: **3.31%** with a
 0.5 s watermark and no lateness, 0.66% with $L$ = 10 s, zero at 15 s (the longest delay here is
 15.4 s). Right, the price: peak windows in state grow linearly with $D + L$, from **6** (3 keys x
-2 open 1 s windows) to **66** at $L$ = 20 s, matching
+2 open 1 s windows) to **66** at $L$ = 20 s. Why: a window that ends at $e$ is kept until event time
+reaches $e + D + L$. So at any moment the ends of the kept windows lie within a span of
+$\text{size} + D + L$, and a new window ends every slide:
 
 ```math
-\text{open windows per key} \approx \frac{D + L}{\text{slide}} + \frac{\text{size}}{\text{slide}} \quad\Rightarrow\quad 3 \times (20.5 + 1) \approx 64
+\text{open windows per key} \approx \frac{D + L}{\text{slide}} + \frac{\text{size}}{\text{slide}} = \frac{20.5}{1} + \frac{1}{1} = 21.5
 ```
+
+A window is kept or not, so round up: 22 per key, and 3 x 22 = **66**, the measured peak.
 
 With 10 million keys at 32 bytes per window, that is $10^7 \times 2 \times 32$ B = 640 MB at
 $L = 0$ vs $10^7 \times 22 \times 32$ B ≈ 7 GB at $L$ = 20 s.
@@ -661,8 +688,8 @@ Every useful streaming operator is stateful: window accumulators, join buffers, 
 sometimes larger than RAM, snapshotted, and redistributable when parallelism changes.
 
 **Keyed state.** `keyBy(user_id)` partitions the stream exactly like a MapReduce shuffle, so each
-operator instance owns its keys' state with no locks (`route(key, n_ops)` and `self.ops[o]` in
-`checkpoint.py`). The cost: a shuffle before every keyed operator, and hot keys become
+operator instance owns its keys' state with no locks (`route(key, n_ops)` and `ops[op]` in
+`checkpoint.hpp`). The cost: a shuffle before every keyed operator, and hot keys become
 *permanent* hotspots.
 
 | Backend | How it works | Pros | Cons | Use when |
@@ -726,22 +753,21 @@ sequenceDiagram
 4. On failure: restore all state from the last complete checkpoint, rewind sources to its
    offsets, abort open transactions, replay.
 
-```python
-# checkpoint.py, Job._operator: barrier n arrived on input p
-self.op_barriers[o].add(p)
-if len(self.op_barriers[o]) < self.P:
-    return                                     # _enabled() stops reading input p while aligning
-self.snapshots[msg.ckpt]["ops"][o] = {k: list(v) for k, v in self.ops[o].items()}
-self.op_barriers[o] = set()
-self.out[o].append(Msg("barrier", ckpt=msg.ckpt))
-self._ack(f"op{o}")
+```cpp
+// checkpoint.hpp, Pipeline::step_operator: barrier n arrived on input p (tracing left out)
+op_barriers[op].insert(p);
+if (static_cast<int>(op_barriers[op].size()) < n_sources) return;  // ready() stops reading input p while aligning
+checkpoints[n].ops[op] = ops[op];
+op_barriers[op].clear();
+out[op].push_back(Barrier{n});
+ack(n);
 ```
 
 **Exactly-once state is not exactly-once output.** After a restore the operator re-emits
 everything produced since the checkpoint. A **transactional sink** (two-phase commit: Kafka
 transactions read with `read_committed`, staged files committed to a lakehouse table with a `txn`
 id, section 6) publishes epoch $n$ only when checkpoint $n$ completes, at the cost of **output
-latency = checkpoint interval**. An **idempotent sink** upserts by key (`upserts[(key, count)] = sum` here, `INSERT
+latency = checkpoint interval**. An **idempotent sink** upserts by key (`upserts[{key, count}] = sum` here, `INSERT
 ... ON CONFLICT DO UPDATE`), low latency but only for deterministic outputs. A **direct append**
 sink duplicates every replay: at-least-once, whatever the marketing says. One trap with a Kafka
 transactional sink: pre-committed transactions wait for the checkpoint to complete, and if
@@ -750,7 +776,7 @@ that epoch's output is lost (the broker caps the timeout with `transaction.max.t
 minutes by default), so size the timeout above your worst restart time
 ([`../messaging/`](../messaging/README.md#11-kafka-transactions-exactly-once-read-process-write) section 11).
 
-![Exactly-once requires aligned snapshots and a cooperating sink](images/exactly_once.png)
+![Exactly-once requires aligned snapshots and a cooperating sink](images/exactly_once.svg)
 
 **What to look at:** 20 runs per bar with 1 or 2 crashes at random steps on a 450-record log.
 Aligned barriers + transactional or idempotent sink: **0%** wrong. Without alignment (the
@@ -760,7 +786,7 @@ offsets say were unread, and they are counted twice after replay): **90%** wrong
 snapshots, replayable source *and* sink. (The check: 15 runs each, 22 restores, about 84 records
 replayed per run; 0/15 wrong for the good variants, 13/15 and 15/15 for the broken ones.)
 
-![Checkpoint interval vs recovery work and overhead](images/checkpoint_interval.png)
+![Checkpoint interval vs recovery work and overhead](images/checkpoint_interval.svg)
 
 **What to look at:** a 900-record log, 12 crashes per point. A checkpoint every 320 records means
 **176 records replayed per crash** and 3.3 checkpoints per 1,000 records; every 40 records,
@@ -776,7 +802,11 @@ same floor is set by alignment time under backpressure (section 14).
 T_{\text{recover}} \approx T_{\text{detect}} + T_{\text{restart}} + \frac{\text{state}}{\text{restore bandwidth}} + \frac{\lambda \cdot (\tfrac{I}{2} + T_{\text{down}})}{C - \lambda}
 ```
 
-with interval $I$, input rate $\lambda$, capacity $C$ and outage $T_{\text{down}}$. At 100k
+with interval $I$, input rate $\lambda$, capacity $C$ and outage $T_{\text{down}}$ (detect, restart and
+restore). The last term is the catch-up: work to redo divided by the speed at which it shrinks. The
+crash falls anywhere between two checkpoints, so on average half an interval ($I/2$) must be read
+again, plus everything that arrived during the outage. New events keep arriving during the catch-up,
+so only $C - \lambda$ of the capacity reduces the backlog. At 100k
 events/s, $C$ = 150k/s, $I$ = 60 s, 30 s to detect and restart and 200 GB restored at 1 GB/s
 (200 s): the backlog is $10^{5} \times (30 + 30 + 200) = 2.6 \times 10^{7}$ events, cleared at a
 50k/s surplus in **520 s**, about 13 minutes of stale results. Levers: **headroom** (at 110k
@@ -807,8 +837,10 @@ time, and the watermark says when buffered rows can go.
 | Lookup | the table's *current* value at processing time | none (query a store) | profile enrichment when the table rarely changes |
 | Changelog table | the table is a compacted CDC stream held in local state | the whole table, partitioned | Kafka Streams KStream-KTable |
 
-A buffered left row can still match only while $l.t + upper \ge W$, a right row only while
-$r.t - lower \ge W$, with $W$ the minimum of the two inputs' watermarks. The check joins
+With $W$ the minimum of the two inputs' watermarks, every future click has a time of at least $W$, and
+it must be at most $l.t + upper$ to match an impression $l$. So an impression is useless once
+$l.t + upper < W$, and is kept only while $l.t + upper \ge W$. The other side is the mirror image: a
+right row is kept only while $r.t - lower \ge W$. The check joins
 impressions with clicks 0-1,470 ms later under a 1 s bound: **7,949 pairs over 4 streams,
 identical to nested loops**, with at most **120 of 934** events buffered. State is rate x
 (window + $D$), not stream length.
@@ -829,14 +861,16 @@ restarts, replays a bigger backlog and crashes again. **Backpressure** makes a s
 its producers: Flink's **credit-based flow control** lets a sender transmit only as many buffers
 as the receiver has free, the pressure propagates hop by hop to the source, and the source simply
 reads the log more slowly, leaving the backlog in the log as durable, visible **consumer lag**.
-`checkpoint.py` does the same with bounded channels.
+`checkpoint.hpp` does the same with bounded channels.
 
-![Backpressure moves the backlog to the log](images/backpressure.png)
+![Backpressure moves the backlog to the log](images/backpressure.svg)
 
 **What to look at:** during the burst the unbounded queue (red) climbs at 500 events/s to
-**10,000** and needs 50 s to drain; with a 1,000-event buffer (blue) memory stays at **900** and
-the backlog shows up as log lag (dashed, peak **9,100**). Both process the same total, and the
-last burst event waits 10 s either way (Little's law: 10,000 / 1,000 per second). Backpressure
+**10,000**. After it 800 events/s still arrive, so only 1,000 - 800 = 200/s clear the backlog, and
+the queue needs 10,000 / 200 = 50 s to drain. With a 1,000-event buffer (blue) memory stays at
+**900** and the backlog shows up as log lag (dashed, peak **9,100**). Both process the same total,
+and the last burst event waits 10 s either way: 10,000 events are ahead of it, and 1,000 are served
+per second. Backpressure
 buys **bounded memory, no crash loop and a lag metric** to alert and autoscale on, not latency.
 
 Under backpressure, buffers are full and aligned barriers queue behind them: 2 s checkpoints take
@@ -921,7 +955,7 @@ or segment replacement; an append-only store double-counts every late firing in 
   shuffling, failures and slow machines.
 - **What they did:** the programming model of section 2 (map, partition, sort, reduce,
   combiners) and the fault tolerance of section 3: re-execution of failed tasks, re-execution of
-  completed map tasks on failed machines, atomic output renames, backup tasks. `mapreduce.py` is
+  completed map tasks on failed machines, atomic output renames, backup tasks. `mapreduce.hpp` is
   a toy version. The paper reports a 1 TB sort taking 44% longer with backup tasks disabled, and
   the production indexing system being rewritten as a sequence of MapReduce jobs.
 - **Trade-off / what it cost:** every intermediate result goes to disk; multi-stage and
@@ -1041,7 +1075,7 @@ or segment replacement; an append-only store double-counts every late firing in 
   serializable writes, time travel, `txn` ids for exactly-once streaming, data skipping and
   Z-order. Iceberg, started at Netflix and an Apache top-level project since 2020: immutable
   metadata files and manifests with per-file statistics, committed by swapping a catalog pointer,
-  with hidden partitioning. `lakehouse.py` implements the Delta commit path and the pointer swap.
+  with hidden partitioning. `lakehouse.hpp` implements the Delta commit path and the pointer swap.
 - **Trade-off / what it cost:** optimistic concurrency fails under same-partition contention;
   every table needs compaction, snapshot expiry and vacuum jobs; a commit costs round trips to
   the store, so the commit rate is bounded by store latency and writers must batch rows into
@@ -1088,10 +1122,11 @@ or segment replacement; an append-only store double-counts every late firing in 
   path (approximate, at-least-once is fine) from the billing path (exactly-once or batch
   reconciliation), instead of forcing one system to be both.
 - **Headroom is the hidden cost.** Catch-up after an outage takes
-  $\lambda T_{\text{down}} / (C - \lambda)$ (section 12), i.e. $T_{\text{down}} \cdot \rho/(1-\rho)$
-  at utilisation $\rho$: 2.3x the outage at 70% utilisation, 5.7x at 85%, so the same outage
-  clears 2.4x faster at 70%. Budget 30-50% headroom for any stream job with a recovery SLO, and say
-  so in the cost estimate.
+  $\lambda T_{\text{down}} / (C - \lambda)$ (section 12). Divide top and bottom by $C$ and write
+  $\rho = \lambda / C$ for the utilisation: $T_{\text{down}} \cdot \rho/(1-\rho)$. That is 2.3x the outage
+  at 70% utilisation and 5.7x at 85%, so the same outage clears 2.4x faster at 70%. Run any stream
+  job with a recovery SLO at 70% utilisation or below, i.e. with a capacity of at least 1 / 0.7 = 1.43
+  times the arrivals, and say so in the cost estimate.
 - **Logic changes are the real failure mode.** Machines fail rarely; deployments change logic
   weekly. A change to a windowing or keying rule needs a state migration or a replay. Design
   for replay from day one: long log retention or tiered storage, versioned output tables, a
@@ -1176,15 +1211,16 @@ Answer each one out loud in under two minutes, then open the answer.
    A combiner runs the reduction on the map side, so it needs an associative and commutative
    reduce (sum, count, max; mean carried as (sum, count); not median): each mapper then ships at
    most one record per key per reducer, 18,000 -> 1,327 shuffled records (93% less) here. The
-   partitioner must send every value of a key to one reducer: with a salted `hash()` two mappers
-   route a key differently and each reducer emits a partial result (the negative control: all
+   partitioner must send every value of a key to one reducer: with a hash that is salted per
+   process, two mappers route a key differently and each reducer emits a partial result (the negative control: all
    140 words wrong). Use CRC32/Murmur with fixed seeds.
 
    **Follow-up:** You need a median or a distinct count; can a combiner still help? — Not with
    raw values, but yes with mergeable summaries: a KLL or t-digest sketch for quantiles,
    HyperLogLog for distinct counts. Merging sketches is associative, so the combiner merges
-   them; you trade exactness for a bounded error (about 0.8% standard error for HyperLogLog with
-   16,384 registers).
+   them; you trade exactness for a bounded error. HyperLogLog's standard error is 1.04/√m for m
+   registers: 1.04 / 128 = 0.8% with m = 16,384, so about two estimates in three land within 0.8% of
+   the truth.
 
    </details>
 4. [Senior] How does MapReduce tolerate a worker dying after its map tasks completed?
@@ -1546,11 +1582,12 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 21. Exercises
 
-1. **Break the shuffle.** In `run_map_task` (`mapreduce.py`), replace `b.sort(...)` with `pass`.
-   Predict which checks fail and why (hint: `heapq.merge` assumes sorted runs and
-   `itertools.groupby` only groups adjacent keys, so reduce runs several times per word), and
-   what happens to the combiner's 93% saving. Then restore it and replace `stable_hash` with
-   Python's `hash()`: explain why nothing fails in one process, and why it would on a real cluster.
+1. **Break the shuffle.** In `run_map_task` (`mapreduce.hpp`), delete the `std::stable_sort` line.
+   Predict which checks fail and why (hint: `merge_runs` assumes sorted runs and `reduce_groups`
+   only groups neighbours with equal keys, so reduce runs several times per word), and what
+   happens to the combiner's 93% saving. Then restore it and let `stable_hash` return
+   `std::hash<std::string>{}(repr(key))`: explain why nothing fails in one process, and why it
+   could on a real cluster.
 
    <details><summary>Observed</summary>
 
@@ -1559,14 +1596,15 @@ Answer each one out loud in under two minutes, then open the answer.
    *adjacent* equal words within each unsorted map bucket), "worker deaths + flaky tasks: output
    unchanged", "inverted index == brute force", "reduce-side join == nested-loop join; broadcast
    join == nested-loop join" and "salting the 4 hottest keys: same rows, flatter reducers".
-   Every one shuffles through `run_map_task`. With `hash()` the check still passes because one
-   process uses one hash seed; on a cluster every worker has its own.
+   Every one shuffles through `run_map_task`. With `std::hash` the check still passes, because one
+   process has one hash function; on a cluster, machines with another standard library, or with a
+   salt per process, would send the same word to different reducers.
 
    </details>
 
-2. **Break the join cleanup.** In `interval_join` (`stream.py`), change the left-side retention
-   rule `l.event_time + upper >= wm` to `l.event_time >= wm`. Predict which pairs go missing and
-   what happens to the peak buffered count while the join check fails. State the correct
+2. **Break the join cleanup.** In `interval_join` (`stream.hpp`), change the condition that drops a
+   left event from `l.event_time + upper < wm` to `l.event_time < wm`. Predict which pairs go
+   missing and what happens to the peak buffered count while the join check fails. State the correct
    retention rule for both sides from section 13.
 
    <details><summary>Observed</summary>
@@ -1577,25 +1615,27 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-3. **Break the snapshot.** In `Job._source` (`checkpoint.py`), save `self.offsets[p] + 1` instead
-   of `self.offsets[p]` as the checkpoint offset. Predict what happens on replay and which checks
-   fail. (Expect the check to run for minutes, not seconds; explain why from `Job.run`'s stopping
-   rule.) Separately, make `Job._sink` publish rows at pre-commit time instead of staging them,
-   and explain why that changes nothing in this topology (who acks last?) but would duplicate
-   output with several parallel sink instances.
+3. **Break the snapshot.** In `Pipeline::step_source` (`checkpoint.hpp`), save `offsets[p] + 1`
+   instead of `offsets[p]` as the checkpoint offset. Predict what happens on replay and which checks
+   fail. (The check also needs three to four times as long; explain why from the stopping rule in
+   `Pipeline::run`.) Separately, make `Pipeline::step_sink` publish rows at pre-commit time instead
+   of staging them, and explain why that changes nothing in this topology (who acks last?) but would
+   duplicate output with several parallel sink instances.
 
    <details><summary>Observed</summary>
 
    Two checks fail: "aligned barriers + transactional sink: exactly-once after crashes" and
    "aligned barriers + idempotent sink: exactly-once after crashes", each in 15/15 runs: one
    record per partition per checkpoint is never re-read after a restore. "no crash" still
-   passes, but slowly: `Job.run` stops only when the last checkpoint's offsets equal the log
+   passes, but slowly: `Pipeline::run` stops only when the last checkpoint's offsets equal the log
    lengths, which `+ 1` makes impossible, so every run checkpoints until `max_steps` (18,083
-   checkpoints in the no-crash run; the whole check took 122 s instead of ~6 s).
+   checkpoints in the no-crash run; the whole check took 2.4 s of CPU time instead of 0.7 s).
+   Publishing at pre-commit time fails no check: the only sink is the last task to ack, so its
+   pre-commit and the completion of the checkpoint are the same moment.
 
    </details>
 
-4. **Break the commit.** In `Transaction.conflict_with` (`lakehouse.py`), delete the
+4. **Break the commit.** In `Transaction::conflict_with` (`lakehouse.hpp`), delete the
    `ConcurrentDeleteRead` and `ConcurrentDeleteDelete` rules. Predict which section-6 checks fail.
    Why are two racing UPDATEs of one partition still caught (which rule fires first?), and which
    race now slips through? Why does the "snapshot reads stay consistent" check still pass?
@@ -1617,12 +1657,12 @@ Answer each one out loud in under two minutes, then open the answer.
    Add a check with one input that goes silent. Success: without the timeout, **0** pairs are
    emitted after the silence starts; with it, the output equals nested loops for the non-idle
    period and each pair is emitted at most `idle_ms` + the join bound later than before.
-6. **Unaligned checkpoints.** In `checkpoint.py`, let a barrier overtake buffered records and
+6. **Unaligned checkpoints.** In `checkpoint.hpp`, let a barrier overtake buffered records and
    store those in-flight records in the snapshot (to be re-injected on restore). Success: the
    exactly-once lines of check section 4 still pass, and at a checkpoint interval of 5 records
    the replay per crash falls from the aligned floor of **51** (checkpoint-interval figure)
    to below **25**, towards the dotted interval/2 line.
-7. **Merge-on-read deletes.** Add a `DELETE ... WHERE id IN (...)` to `lakehouse.py` that writes
+7. **Merge-on-read deletes.** Add a `DELETE ... WHERE id IN (...)` to `lakehouse.hpp` that writes
    a deletion-vector action (file path + deleted row ids) instead of rewriting the file, make
    `table_rows` apply it, and make `optimize` purge it. Success: over 20 random delete sets the
    rows equal copy-on-write deletes; deleting 1 row from a 1,000-row file writes 1 row id instead
@@ -1643,7 +1683,7 @@ Answer each one out loud in under two minutes, then open the answer.
     only those (plus a periodic full snapshot). Success: recovery stays exactly-once (check
     section 4), and on a Zipf(1.0) stream over 10,000 keys the incremental snapshot holds about
     the distinct keys touched: **~75 / ~510 / ~2,800** keys for 100 / 1,000 / 10,000 records
-    between checkpoints, versus 10,000 for a full snapshot (13-130x smaller).
+    between checkpoints, versus 10,000 for a full snapshot (about 130x, 20x and 3.6x smaller).
 11. **Design: an ad click aggregator.** 1M clicks/s peak, per-ad counts per minute visible within
     30 s, billing-grade daily totals, dedup of retried clicks. Write a one-page design using the
     [`../principal/`](../principal/) templates: keys, windows, D and L, state estimate,

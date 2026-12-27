@@ -5,7 +5,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
-#include <variant>
+#include <utility>
 #include <vector>
 
 #include "common/fmt.hpp"
@@ -81,21 +81,30 @@ class Json {
     bool boolean() const;
     i64 integer() const;
     double number() const;
-    const std::string& str() const;
-    const List& items() const;
-    List& items();
-    const std::vector<Member>& members() const;
+    // On a temporary they return a copy, so `for (const Json& x : Json::parse(s).items())` is safe.
+    const std::string& str() const&;
+    std::string str() && { return std::as_const(*this).str(); }
+    const List& items() const&;
+    List& items() &;
+    List items() && { return std::as_const(*this).items(); }
+    const std::vector<Member>& members() const&;
+    std::vector<Member> members() && { return std::as_const(*this).members(); }
 
     /// Array element (negative counts from the end) or object member.
-    const Json& operator[](i64 i) const;
-    Json& operator[](i64 i);
-    const Json& operator[](int i) const { return (*this)[static_cast<i64>(i)]; }
-    Json& operator[](int i) { return (*this)[static_cast<i64>(i)]; }
-    const Json& at(std::string_view key) const;  ///< throws if missing
-    const Json& operator[](std::string_view key) const { return at(key); }
-    Json& operator[](std::string_view key);      ///< creates the member if missing
-    const Json& operator[](const char* key) const { return at(key); }
-    Json& operator[](const char* key) { return (*this)[std::string_view(key)]; }
+    const Json& operator[](i64 i) const&;
+    Json& operator[](i64 i) &;
+    Json operator[](i64 i) && { return std::as_const(*this)[i]; }
+    const Json& operator[](int i) const& { return (*this)[static_cast<i64>(i)]; }
+    Json& operator[](int i) & { return (*this)[static_cast<i64>(i)]; }
+    Json operator[](int i) && { return std::as_const(*this)[static_cast<i64>(i)]; }
+    const Json& at(std::string_view key) const&;  ///< throws if missing
+    Json at(std::string_view key) && { return std::as_const(*this).at(key); }
+    const Json& operator[](std::string_view key) const& { return at(key); }
+    Json& operator[](std::string_view key) &;     ///< creates the member if missing
+    Json operator[](std::string_view key) && { return std::as_const(*this).at(key); }
+    const Json& operator[](const char* key) const& { return at(key); }
+    Json& operator[](const char* key) & { return (*this)[std::string_view(key)]; }
+    Json operator[](const char* key) && { return std::as_const(*this).at(key); }
     bool contains(std::string_view key) const;
     Json get(std::string_view key) const { return get(key, Json()); }  ///< null if missing
     Json get(std::string_view key, Json other) const;

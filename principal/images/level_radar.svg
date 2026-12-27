@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-22.64 -1 618.37 537.79" width="824.49" height="717.05" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="29.47" y="23.48" width="560.26" height="475.52"/></clipPath>
+</defs>
+<rect x="-22.64" y="-1" width="618.37" height="537.79" fill="#ffffff"/>
+<circle cx="309.6" cy="268.72" r="49.84" fill="none" stroke="#cccccc" stroke-width="1"/>
+<circle cx="309.6" cy="268.72" r="99.69" fill="none" stroke="#cccccc" stroke-width="1"/>
+<circle cx="309.6" cy="268.72" r="149.53" fill="none" stroke="#cccccc" stroke-width="1"/>
+<circle cx="309.6" cy="268.72" r="199.38" fill="none" stroke="#777777" stroke-width="1"/>
+<path d="M309.6 69.34L426.51 175.48 503.98 313.08 374.48 403.44 244.72 403.44 115.22 313.08 153.72 144.41Z" fill="none" stroke="#C44E52" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="5.92 2.56"/>
+<path d="M309.6 268.72L309.6 69.34" fill="none" stroke="#cccccc" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M309.6 268.72L465.48 144.41" fill="none" stroke="#cccccc" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M309.6 268.72L503.98 313.08" fill="none" stroke="#cccccc" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M309.6 268.72L396.11 448.35" fill="none" stroke="#cccccc" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M309.6 268.72L223.09 448.35" fill="none" stroke="#cccccc" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M309.6 268.72L115.22 313.08" fill="none" stroke="#cccccc" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M309.6 268.72L153.72 144.41" fill="none" stroke="#cccccc" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M309.6 119.18L387.54 206.56 406.79 290.9 374.48 403.44 244.72 403.44 212.41 290.9 231.66 206.56Z" fill="none" stroke="#4C72B0" stroke-width="6.5" stroke-linejoin="round"/>
+<path d="M309.6 119.18L426.51 175.48 455.38 301.99 374.48 403.44 244.72 403.44 163.82 301.99 192.69 175.48Z" fill="none" stroke="#55A868" stroke-width="4.2" stroke-linejoin="round"/>
+<path d="M309.6 69.34L426.51 175.48 503.98 313.08 374.48 403.44 244.72 403.44 163.82 301.99 192.69 175.48Z" fill="none" stroke="#C44E52" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="309.6" y="39.96" font-size="12" fill="#1a1a1a" text-anchor="middle">Scope &amp;</text>
+<text x="309.6" y="54.36" font-size="12" fill="#1a1a1a" text-anchor="middle">requirements</text>
+<text x="475.22" y="139.88" font-size="12" fill="#1a1a1a">Handling ambiguity</text>
+<text x="516.13" y="319.09" font-size="12" fill="#1a1a1a">Trade-offs</text>
+<text x="401.51" y="468.58" font-size="12" fill="#1a1a1a">Technical depth</text>
+<text x="217.69" y="468.58" font-size="12" fill="#1a1a1a" text-anchor="end">Communication</text>
+<text x="103.07" y="311.89" font-size="12" fill="#1a1a1a" text-anchor="end">Drive /</text>
+<text x="103.07" y="326.29" font-size="12" fill="#1a1a1a" text-anchor="end">ownership of the clock</text>
+<text x="143.98" y="132.68" font-size="12" fill="#1a1a1a" text-anchor="end">Operability &amp;</text>
+<text x="143.98" y="147.08" font-size="12" fill="#1a1a1a" text-anchor="end">cost</text>
+<rect x="288.92" y="312.26" width="41.35" height="12.6" fill="white" rx="1.5" ry="1.5"/>
+<text x="309.6" y="321.26" font-size="10" fill="#555555" text-anchor="middle">1 rescue</text>
+<rect x="282.81" y="362.11" width="53.58" height="12.6" fill="white" rx="1.5" ry="1.5"/>
+<text x="309.6" y="371.11" font-size="10" fill="#555555" text-anchor="middle">2 prompted</text>
+<rect x="293.65" y="411.95" width="31.9" height="12.6" fill="white" rx="1.5" ry="1.5"/>
+<text x="309.6" y="420.95" font-size="10" fill="#555555" text-anchor="middle">3 solid</text>
+<rect x="284.2" y="461.79" width="50.79" height="12.6" fill="white" rx="1.5" ry="1.5"/>
+<text x="309.6" y="470.79" font-size="10" fill="#555555" text-anchor="middle">4 reframes</text>
+<text x="309.6" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">The bar per level on 7 signals (rubric in mock_interview.hpp)</text>
+<path d="M112.87 509.33L135.97 509.33" fill="none" stroke="#4C72B0" stroke-width="6.5" stroke-linejoin="round"/>
+<text x="142.57" y="512.3" font-size="11" fill="#1a1a1a">senior (minimum per signal)</text>
+<path d="M112.87 524.51L135.97 524.51" fill="none" stroke="#55A868" stroke-width="4.2" stroke-linejoin="round"/>
+<text x="142.57" y="527.48" font-size="11" fill="#1a1a1a">staff (minimum per signal)</text>
+<path d="M294.76 509.33L317.86 509.33" fill="none" stroke="#C44E52" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="324.46" y="512.3" font-size="11" fill="#1a1a1a">principal (minimum per signal)</text>
+<path d="M294.76 524.51L317.86 524.51" fill="none" stroke="#C44E52" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="5.92 2.56"/>
+<text x="324.46" y="527.48" font-size="11" fill="#1a1a1a">principal example: + any two more 4s</text>
+</svg>

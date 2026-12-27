@@ -5,7 +5,7 @@ system you designed or significantly changed". There is no problem to solve, so 
 grades the same signals as in a design round, but on evidence from your past: did you find the
 real problem, make the hard decision with alternatives, ship it safely, and can you prove the
 impact in numbers? Fill this in **before** the loop for two or three projects, then rehearse each
-against the clock with `python principal/mock_interview.py --deep-dive`.
+against the clock with `./run principal/mock_interview --deep-dive`.
 
 > **Your role:** <tech lead / main designer / one of N engineers> · **Team size:** <n> ·
 > **Duration:** <months> · **When:** <year> · **Still running?** yes / no / replaced by <x>

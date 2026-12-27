@@ -25,73 +25,81 @@ a check proves each error bound on real runs.
 
 ## Files
 
+Each header holds all the logic and is meant to be read; the program of the same name measures it.
+
 | File | What it teaches |
 |------|-----------------|
-| `hashing.py` | `splitmix64`, `hash64` (blake2b; deterministic, unlike Python's salted `hash()`), `hash_pair` + `kirsch_mitzenmacher` (k positions from two hashes), birthday bound, chi-square tests. |
-| `bloom.py` | `BloomFilter` (sizing, `expected_fpr`, `estimated_count`, `union`), `CountingBloomFilter`, `ScalableBloomFilter`, and `BrokenBloomFilter`, the negative control. |
-| `cuckoo.py` | `CuckooFilter`: 4-slot buckets, partial-key cuckoo hashing, eviction with a victim slot, deletes. |
-| `streams.py` | Zipf and adversarial streams plus exact counts: the ground truth for frequency sketches. |
-| `cms.py` | `CountMinSketch` (eps/delta sizing, conservative update, `merge`), `CountSketch`, multiply-shift rows, `CorrelatedRowsCMS` (the double-hashing pitfall). |
-| `heavy_hitters.py` | `MisraGries` (mergeable), `SpaceSaving` (O(1) stream-summary, per-item error bounds), `CountMinTopK`. |
-| `hll.py` | `HyperLogLog`: registers, raw / classic / Ertl estimators, merge, sparse mode, intersection. |
-| `sampling.py` | Algorithm R, Algorithm L (skips), A-Res weighted sampling, `merge_weighted`, `biased_sample` (negative control). |
-| `minhash.py` | `shingles`, `jaccard`, `MinHash`, `LSHIndex`, `candidate_probability`, `simhash`, `hamming`, synthetic near-duplicates. |
-| `sizing.py` | The interview calculator: bits per item, HLL precision, CMS dimensions, the 10^9-item memory table. |
-| `probabilistic_check.py` | 37 checks in ~11 s against brute force, formulas and guarantees, with negative controls (one hash for all k, identity hashing, arithmetic-mean HLL, biased reservoir, cuckoo delete hazard). |
-| `hll_visual.py` | A 16-register HyperLogLog step by step: hash bits, register, rho, estimate, duplicate, merge. |
-| `make_figures.py` → `images/` | Draws the nine figures from the module's own code (~60 s). |
+| `hashing.hpp`, `hashing.cpp` | `splitmix64`, `hash64` (BLAKE2b for text; the same on every run and machine, unlike `std::hash`), `hash_pair` + `kirsch_mitzenmacher` (k positions from two hashes), birthday bound, chi-square tests. |
+| `bloom.hpp`, `bloom.cpp` | `BloomFilter` (sizing, `expected_fpr`, `estimated_count`, `union_with`), `CountingBloomFilter`, `ScalableBloomFilter`, and `BrokenBloomFilter`, the negative control. |
+| `cuckoo.hpp`, `cuckoo.cpp` | `CuckooFilter`: 4-slot buckets, partial-key cuckoo hashing, eviction with a victim slot, deletes. |
+| `streams.hpp`, `streams.cpp` | Zipf and adversarial streams plus exact counts: the ground truth for frequency sketches. |
+| `cms.hpp`, `cms.cpp` | `CountMinSketch` (eps/delta sizing, conservative update, `merge`), `CountSketch`, multiply-shift rows, `CorrelatedRowsCMS` (the double-hashing pitfall). |
+| `heavy_hitters.hpp`, `heavy_hitters.cpp` | `MisraGries` (mergeable), `SpaceSaving` (O(1) stream-summary, per-item error bounds), `CountMinTopK`. |
+| `hll.hpp`, `hll.cpp` | `HyperLogLog`: registers, raw / classic / Ertl estimators, merge, sparse mode, intersection. |
+| `sampling.hpp`, `sampling.cpp` | Algorithm R, Algorithm L (skips), A-Res weighted sampling, `merge_weighted`, `biased_sample` (negative control). |
+| `minhash.hpp`, `minhash.cpp` | `shingles`, `jaccard`, `MinHash`, `LSHIndex`, `candidate_probability`, `simhash`, `hamming`, synthetic near-duplicates. |
+| `sizing.hpp`, `sizing.cpp` | The interview calculator: bits per item, HLL precision, CMS dimensions, the 10^9-item memory table. |
+| `probabilistic_check.cpp` | 37 checks in under a second against brute force, formulas and guarantees, with negative controls (one hash for all k, identity hashing, arithmetic-mean HLL, biased reservoir, cuckoo delete hazard). |
+| `hll_visual.cpp` | A 16-register HyperLogLog step by step: hash bits, register, rho, estimate, duplicate, merge. |
+| `make_figures.cpp` → `images/` | Draws the nine figures from the module's own code. |
 
 ### Suggested order
 
-1. Read sections 1–2. Run `python probabilistic/hashing.py` (~1 s): identity hashing on
-   structured keys is a disaster that a test with sequential keys never catches.
-2. Read sections 3–4, run `python probabilistic/bloom.py` (~7 s), then read `BloomFilter`.
-3. Read section 5 and run `python probabilistic/cuckoo.py` (~3 s).
-4. Read sections 6–7; run `python probabilistic/cms.py` (~11 s) and `heavy_hitters.py` (~4 s).
-5. Run `python probabilistic/hll_visual.py` (press Enter through a 16-register HLL), then
-   read section 8 and run `python probabilistic/hll.py` (~3 s).
-6. Read sections 9–10; run `sampling.py` and `minhash.py` (~1 s each).
-7. Run `python probabilistic/probabilistic_check.py` (~11 s): every claim so far, checked.
-8. Read sections 11–12 with `python probabilistic/sizing.py` open, then the case studies,
-   the principal lens, the interview questions (out loud) and the exercises.
+1. Read sections 1–2. Run `./run probabilistic/hashing`: identity hashing on structured keys is
+   a disaster that a test with sequential keys never catches.
+2. Read sections 3–4, run `./run probabilistic/bloom`, then read `BloomFilter`.
+3. Read section 5 and run `./run probabilistic/cuckoo`.
+4. Read sections 6–7; run `./run probabilistic/cms` and `./run probabilistic/heavy_hitters`.
+5. Run `./run probabilistic/hll_visual` (press Enter through a 16-register HLL), then read
+   section 8 and run `./run probabilistic/hll`.
+6. Read sections 9–10; run `./run probabilistic/sampling` and `./run probabilistic/minhash`.
+7. Run `./run probabilistic/probabilistic_check`: every claim so far, checked.
+8. Read sections 11–12 with `./run probabilistic/sizing` open, then the case studies, the
+   principal lens, the interview questions (out loud) and the exercises.
 
-To redraw the pictures: `python probabilistic/make_figures.py` (~60 s). Run everything from
-the repo root. Everything is deterministic: the numbers quoted below are what you will see.
+To redraw the pictures: `./run probabilistic/make_figures`. Run everything from the repo root.
+The first run of a program compiles it; after that each one takes about a second or less.
+Everything is deterministic: the numbers quoted below are what you will see.
 
 ---
 
 ## 1. Why approximate: the memory/accuracy trade
 
 **The problem.** A web crawler has fetched 10 billion URLs and must decide, for each newly
-discovered link, whether it has seen it before. An exact set of 10^10 URLs at ~80 bytes each
-is ~800 GB; even a hash table of 64-bit fingerprints at 50% load is ~150 GiB. A Bloom filter
-with a 1% false-positive rate needs 9.6 bits per URL, 11.2 GiB, and fits in one machine's
-RAM. The price: 1 in 100 genuinely new URLs is wrongly skipped as "seen", which for a crawler
-means a slightly lower coverage, a trade almost every crawler happily makes.
+discovered link, whether it has seen it before. An exact set of 10^10 URLs at ~80 bytes each is
+~800 GB; even a half-full hash table of 64-bit fingerprints is ~150 GiB (10^10 × 8 bytes / 0.5 =
+160 GB). A Bloom filter with a 1% false-positive rate needs 9.6 bits per URL, 11.2 GiB, and fits
+in one machine's RAM. The price: 1 in 100 genuinely new URLs is wrongly skipped as "seen", which
+for a crawler means a slightly lower coverage, a trade almost every crawler happily makes.
 
 That is the whole module in one example. Sketches give up **exactness** to gain **memory**
 (and with it speed, mergeability and the ability to run in a single pass over a stream).
-Four families cover nearly every interview question:
+Four families cover nearly every interview question. In the table, N is the number of events in
+the stream, and ε (epsilon) and δ (delta) are two small numbers that you choose: with ε = 0.1%
+and δ = 1%, an estimate is too high by at most 0.1% of all events, 99 times in 100. m and k count
+the counters or hashes that a sketch keeps. J is the similarity of two sets, from 0 to 1.
 
 | Question | Exact structure | Sketch | Error you accept |
 |---|---|---|---|
 | Is x in the set? (membership) | hash set | Bloom / cuckoo / XOR filter | false positives at rate p; never false negatives |
-| How many times did x occur? (frequency) | hash map of counters | Count-Min / Count sketch | overestimate ≤ εN w.p. 1−δ |
+| How many times did x occur? (frequency) | hash map of counters | Count-Min / Count sketch | too high by at most εN, with probability 1 − δ |
 | Which items occur most? (heavy hitters) | hash map + sort | Misra-Gries / Space-Saving | items above N/k always found; counts ± N/k |
 | How many distinct items? (cardinality) | hash set | HyperLogLog | relative std error 1.04/√m |
 | A fair sample of the stream | the whole stream | reservoir / A-Res | none (exact distribution), only sampling noise |
 | How similar are A and B? | the full sets | MinHash / SimHash (+ LSH) | ±√(J(1−J)/k) |
 | What is the p99? (quantiles) | all values, sorted | t-digest / DDSketch / KLL | rank or relative error ε ([`../observability/`](../observability/)) |
 
-Measured by `sizing.py` for 10^9 items:
+Computed by `./run probabilistic/sizing` for 10^9 items:
 
-![Memory for 10^9 items: exact vs sketch](images/memory.png)
+![Memory for 10^9 items: exact vs sketch](images/memory.svg)
 
 **What to look at:** the x-axis is logarithmic. Counting distinct items exactly costs
 14.9 GiB (64-bit hashes in a hash table at 50% load); a HyperLogLog with 0.81% error costs
 12.0 KiB, about **1.3 million** times less. Membership compresses far less: a 1% Bloom filter
 is 1.1 GiB, ~13× smaller than the fingerprint table, and nothing can beat the floor of
-$\log_2(1/p)$ bits per item (1.2 GiB at 0.1%). A Count-Min sketch with error ≤ 1,000 events out
+$\log_2(1/p)$ bits per item (1.2 GiB at 0.1%). The reason, roughly: one more bit per item can at
+best halve the chance that a stranger is mistaken for a member, so reaching 1 in 1,000 takes
+$\log_2 1000 \approx 10$ halvings, 10 bits. A Count-Min sketch with error ≤ 1,000 events out
 of 10^9 is 72.6 MiB vs 3.0 GiB for an exact map of 10^8 keys. MinHash still needs 477 GiB for
 a billion documents, which is why SimHash (7.5 GiB) exists.
 
@@ -118,20 +126,24 @@ sections 3–10 are derived under that assumption, so a weak hash silently voids
 
 **Three rules, each learned the hard way:**
 
-1. **Never use the language's built-in hash.** Python's `hash()` is salted per process for
-   `str` and `bytes` (`PYTHONHASHSEED`), so a Bloom filter written by one process is garbage
-   when read by another, and it is the *identity* for `int`. `hashing.py` uses blake2b for
-   strings and SplitMix64's finalizer for integers, both deterministic everywhere.
+1. **Never use the language's built-in hash.** The C++ standard only promises that `std::hash`
+   gives equal keys equal values during one run of one program. Every library computes it
+   differently, and some languages even salt theirs anew at every start. So a Bloom filter
+   written by one program can be garbage when another one reads it. And for integers `std::hash`
+   is usually the *identity* (GCC and Clang). `hashing.hpp` uses BLAKE2b for text and
+   SplitMix64's finalizer for integers, both the same everywhere.
 2. **Uniform on *your* keys, not on random keys.** Real keys are structured: sequential IDs,
-   multiples of a page size, URLs sharing a prefix. Measured by `python probabilistic/hashing.py`
-   (100,000 keys into 256 buckets; a good hash stays below the 0.1% critical value 331):
+   multiples of a page size, URLs sharing a prefix. `./run probabilistic/hashing` puts 100,000
+   keys into 256 buckets and computes the chi-square statistic: the sum of
+   (count − expected)² / expected over all buckets. A fair hash gives about 255, and more than
+   331 only once in 1,000 runs:
 
    | Hash | Keys | chi-square |
    |---|---|---|
-   | `hash(i)` (identity) | 0, 1, 2, ... | **0** (perfect, by luck of the keys) |
-   | `hash(i)` (identity) | 0, 256, 512, ... | **25,500,000** (every key in bucket 0) |
-   | `splitmix64(i)` | 0, 256, 512, ... | 283 |
-   | `hash64(f"user-{i}")` (blake2b) | strings | 253 |
+   | identity (`std::hash<int>` in GCC and Clang) | 0, 1, 2, ... | **0** (perfect, by luck of the keys) |
+   | identity | 0, 256, 512, ... | **25,500,000** (every key in bucket 0) |
+   | `splitmix64` | 0, 256, 512, ... | 283 |
+   | `hash64` (BLAKE2b) | "user-0", "user-1", ... | 253 |
 
    The identity hash passes a test with sequential keys and collapses on keys that share low
    bits. The check's negative control (`check_hashing`) keeps exactly this failure in view.
@@ -139,35 +151,44 @@ sections 3–10 are derived under that assumption, so a weak hash silently voids
    with the exact hash that built it; two HLLs built with different seeds cannot be merged.
    Changing the hash library in a deploy invalidates every persisted sketch (section 14).
 
-**SplitMix64**, the integer mixer used here, is three xor-shift-multiply rounds; each step is
-invertible, so it is a bijection on 64-bit integers (distinct keys never collide before the
-final `mod m`) and every output bit depends on every input bit.
+**SplitMix64**, the integer mixer used here, is two xor-shift-multiply rounds and a last
+xor-shift. Each step is invertible, so it is a bijection on 64-bit integers (distinct keys never
+collide before the final `mod m`), and every output bit depends on every input bit.
 
 **k hashes from two: Kirsch–Mitzenmacher.** A Bloom filter needs k independent positions.
 Computing k cryptographic hashes is slow; Kirsch and Mitzenmacher (2006) proved that
-$g_i(x) = h_1(x) + i \cdot h_2(x) \bmod m$ for $i = 0..k-1$ gives the same asymptotic false-positive
-rate. `hash_pair` gets both halves from one 128-bit blake2b call (strings) or two SplitMix
-rounds (integers). Two subtleties this module measured rather than assumed:
+$g_i(x) = (h_1(x) + i \cdot h_2(x)) \bmod m$ for $i = 0..k-1$ gives the same asymptotic
+false-positive rate. Here mod $m$ means the remainder after dividing by $m$: with $m = 10$,
+$h_1 = 3$ and $h_2 = 4$ the positions are 3, 7, 1 (from 11) and 5 (from 15). `hash_pair` gets both
+halves from one 128-bit BLAKE2b call (text) or two SplitMix rounds (integers). Three subtleties:
 
 - $h_2$ must be independent of $h_1$ *modulo m*. An earlier version of `hash_pair` derived
   $h_2$ by rotating $h_1$ by 32 bits (one mix instead of two). On an 11,028-bit filter the
   measured FPR rose from the 0.46% its fill ratio predicted to 0.62%, because $h_1 \bmod m$
-  and $h_2 \bmod m$ became linear functions of the same two 32-bit halves. The docstring of
+  and $h_2 \bmod m$ became linear functions of the same two 32-bit halves. The comment above
   `hash_pair` records it.
 - The trick is fine for Bloom filters but **wrong for Count-Min rows** (section 6): two items
   that agree on $(h_1 \bmod w, h_2 \bmod w)$, probability about $1/w^2$, collide in every row,
   and the min over rows stops protecting them.
+- $h_1 + i \cdot h_2$ does not fit in 64 bits. The sum wraps around at $2^{64}$, which leaves
+  another remainder than the formula, and than a reader written in a language with big integers:
+  it would probe other bits and miss keys that are there. `nth_position` reduces both hashes
+  modulo $m$ before it adds them.
 
-**The birthday bound.** If you replace keys by $b$-bit fingerprints, two of $n$ keys collide
-with probability $1 - e^{-n^2/2^{b+1}}$. From `hashing.py`: with 32-bit fingerprints, 100,000
-keys already collide with probability 0.688; with 64-bit fingerprints, a billion keys collide
-with probability 0.0267. That is why "store 64-bit hashes instead of URLs" is a reasonable
-exact-ish dedupe up to ~10^9 items and not beyond: at 10^10 keys, $n^2/2^{65} \approx 2.7$,
-and a collision has probability $1 - e^{-2.7} = 93\%$.
+**The birthday bound.** Replace keys by $b$-bit fingerprints: how likely is it that two of the $n$
+keys collide? There are about $n^2/2$ pairs of keys, and each pair collides with probability
+$2^{-b}$. The chance that no pair collides is about $e^{-(n^2/2) \cdot 2^{-b}}$, so a collision has
+probability about $1 - e^{-n^2/2^{b+1}}$. The classic example: 23 people make 253 pairs, and
+$1 - e^{-253/365} = 0.50$, so two of them share a birthday half of the time. From
+`./run probabilistic/hashing`: with 32-bit fingerprints, 100,000 keys already collide with
+probability 0.688; with 64-bit fingerprints, a billion keys collide with probability 0.0267. So
+"store 64-bit hashes instead of URLs" is an almost exact dedupe. Up to ~10^9 items you probably
+see no collision at all. At 10^10 expect about $n^2/2^{65} \approx 2.7$ of them: three URLs in ten
+billion are wrongly skipped, which is fine for a crawler and not for payments.
 
 **Adversarial keys.** If users choose the keys (URLs, headers), a fast hash with a public
 seed invites hash flooding: crafted keys that all hit the same bits or cells. Use a keyed
-hash (SipHash, or blake2b with a secret key); SplitMix64 is for trusted keys.
+hash (SipHash, or BLAKE2b with a secret key); SplitMix64 is for trusted keys.
 
 ## 3. Bloom filters
 
@@ -181,16 +202,14 @@ All three need a cheap, in-memory "definitely not here" test.
 at positions $g_1(x), \dots, g_k(x)$. To query $x$, check those $k$ bits: if any is 0, $x$
 was **definitely never added**; if all are 1, $x$ was **probably** added.
 
-```python
-# bloom.py
-def might_contain(self, item) -> bool:
-    bits, m = self.bits, self.m
-    h1, h2 = hash_pair(item, self.seed)
-    for i in range(self.k):
-        p = (h1 + i * h2) % m
-        if not bits[p >> 3] & (1 << (p & 7)):
-            return False  # one clear bit is proof of absence
-    return True
+```cpp
+// bloom.hpp, class BloomFilter; nth_position(h, i, m) is (h1 + i*h2) mod m
+bool might_contain(Key item) const {
+    const HashPair h = hash_pair(item, seed);
+    for (int i = 0; i < k; ++i)
+        if (!bit(nth_position(h, i, m))) return false;  // one clear bit is proof of absence
+    return true;
+}
 ```
 
 There are never false negatives: an added item set its own bits, and bits are never cleared.
@@ -203,25 +222,37 @@ still 0 with probability
 \left(1 - \frac{1}{m}\right)^{kn} \approx e^{-kn/m}
 ```
 
-A query for a new item checks $k$ (approximately independent) bits; all are 1 with probability
+For example, after 1,000 bit-sets in 1,000 bits: $0.999^{1000} = 0.3677$ and $e^{-1} = 0.3679$.
+(It works because $\ln(1 - x) \approx -x$ for a small $x$.) A query for a new item checks $k$
+(approximately independent) bits; all are 1 with probability
 
 ```math
 p = \left(1 - e^{-kn/m}\right)^{k}
 ```
 
 **The optimal k.** Too few hashes and each query checks too few bits; too many and the array
-fills up. Writing $p = \exp\left(k \ln(1 - e^{-kn/m})\right)$ and minimising over $k$ gives
-$e^{-kn/m} = 1/2$: the best filter is **half full**, with
+fills up. To find the best point, call $u = e^{-kn/m}$ the share of bits that are still 0. Then
+$k = -\frac{m}{n} \ln u$, and
+
+```math
+\ln p = k \ln(1 - u) = -\frac{m}{n} \cdot \ln u \cdot \ln(1 - u)
+```
+
+Swapping $u$ and $1 - u$ changes nothing, and the product $\ln u \cdot \ln(1 - u)$ falls to 0 at
+both ends, so it is largest, and $p$ smallest, in the middle: $u = 1/2$. The best filter is **half
+full**, with
 
 ```math
 k^{*} = \frac{m}{n}\ln 2, \qquad p = 2^{-k^{*}} = 0.6185^{\,m/n}, \qquad \frac{m}{n} = \frac{-\ln p}{(\ln 2)^2} = 1.44 \log_2\frac{1}{p}
 ```
 
-**Sizing, worked.** 10^9 URLs at $p = 1\%$: $m/n = -\ln(0.01)/0.4805 = 9.59$ bits per item,
+(The numbers are $0.6185 = 2^{-\ln 2}$, $1.44 = 1/\ln 2$ and, below, $0.4805 = (\ln 2)^2$.)
+
+**Sizing, worked.** 10^9 URLs at $p = 0.01$: $m/n = -\ln(0.01)/0.4805 = 9.59$ bits per item,
 $k = 9.59 \times 0.693 = 6.6 \to 7$ hashes, $m = 9.59 \times 10^9$ bits = 1.12 GiB. Each
 additional 4.8 bits per item divides the FPR by 10. The item size does not matter: a Bloom
 filter of 2 KB documents costs the same as one of 8-byte IDs. Measured by
-`python probabilistic/bloom.py` (20,000 keys inserted, 100,000 never-inserted keys queried):
+`./run probabilistic/bloom` (20,000 keys inserted, 100,000 never-inserted keys queried):
 
 | target | m (bits) | k | predicted FPR | measured FPR | n estimated from fill ratio |
 |---|---|---|---|---|---|
@@ -234,18 +265,18 @@ you can invert it, $n \approx -\frac{m}{k}\ln(1 - X/m)$, and estimate how many d
 filter holds (`estimated_count`). Monitoring that number, or the fill ratio itself, tells
 you when a filter is overfull long before users notice false positives.
 
-![Bloom filter false-positive rate](images/bloom_fpr.png)
+![Bloom filter false-positive rate](images/bloom_fpr.svg)
 
 **What to look at:** on the left, measured points (dots) sit on the formula (line) from 40%
 FPR at 2 bits per item down to 0.005% at 20 bits per item: a straight line on a log axis,
 the exponential decay $0.6185^{m/n}$. The red squares are the negative control,
 `BrokenBloomFilter`, whose loop forgot to vary the hash so all $k$ positions coincide: at 10
 bits per item it measures 9.65% instead of 0.88%, because it is really a $k = 1$ filter
-($1 - e^{-n/m} = 9.5\%$), and it still has zero false negatives, so every functional test
+($1 - e^{-n/m} = 0.095$), and it still has zero false negatives, so every functional test
 passes. On the right, at a fixed 10 bits per item, the FPR is 9.65% with $k = 1$, bottoms out
-around 0.85% for $k = 6$–8 (formula optimum $k = 6.9$) and climbs back to 2.29% at $k = 15$
-as the array fills up. The minimum is flat: $k = 5$ or 9 cost only ~10% more FPR, so round
-$k$ down if hashing is expensive.
+at 0.85–0.93% for $k = 6$–8 (formula optimum $k = 6.9$) and climbs back to 2.29% at $k = 15$
+as the array fills up. The minimum is flat: by the formula $k = 5$ gives 0.94% and $k = 9$ gives
+0.91%, against 0.82% at $k = 7$. So round $k$ down if hashing is expensive.
 
 **Where it sits in a system.** The pattern is always the same: a small in-memory filter in
 front of an expensive lookup, answering "no" for free and passing "maybe" through.
@@ -297,17 +328,20 @@ so the chain's **expected** FPR is at most
 1 - \prod_i (1 - p_i) \;\le\; \sum_{i \ge 0} p_0 r^i = \frac{p_0}{1 - r}
 ```
 
+This uses two facts. The chance that at least one filter errs is at most the sum of their
+chances. And $1 + r + r^2 + \dots = 1/(1 - r)$; for $r = 1/2$ that is $1 + 1/2 + 1/4 + \dots = 2$.
+
 With $r = 1/2$ and $p_0 = p/2$, the *expected* FPR never exceeds the target $p$, and the number
 of filters grows only logarithmically. Two details make that bound honest. First, the
-textbook sizing assumes the real-valued $k^* = (m/n)\ln 2$; rounding it (6.64 → 7) puts each
+textbook sizing assumes the real-valued $k^{\ast} = (m/n)\ln 2$; rounding it (6.64 → 7) puts each
 sub-filter slightly above its target, so `parameters_meeting` grows $m$ until
-`expected_fpr(capacity, m, k)` with the *integer* $k$ is at most $p_i$, and `fpr_bound`
+`expected_fpr(capacity, {m, k})` with the *integer* $k$ is at most $p_i$, and `fpr_bound`
 combines those at-capacity values as $1 - \prod_i(1 - p_i)$. Second, it bounds an
 expectation, not a measurement: one set of hashes can fill a small sub-filter more than
-average, and a finite query set adds sampling
-noise of about $\sqrt{p/q}$ for $q$ queries (the classic formula itself slightly
+average, and a finite query set adds sampling noise: the average of $q$ yes/no answers spreads by
+$\sqrt{p(1 - p)/q} \approx \sqrt{p/q}$ (the classic formula itself slightly
 *underestimates* the FPR of small filters; Bose et al. 2008). Measured by
-`python probabilistic/bloom.py`: starting at capacity 1,000 with $p = 1\%$, 50,000 adds produce
+`./run probabilistic/bloom`: starting at capacity 1,000 with $p = 0.01$, 50,000 adds produce
 6 filters ($k = 8 \dots 13$), 130.4 KiB, an expected-FPR bound of 0.978% and a measured FPR
 of 0.950% over 30,000 queries. The check (capacity 125, 5,000 adds) measures **1.085%**
 against the same 0.978% bound: its 1,380-bit first filter happened to fill to an implied
@@ -335,22 +369,21 @@ each. Each item has two candidate buckets:
 i_1 = h(x) \bmod B, \qquad i_2 = \left(i_1 \oplus h(\text{fp}(x))\right) \bmod B
 ```
 
-The XOR is the clever part (*partial-key cuckoo hashing*): because $i_1 = i_2 \oplus h(\text{fp})$
-as well ($B$ is a power of two), you can compute the *other* bucket of any stored fingerprint
-without knowing the original item. That is what makes eviction possible:
+The XOR is the clever part (*partial-key cuckoo hashing*). Doing it twice brings you back:
+0101 ⊕ 0011 = 0110, and 0110 ⊕ 0011 = 0101 again. So $i_1 = i_2 \oplus h(\text{fp})$ as well ($B$ is
+a power of two), and you can compute the *other* bucket of any stored fingerprint without
+knowing the original item. That is what makes eviction possible:
 
-```python
-# cuckoo.py, CuckooFilter.insert (after both buckets turned out to be full)
-i = self.rng.choice((i1, i2))
-for _ in range(self.max_kicks):
-    slot = self.rng.randrange(self.b)
-    fp, self.buckets[i][slot] = self.buckets[i][slot], fp   # evict a resident
-    i = self._alt_index(i, fp)                              # its other bucket
-    if len(self.buckets[i]) < self.b:
-        self.buckets[i].append(fp)
-        self.count += 1
-        return True
-self.victim = (i, fp)  # still findable by lookups, so no false negative
+```cpp
+// cuckoo.hpp, CuckooFilter::insert (after both buckets turned out to be full)
+u64 i = rng.choice(std::array{i1, i2});
+for (int kick = 0; kick < max_kicks; ++kick) {
+    std::swap(fp, buckets[i][rng.randrange(b)]);  // evict a resident
+    i = other_bucket(i, fp);                      // it moves to its other bucket
+    if (put(i, fp)) return true;
+}
+victim = Victim{i, fp};  // still findable by lookups, so no false negative
+return false;
 ```
 
 A lookup reads exactly two buckets (two cache lines) whatever the FPR; a delete removes one
@@ -359,13 +392,14 @@ after 500 kicks, the last evicted fingerprint has nowhere to go, and dropping it
 a false negative for an item that was successfully inserted earlier.
 
 **FPR.** A query compares its fingerprint with at most $2b$ stored ones, each matching with
-probability $2^{-f}$:
+probability $2^{-f}$. With 12-bit fingerprints and $b = 4$ that is 8 chances of 1 in 4,096, which
+add up to about 8 in 4,096 = 0.195%. In general:
 
 ```math
-p \le 1 - (1 - 2^{-f})^{2b} \approx \frac{2b}{2^f}, \qquad f \ge \log_2\frac{2b}{p}, \qquad \text{bits per item} = \frac{f}{\alpha}
+p \le 1 - (1 - 2^{-f})^{2b} \approx \frac{2b}{2^f}, \qquad f \ge \log_2\frac{2b}{p}, \qquad \text{bits per item} = \frac{f}{\text{load}}
 ```
 
-where $\alpha$ is the load factor. From `python probabilistic/cuckoo.py` (16,384 buckets × 4
+where the load is the share of slots in use. From `./run probabilistic/cuckoo` (16,384 buckets × 4
 slots × 12-bit fingerprints = 96 KiB): the first failed insert came after 63,381 items, a
 **load factor of 96.7%**; the measured FPR was 0.174% against the bound 0.195%; that is 12.41
 bits per item. Bucket size is what makes high load possible: the first failure came at
@@ -373,17 +407,26 @@ bits per item. Bucket size is what makes high load possible: the first failure c
 the sweet spot: 8 load fuller but double the fingerprints compared per query, costing one
 more bit of $f$.
 
-![Bits per item vs target FPR](images/space_per_item.png)
+![Bits per item vs target FPR](images/space_per_item.svg)
 
 **What to look at:** the black line is the floor, $\log_2(1/p)$ bits per item, below which no
 approximate-membership structure can go. Bloom (blue) is a constant 44% above it
-($1/\ln 2 = 1.44$). Cuckoo (green) pays a constant ~3 bits for its $2b = 8$ comparisons and
-its 95.5% load, so it is worse than Bloom for loose filters (7.33 vs 4.79 bits at 10%) and
-better for tight ones (13.61 vs 14.38 bits at 0.1%; 24.08 vs 28.76 at 0.0001%). The lines
-cross around $p \approx 0.3\%$. The paper's often-quoted "cuckoo beats Bloom below 3%" assumes
-**semi-sorted buckets** (sorting each bucket's fingerprints and encoding their 4-bit prefixes
-saves one bit per item, at a cost in insert speed): $(\log_2(1/p) + 2)/0.955 < 1.44\log_2(1/p)$
-holds below $p \approx 2.5\%$. This module's plain buckets cross an order of magnitude lower.
+($1/\ln 2 = 1.44$). Cuckoo (green) pays a constant ~3 bits for its $2b = 8$ comparisons, plus its
+95.5% load, and it climbs in steps because a fingerprint is a whole number of bits. So it is worse
+than Bloom for loose filters (7.33 vs 4.79 bits at 10%) and better for tight ones (13.61 vs 14.38
+bits at 0.1%; 24.08 vs 28.76 at 0.0001%). Where do they cross? Without the rounding,
+$(\log_2(1/p) + 3)/0.955 = 1.4427 \log_2(1/p)$ gives
+$\log_2(1/p) = 3/(1.4427 \cdot 0.955 - 1) = 7.9$, so $p$ is about 0.4%. With whole-bit
+fingerprints the two take turns from there down to 0.09% (shaded; at 0.3% Bloom is still smaller,
+12.09 vs 12.57 bits), and below 0.09% cuckoo always wins.
+
+The paper's often-quoted "cuckoo beats Bloom below 3%" assumes **semi-sorted buckets**: sort the
+four fingerprints of a bucket and encode their 4-bit prefixes together. Four *sorted* 4-bit
+numbers have only 3,876 possible combinations, which is less than $2^{12}$, so 12 bits replace 16.
+That saves one bit per item, at a cost in insert speed. Then
+$(\log_2(1/p) + 2)/0.955 < 1.4427 \log_2(1/p)$ holds below 2.5%. This module's plain buckets cross
+about six times lower.
+
 The measured squares (f = 6, 8, 10, 12, 14 at 95% load) sit at
 11.5%, 2.9%, 0.78%, 0.19% and 0.038% FPR, slightly *better* than the formula, because the
 bound assumes both buckets are full.
@@ -419,13 +462,11 @@ hash function per row. Update $x$: add 1 to one counter in each row. Query $x$: 
 of its $d$ counters. Each counter holds $f(x)$ plus whatever else collided with $x$ in that
 row, so every row overestimates, and the least-polluted row is the best estimate:
 
-```python
-# cms.py, CountMinSketch.update with conservative=True
-rows = list(zip(self.table, self._columns(item)))
-target = min(row[j] for row, j in rows) + count   # new lower bound on f(item)
-for row, j in rows:
-    if row[j] < target:
-        row[j] = target
+```cpp
+// cms.hpp, CountMinSketch::update of a conservative sketch
+const std::vector<int> col = columns(item);  // one counter per row
+const i64 target = lowest(col) + count;      // new lower bound on f(item)
+for (int r = 0; r < d; ++r) table[r][col[r]] = std::max(table[r][col[r]], target);
 ```
 
 That snippet is **conservative update** (Estan & Varghese 2002): instead of adding to all $d$
@@ -434,9 +475,11 @@ is never worse than plain Count-Min (the check verifies both on every item), and
 halves the error. Its one cost: two CU sketches can't be merged exactly by adding them.
 
 **The guarantee.** Let $N$ be the total count. In one row, the expected mass colliding with $x$
-is at most $N/w$ (each other item lands in $x$'s cell with probability $1/w$). By Markov's
-inequality, $P(\text{row error} > eN/w) \le 1/e$. The $d$ rows are independent, so the min
-exceeds it only if all do:
+is at most $N/w$ (each other item lands in $x$'s cell with probability $1/w$). An average limits
+how often large values can occur: if errors are never negative and average $A$, then at most one
+in $c$ can be larger than $c \cdot A$, or the average would be higher (*Markov's inequality*). With
+$c = e$: $P(\text{row error} > eN/w) \le 1/e$. The $d$ rows are independent, so the min exceeds it
+only if all do, which has probability at most $e^{-d}$:
 
 ```math
 w = \left\lceil \frac{e}{\varepsilon} \right\rceil, \quad d = \left\lceil \ln \frac{1}{\delta} \right\rceil
@@ -444,24 +487,32 @@ w = \left\lceil \frac{e}{\varepsilon} \right\rceil, \quad d = \left\lceil \ln \f
 f(x) \;\le\; \hat f(x) \;\le\; f(x) + \varepsilon N \quad \text{with probability} \ge 1 - \delta
 ```
 
-Worked: $\varepsilon = 0.1\%$, $\delta = 1\%$ gives $w = 2{,}719$, $d = 5$: 13,595 counters, 53 KiB
-at 4 bytes each, for *any* number of distinct items. The error is **additive**, $\varepsilon N$:
-with $N = 10^9$ events it is $\pm 10^6$, perfect for an ad with 10^7 clicks and meaningless for
-one with 50. Count-Min answers questions about heavy items.
+Worked: $\varepsilon = 0.001$ and $\delta = 0.01$ give $w = 2{,}719$, $d = 5$: 13,595 counters, 53
+KiB at 4 bytes each, for *any* number of distinct items. (Why the factor $e$? Any $c > 1$ works,
+with $w = c/\varepsilon$ and $d = \ln(1/\delta)/\ln c$. The number of counters $w \cdot d$ is
+smallest where $c/\ln c$ is, at $c = e$.) The error is **additive**, $\varepsilon N$, and never
+negative: with $N = 10^9$ events it is at most $+10^6$, perfect for an ad with 10^7 clicks and
+meaningless for one with 50. Count-Min answers questions about heavy items.
 
-**Count sketch** (Charikar, Chen, Farach-Colton 2002) adds a random sign $s_r(x) = \pm 1$ per
-row: update adds $s_r(x)$, the estimate is the **median** of $s_r(x) \cdot C[r][h_r(x)]$. Colliding
-items now cancel on average, so the estimate is unbiased (it can go below the truth), and the
-error scales with $\lVert f \rVert_2 = \sqrt{\sum_y f(y)^2}$ instead of $N = \lVert f \rVert_1$. On
-skewed streams $\lVert f \rVert_2 \ll N$.
+**Count sketch** (Charikar, Chen, Farach-Colton 2002) adds a random sign $s_r(x) = \pm 1$ per row:
+update adds $s_r(x)$, the estimate is the **median** of $s_r(x) \cdot C[r][h_r(x)]$, where $C$ is
+the table of counters. Colliding items now cancel on average, so the estimate is unbiased (it can
+go below the truth). The error scales with $\lVert f \rVert_2 = \sqrt{\sum_y f(y)^2}$ instead of
+$N = \lVert f \rVert_1 = \sum_y f(y)$: the typical (root-mean-square) error of one row is
+$\lVert f \rVert_2 / \sqrt{w}$. Two items with counts 3 and 4 have $\lVert f \rVert_1 = 7$ and
+$\lVert f \rVert_2 = \sqrt{9 + 16} = 5$. If one item has all the events, both are $N$. If $D$
+items share them evenly, $\lVert f \rVert_2 = \sqrt{D \cdot (N/D)^2} = N/\sqrt{D}$. So
+$\lVert f \rVert_2 \ll N$, and Count sketch gains most, when there are many distinct items and
+none dominates.
 
-**Row hashes must be independent.** `cms.py` uses multiply-shift hashing per row,
-$((a_r h + b_r) \bmod 2^{64}) \gg 32$, on one 64-bit base hash. `CorrelatedRowsCMS` uses the
-Bloom-filter trick $h_1 + r h_2$ instead; on the Zipf stream below, with $w = 272$, its max
-error was 1,032 vs 565 (seed 1) and 4,434 vs 420 (seed 2): items colliding with a heavy
-hitter in *every* row.
+**Row hashes must be independent.** `cms.hpp` uses multiply-shift hashing per row,
+$((a_r h + b_r) \bmod 2^{64}) \gg 32$ (that is, the top 32 of the 64 bits), on one 64-bit base
+hash $h$. `CorrelatedRowsCMS` uses the Bloom-filter trick $h_1 + r h_2$ instead; on the Zipf
+stream below, with $w = 272$, its max error was 1,032 vs 565 (seed 1) and 4,434 vs 420 (seed 2):
+items colliding with a heavy hitter in *every* row. With seed 3 no such collision happened (486
+vs 518), so a test with one seed can miss this bug.
 
-Measured by `python probabilistic/cms.py` on a Zipf(1.0) stream of $N = 100{,}000$ events over
+Measured by `./run probabilistic/cms` on a Zipf(1.0) stream of $N = 100{,}000$ events over
 19,552 distinct items ($\lVert f \rVert_2 = 11{,}309$), $d = 5$:
 
 | sketch | counters | mean abs error | max abs error | min signed error |
@@ -476,17 +527,17 @@ Measured by `python probabilistic/cms.py` on a Zipf(1.0) stream of $N = 100{,}00
 The worst CMS error, 565, is well inside the guarantee $\varepsilon N = 1{,}000$: the bound is
 loose because Zipf mass is concentrated in a few items that rarely collide with yours.
 
-![Count-Min, conservative update and Count sketch error](images/cms_error.png)
+![Count-Min, conservative update and Count sketch error](images/cms_error.svg)
 
 **What to look at:** left, every error falls with width (log-log, $d = 4$, $N = 50{,}000$): CMS
 mean error from 561 at $w = 50$ to 2.5 at $w = 3{,}200$, always under the dashed $eN/w$ bound,
 even for the max. Conservative update (orange) is 1.7–2.3× better at every width for the same
 memory. Count sketch (green) has the smallest *mean* error at small widths (132 vs 561 at
-$w = 50$) but the worst *max* error (3,358 at $w = 50$): when a heavy item collides with you
-in half the rows, the median inherits it, with either sign. Right, the per-item view at
-$w = 272$: items seen once are estimated at 35–250× their true count, items above ~1,000
-events are within a few percent. Conservative update makes every item above ~100 events
-essentially exact. A Count-Min sketch is a **heavy-item** instrument.
+$w = 50$) but the worst *max* error (3,358 at $w = 50$): when a heavy item collides with you in
+half the rows, the median inherits it, with either sign. Right, the per-item view at $w = 272$:
+items seen once are estimated at 35–250× their true count, items above 1,000 events are at most 9%
+too high. Conservative update brings every item above 100 events within 1%. A Count-Min sketch is
+a **heavy-item** instrument.
 
 **Operating it.** Sketches with the same $(w, d, \text{seed})$ merge by cell-wise sum (the
 check verifies merge == sketch of the concatenated stream). For a sliding window keep a ring
@@ -504,7 +555,9 @@ and still catch every item above $N/k$.
 a new item takes a free slot; when no slot is free, **every counter is decremented** (zeros
 are dropped) and the new item is discarded. Each decrement step cancels $k$ distinct
 occurrences (the new one plus $k-1$ counters), and there are only $N$ occurrences, so there are
-at most $N/k$ decrement steps:
+at most $N/k$ decrement steps. Try it on the stream a b a c a b with $k = 3$, so two counters: c
+finds both taken, so a drops from 2 to 1 and b from 1 to 0 (out). The summary ends with a = 2 and
+b = 1. The true counts are 3 and 2, so each is too low by 1, and $N/k = 6/3 = 2$ allows 2.
 
 ```math
 f(x) - \frac{N}{k} \;\le\; \hat f(x) \;\le\; f(x)
@@ -522,12 +575,14 @@ overestimation. Because the $k$ counters always sum to $N$, $m \le N/k$:
 f(x) \;\le\; \hat f(x) \;\le\; f(x) + \text{err}(x), \qquad \text{err}(x) \le \min\text{count} \le \frac{N}{k}
 ```
 
-`SpaceSaving` keeps the classic *stream-summary* structure (buckets of items with equal
-counts plus a pointer to the minimum), so every update is O(1). The two algorithms are close
-relatives: on the Zipf stream below, Misra-Gries made 825 decrement steps and Space-Saving
-ended with a minimum count of exactly 825.
+`SpaceSaving` keeps the classic *stream-summary* structure (buckets of items with equal counts
+plus a pointer to the minimum), so every update is O(1). The two algorithms are really the same:
+subtract the minimum from every Space-Saving counter and you get the Misra-Gries counters, so each
+decrement step raises that minimum by 1 ([question 13](#16-interview-check)). On the Zipf stream
+below, Misra-Gries made 825 decrement steps and Space-Saving ended with a minimum count of exactly
+825.
 
-Measured by `python probabilistic/heavy_hitters.py` ($N = 100{,}000$, $k = 100$, $N/k = 1{,}000$):
+Measured by `./run probabilistic/heavy_hitters` ($N = 100{,}000$, $k = 100$, $N/k = 1{,}000$):
 on Zipf(1.0) the 9 items above $N/k$ were all found by both, with a max error of 825; on an
 adversarial stream (one heavy item hidden among many items just below $N/k$) the heavy item
 was found by both, error 836/835. The check asserts both bounds for **every** item on Zipf,
@@ -544,11 +599,13 @@ may be far below that. Here the 20th item had 445 occurrences (0.45% of the stre
 | CMS (CU) 136 × 4 + top-20 heap | 544 | 90% |
 | CMS (CU) 544 × 4 + top-20 heap | 2,176 | 100% |
 
-![Heavy hitters: recall and Space-Saving bounds](images/heavy_hitters.png)
+![Heavy hitters: recall and Space-Saving bounds](images/heavy_hitters.svg)
 
 **What to look at:** left, recall of the true top 20 on a 50,000-event Zipf stream as the
-counter budget grows. Space-Saving (squares) and Misra-Gries (circles) lie exactly on top of
-each other: 30% at 40 counters, 95% at 160, 100% from 320. A Count-Min sketch of the same
+counter budget grows. Space-Saving (squares) and Misra-Gries (circles) lie on top of each other:
+30% at 40 counters, 95% at 160, 100% from 320. They keep the same items above the minimum; at 20
+and 80 counters, one of the items *at* Space-Saving's minimum happens to be in the true top 20,
+which adds 5 points. A Count-Min sketch of the same
 number of counters plus a 20-entry heap reaches only 55% at 160 and needs 640. Rule of
 thumb: to get the top $K$ reliably, use $k$ well above $N / f_K$ counters, here
 $50{,}000/225 \approx 220$ (the 20th item has 225 occurrences), and in practice 5–10× $K$ on
@@ -574,21 +631,22 @@ can't pre-aggregate counts, only *sets*, or sketches of sets that merge like set
 
 **The intuition** (Flajolet & Martin 1985). Hash every item to a uniform bit string. A hash
 starting with $r - 1$ zeros then a 1 has probability $2^{-r}$; if the longest such run you
-have seen is $r$, you have probably seen about $2^r$ distinct items. Duplicates hash
+have seen is $r$, you have probably seen about $2^r$ distinct items (as with coins: ten heads in
+a row turn up about once in 1,024 tries, so whoever has seen them has tried often). Duplicates hash
 identically, so they change nothing: distinctness is free. One such observation is extremely
 noisy (it is off by a factor of 2 at the drop of a coin), so **stochastic averaging**
 splits the stream into $m = 2^p$ substreams by the first $p$ bits of the hash and keeps the
 maximum per substream in a *register*:
 
-```python
-# hll.py, HyperLogLog.add_hash
-idx = h >> self.q                                        # first p bits: which register
-rho = self.q - (h & ((1 << self.q) - 1)).bit_length() + 1  # position of first 1 in the rest
-if rho > self.registers[idx]:
-    self.registers[idx] = rho
+```cpp
+// hll.hpp, HyperLogLog::add_hash; q = 64 - p
+const int idx = static_cast<int>(h >> q);                       // the first p bits: which register
+const int rho = q - std::bit_width(h & ((1ULL << q) - 1)) + 1;  // position of the first 1 in the rest
+if (rho <= value(idx)) return;
+registers[idx] = static_cast<u8>(rho);
 ```
 
-Run `python probabilistic/hll_visual.py` to watch eight items land in 16 registers.
+Run `./run probabilistic/hll_visual` to watch eight items land in 16 registers.
 
 **The estimate** combines the per-register estimates $2^{M_j}$ with a **harmonic mean**
 (Flajolet, Fusy, Gandouet, Meunier 2007):
@@ -596,6 +654,12 @@ Run `python probabilistic/hll_visual.py` to watch eight items land in 16 registe
 ```math
 E = \alpha_m \, m^2 \left( \sum_{j=1}^{m} 2^{-M_j} \right)^{-1}, \qquad \alpha_m \approx \frac{0.7213}{1 + 1.079/m}, \qquad \text{standard error} \approx \frac{1.04}{\sqrt{m}}
 ```
+
+Read it in three parts. $M_j$ is the value of register $j$, and $m / \sum_j 2^{-M_j}$ is the
+harmonic mean of the $2^{M_j}$: the estimated number of items *per register*. There are $m$
+registers, which gives the second factor $m$. The constant $\alpha_m \approx 0.72$ removes a known
+bias: without it the estimate would be about 39% too high. The error falls like $1/\sqrt{m}$
+because the estimate averages $m$ independent registers; 1.04 is a constant computed in the paper.
 
 **The harmonic mean matters** because register values have a heavy upper tail: one lucky
 register with $M = 20$ adds $2^{20}$ to an arithmetic mean but only $2^{-20}$ to the harmonic
@@ -605,34 +669,38 @@ harmonic one (theory 3.25%). LogLog (Durand & Flajolet 2003) averaged the regist
 (a geometric mean of $2^{M_j}$) for $1.30/\sqrt{m}$; the harmonic mean brings it to $1.04/\sqrt{m}$.
 
 **Sizing, worked.** With a 64-bit hash and $p = 14$: $m = 16{,}384$ registers, $\rho \le 51$
-fits in 6 bits, $16{,}384 \times 6 / 8$ = **12 KiB**, standard error $1.04/128 = 0.81\%$
-(about ±1.6% at 95% confidence), for 10^3 or 10^12 items alike: Redis's `PFCOUNT` (case
+fits in 6 bits, $16{,}384 \times 6 / 8$ = **12 KiB**, standard error $1.04/128 = 0.0081$, or 0.81%
+(1.96 × 0.81% = ±1.6% at 95% confidence), for 10^3 or 10^12 items alike: Redis's `PFCOUNT` (case
 study 13.3). Four times the memory halves the error: $p = 16$ is 48 KiB for 0.41%.
 
-![HyperLogLog standard error vs number of registers](images/hll_error.png)
+![HyperLogLog standard error vs number of registers](images/hll_error.svg)
 
 **What to look at:** each dot is the standard deviation of the relative error over 24–40
 sketches of $n = 20m$ items; the line is $1.04/\sqrt{m}$. The dots follow it over three orders
 of magnitude: 31% at $p = 4$ (12 bytes), 2.9% at $p = 10$ (768 bytes), 0.83% at $p = 14$
-(12 KiB). The scatter is sampling noise of the standard deviation itself (~13% with 30
-trials); the check measures 6.46% vs 6.50% with 80 trials at $m = 256$.
+(12 KiB). The scatter is sampling noise of the standard deviation itself, about
+$1/\sqrt{2 \cdot 29} = 0.13$ of its value with 30 trials; the check measures 6.46% vs 6.50% with 80
+trials at $m = 256$.
 
 **Small cardinalities and bias.** With $n \ll m$ most registers are still 0 and the raw
-formula is wildly wrong: `python probabilistic/hll.py` measures **+118,124%** at $n = 10$ and
-+73% at $n = 10{,}000$ ($p = 14$). The 2007 paper switches to **linear counting**, $m \ln(m/V)$
-with $V$ empty registers (the balls-in-bins estimate), whenever the raw estimate is below
-$2.5m$. That repairs small $n$ but leaves a bias bump just above the switch. Google's
+formula is wildly wrong, because even an empty sketch reports $\alpha_m m \approx 11{,}800$ items:
+`./run probabilistic/hll` measures **+118,124%** at $n = 10$ and +73% at $n = 10{,}000$ ($p = 14$).
+The 2007 paper switches to **linear counting** whenever the raw estimate is below $2.5m$. Throw
+$n$ balls into $m$ bins: about $V = m e^{-n/m}$ bins stay empty. Solve for $n$ and the number $V$ of
+empty registers gives $n \approx m \ln(m/V)$. That repairs small $n$ but leaves a bias bump just
+above the switch. Google's
 HyperLogLog++ (case study 13.4) patched it with empirically measured bias tables and a
 per-precision threshold. **Ertl's improved estimator** (2017), implemented in
-`HyperLogLog.estimate`, removes the need for both: it uses the whole histogram of register
+`HyperLogLog::estimate`, removes the need for both: it uses the whole histogram of register
 values, with two closed-form corrections, $\sigma$ for empty registers and $\tau$ for saturated
-ones, and is accurate from 0 to $2^{64}$ with no thresholds and no tables.
+ones (two short sums: `ertl_sigma` and `ertl_tau` in `hll.hpp`), and is accurate from 0 to
+$2^{64}$ with no thresholds and no tables.
 
-![HyperLogLog estimators across the cardinality range](images/hll_bias.png)
+![HyperLogLog estimators across the cardinality range](images/hll_bias.svg)
 
 **What to look at:** mean relative error (line) ± one standard deviation (band) of 20 sketches
 with $m = 1{,}024$ as $n$ grows from 10 to 61,000. The raw estimator (blue) is off the chart
-below ~1,000 items (+1,200% at $n = 59$) and only converges above ~$3m$. The classic estimator
+below ~1,000 items (+1,200% at $n = 59$) and only converges above about $3m$. The classic estimator
 (orange) follows linear counting, then jumps to the raw estimate at $2.5m = 2{,}560$: its mean
 error peaks at **+1.9%** at $n = 2{,}575$, a bias of more than half a standard error, right
 where many real keys live. Ertl's estimator (green) has no bump; the check measures, at
@@ -649,9 +717,10 @@ of 600,000–1,000,000 items land on a result 5× smaller. For small overlaps of
 relative error explodes; use MinHash (section 10) or theta sketches (section 11).
 
 **Sparse representation.** With 1,000 items at most 1,000 of 16,384 registers are non-zero.
-`HyperLogLog(sparse=True)` keeps them in a dict until more than $m/4$ are set: 3,880 bytes
-instead of 12,288. Redis and HLL++ do the same (HLL++ also raises the precision to $p' = 25$
-while sparse). It matters for one HLL *per key*: 10^8 pages × 12 KiB dense is 1.1 TiB.
+`HyperLogLog(14, seed, true)` starts sparse: it keeps the non-zero registers in a map until more
+than $m/4$ are set, 3,880 bytes instead of 12,288. Redis and HLL++ do the same (HLL++ also raises
+the precision to $p' = 25$ while sparse). It matters for one HLL *per key*: 10^8 pages × 12 KiB
+dense is 1.1 TiB.
 
 **When not to use it.** When counts must be exact (billing on unique users, legal reporting);
 for tiny cardinalities on many keys without a sparse mode (an exact set of 100 IDs is 800
@@ -668,35 +737,44 @@ training can look at "typical" traffic without storing it all.
 **Algorithm R** (attributed by Vitter 1985 to Waterman): keep the first $k$ items; item number
 $i + 1$ (for $i \ge k$) replaces a uniformly random slot with probability $k/(i+1)$:
 
-```python
-# sampling.py
-for i, x in enumerate(stream):
-    if i < k:
-        reservoir.append(x)
-    else:
-        j = rng.randrange(i + 1)  # uniform in [0, i]: keep x with prob k / (i + 1)
-        if j < k:
-            reservoir[j] = x
+```cpp
+// sampling.hpp, reservoir_sample; i counts the items seen so far
+for (const auto& x : stream) {
+    if (i < k) {
+        reservoir.push_back(x);
+    } else {
+        const i64 j = rng.randrange(i + 1);  // uniform in [0, i]: keep x with probability k / (i + 1)
+        if (j < k) reservoir[j] = x;
+    }
+    ++i;
+}
 ```
 
-**Proof by induction.** Suppose after $i$ items each is in the reservoir with probability $k/i$.
-Item $i+1$ enters with probability $k/(i+1)$. An item already inside is evicted only if item
-$i+1$ enters *and* picks its slot: probability $\frac{k}{i+1} \cdot \frac{1}{k} = \frac{1}{i+1}$. So it is
+**Proof by induction.** After $i = k$ items all $k$ are in: probability $k/k = 1$, as it should
+be. Now suppose that after $i$ items each is in the reservoir with probability $k/i$. Item $i+1$
+enters with probability $k/(i+1)$. An item already inside is evicted only if item $i+1$ enters
+*and* picks its slot: probability $\frac{k}{i+1} \cdot \frac{1}{k} = \frac{1}{i+1}$. So it is
 still inside with probability $\frac{k}{i} \cdot \frac{i}{i+1} = \frac{k}{i+1}$. ∎
 
 **Algorithm L** (Li 1994) skips ahead: it draws how many items to *skip* before the next
-replacement, from the right geometric-like distribution, so it needs $O(k(1 + \log(n/k)))$
-random numbers instead of $n$; a large win when $n \gg k$. **A-Res** (Efraimidis &
-Spirakis 2006) samples with weights: give item $i$ the key $u_i^{1/w_i}$ with $u_i$ uniform in (0, 1) and
-keep the $k$ largest keys. Because the sample is "the $k$ largest keys", per-shard samples
-**merge exactly**: take the $k$ largest keys of the union of shard samples
-(`merge_weighted`; the check compares merged and single-stream inclusion frequencies).
+replacement, from the right geometric-like distribution. It needs random numbers only for the
+items that enter: item $i$ enters with probability $k/i$, and
+$\frac{k}{k+1} + \frac{k}{k+2} + \dots + \frac{k}{n} \approx k \ln(n/k)$. So $O(k(1 + \log(n/k)))$
+random numbers are enough instead of $n$; a large win when $n \gg k$. **A-Res** (Efraimidis &
+Spirakis 2006) samples with weights: give item $i$ the key $u_i^{1/w_i}$ with $u_i$ uniform in (0,
+1) and keep the $k$ largest keys. Why that power? $P(u^{1/w} \le t) = P(u \le t^w) = t^w$, which
+is also the probability that the best of $w$ ordinary draws is at most $t$: an item of weight 3
+holds three lottery tickets. Because the sample is "the $k$ largest keys", per-shard samples
+**merge exactly**: take the $k$ largest keys of the union of shard samples (`merge_weighted`; the
+check compares merged and single-stream inclusion frequencies).
 
-Measured by `python probabilistic/sampling.py` ($k = 5$ of $n = 20$, 20,000 trials, fair =
+Measured by `./run probabilistic/sampling` ($k = 5$ of $n = 20$, 20,000 trials, fair =
 5,000 per item): Algorithm R ranges 4,891–5,155 and Algorithm L 4,892–5,116, while "replace a
 random slot with probability 1/2" keeps the last item 10,118 times and some middle items only
 2,175 times (the check's chi-square: 14.0 and 13.3 vs 18,086, critical value 43.9). A-Res with
-weights 1..10 and $k = 1$ picks item 10 with frequency 0.185 vs $10/55 = 0.182$.
+weights 1..10 and $k = 1$ picks item 10 with frequency 0.185 vs $10/55 = 0.182$. (A detail: the 5
+picks of one trial are always different, so a fair sampler averages a chi-square of
+$n - k = 15$ here, not the usual $n - 1 = 19$. The test is a little too lenient, never too strict.)
 
 **When not to use it.** When you must keep *every* rare event (errors, slow requests): a 1%
 uniform sample keeps 1% of them. Use stratified or tail-based sampling instead (keep all
@@ -704,11 +782,11 @@ errors, sample the successes), as in trace sampling ([`../observability/`](../ob
 
 ## 10. Similarity: MinHash, LSH and SimHash
 
-**The problem.** A crawler fetches billions of pages and a large share are near-copies:
-mirrors, syndicated articles, the same page with a different ad or date. Comparing all
-pairs of 10^9 documents is $5 \times 10^{17}$ comparisons. You need (1) a compact signature
-from which similarity can be estimated, and (2) a way to find similar pairs without
-comparing all of them.
+**The problem.** A crawler fetches billions of pages and a large share are near-copies: mirrors,
+syndicated articles, the same page with a different ad or date. Comparing all pairs of $n = 10^9$
+documents is $n(n - 1)/2 = 5 \times 10^{17}$ comparisons. You need (1) a compact signature from
+which similarity can be estimated, and (2) a way to find similar pairs without comparing all of
+them.
 
 **MinHash** (Broder 1997). Represent a document by its set of *shingles* (here, all 4-word
 windows, hashed to 64 bits) and similarity by the Jaccard index $J(A, B) = |A \cap B| / |A \cup B|$.
@@ -720,8 +798,9 @@ element is in $A \cap B$:
 P\left[\min h(A) = \min h(B)\right] = \frac{|A \cap B|}{|A \cup B|} = J(A, B)
 ```
 
-With $k$ independent hashes, the fraction of equal slots estimates $J$ with standard error
-$\sqrt{J(1-J)/k}$: ±0.044 at $J = 0.5$ with $k = 128$. Measured by `python probabilistic/minhash.py`
+With $k$ independent hashes, each slot is a coin that lands "equal" with probability $J$. So the
+fraction of equal slots estimates $J$ with standard error $\sqrt{J(1-J)/k}$, as for any share of $k$
+coin flips: ±0.044 at $J = 0.5$ with $k = 128$. Measured by `./run probabilistic/minhash`
 on near-duplicates of a 200-word document: 2 words changed → exact $J = 0.950$, MinHash
 0.945; 10 words → 0.698 vs 0.719; 50 words → 0.205 vs 0.195.
 
@@ -733,38 +812,45 @@ and hash each band into a bucket. Two documents become *candidates* if they shar
 P(\text{candidate}) = 1 - \left(1 - s^{r}\right)^{b}, \qquad \text{threshold} \approx \left(\frac{1}{b}\right)^{1/r}
 ```
 
-an S-curve: pairs well below the threshold almost never meet, pairs well above almost always
-do. With $b = 20, r = 5$: $s = 0.4 \to 0.186$, $0.5 \to 0.470$, $0.6 \to 0.802$, $0.8 \to 1.000$,
-threshold 0.549. Only candidates are compared exactly, so the work is proportional to the
-number of near-duplicates, not to $n^2$. In the check, an index of 60 documents (30 with a
-mutated copy) returned exactly the 30 true pairs with $J \ge 0.8$ and no other candidate out
-of 1,770 possible pairs.
+an S-curve: pairs well below the threshold almost never meet, pairs well above almost always do.
+The threshold is the similarity where one matching band is expected, $b \cdot s^r = 1$; there the
+probability is about 64%, not 50% (that point is a little lower, 0.509 instead of 0.549 for the
+numbers below). With $b = 20, r = 5$: $s = 0.4 \to 0.186$, $0.5 \to 0.470$, $0.6 \to 0.802$,
+$0.8 \to 1.000$, threshold 0.549. Only candidates are compared exactly, so the work is
+proportional to the number of near-duplicates, not to $n^2$. In the check, an index of 60
+documents (30 with a mutated copy) returned exactly the 30 true pairs with $J \ge 0.8$ and no
+other candidate out of 1,770 possible pairs.
 
-![LSH S-curves with measured MinHash points](images/lsh_scurve.png)
+![LSH S-curves with measured MinHash points](images/lsh_scurve.svg)
 
 **What to look at:** four ways to spend the same 100 MinHash values. Many short bands
 ($b = 50, r = 2$, blue) flag almost everything above $s \approx 0.15$: high recall, many false
 candidates. Few long bands ($b = 5, r = 20$, red) only flag pairs above ~0.9. You pick $(b, r)$
-to put the steep part of the curve at your duplicate threshold. The black dots are measured
+to put the steep part of the curve at your duplicate threshold (open circles: the approximate
+threshold, where the probability is about 64%). The black dots are measured
 candidate rates for $b = 20, r = 5$ (120 MinHash pairs per point) and follow the orange curve:
 0.158 vs 0.186 at $s = 0.4$, 0.617 vs 0.644 at $s = 0.55$, 0.942 vs 0.915 at $s = 0.65$. The
 largest gap is at $s = 0.5$: **0.583 measured vs 0.470 predicted**, 2.5 standard errors
-($\sqrt{0.47 \cdot 0.53/120} = 0.046$). With 12 points, one gap that size turns up about one
-run in seven; the check (`check_similarity`, 200 pairs per point) keeps every point within 4σ.
+($\sqrt{0.47 \cdot 0.53/120} = 0.046$). A single point is that far off with probability 1.3%, so
+among 12 points it happens with probability $1 - 0.987^{12} = 0.15$, about one run in seven; the
+check (`check_similarity`, 200 pairs per point) keeps every point within 4σ.
 
 **SimHash** (Charikar 2002) is the cosine cousin with an 8-byte fingerprint: each feature
 votes ±its weight on each of 64 bits according to its own hash; the fingerprint is the sign of
 each total. Each bit differs with probability $\theta/\pi$ ($\theta$ = angle between feature
-vectors), so near-duplicates differ in a few bits; Google used Hamming distance ≤ 3 (case
+vectors): each bit asks on which side of a random plane through the origin a vector lies, and such
+a plane separates two arrows that are $\theta$ apart in $\theta/\pi$ of all directions. So
+near-duplicates differ in a few bits; Google used Hamming distance ≤ 3 (case
 study 13.7). It is 64× smaller than a 128 × 4-byte MinHash.
 
-![MinHash accuracy and SimHash distances](images/similarity.png)
+![MinHash accuracy and SimHash distances](images/similarity.svg)
 
-**What to look at:** left, 250 random set pairs: the MinHash estimate ($k = 128$) stays inside
-the ±2σ band $2\sqrt{J(1-J)/k}$, widest at $J = 0.5$, zero at 0 and 1: unbiased, with error you
-dial with $k$. Right, SimHash distances: near-duplicates (1–5 of 300 words changed) are at
-most 7 bits apart, 97% within 3; unrelated documents average 12.6 bits, not 32, because text
-over the same vocabulary shares common words (cosine 0.75 in `minhash.py`). Your features
+**What to look at:** left, 250 random set pairs: 236 of the MinHash estimates ($k = 128$) lie in
+the ±2σ band $2\sqrt{J(1-J)/k}$, which is 94% (two standard errors promise about 95%). The band is
+widest at $J = 0.5$ and closes at 0 and 1: unbiased, with error you dial with $k$. Right, SimHash
+distances: near-duplicates (1–5 of 300 words changed) are at most 7 bits apart, 97% within 3;
+unrelated documents average 12.6 bits, not 32, because text over the same vocabulary shares common
+words (their mean cosine is 0.80, for which the angle rule expects 12.9 bits). Your features
 decide what "similar" means: TF-IDF weights or shingles separate topics from stop words.
 
 **When not to use them.** For exact duplicates (a content hash such as SHA-256 is exact and
@@ -798,7 +884,7 @@ flowchart TD
     M -- "inserts only" --> BL["Bloom filter"]
     M -- "inserts and deletes" --> CU["Cuckoo filter"]
     F -- "heavy items, mergeable" --> CMS["Count-Min sketch"]
-    F -- "unbiased, skewed data" --> CS["Count sketch"]
+    F -- "unbiased, many distinct items" --> CS["Count sketch"]
     T --> SS["Space-Saving or Misra-Gries<br/>k = 5-10x the K you need"]
     C -- "unions" --> HLL["HyperLogLog"]
     C -- "intersections too" --> TH["Theta sketch"]
@@ -888,7 +974,7 @@ real-time dashboard."
 - **What they did:** 16,384 six-bit registers (12 KB), standard error 0.81%, stored as an
   ordinary string so it replicates and persists like any key; a sparse encoding while few
   registers are set; `PFCOUNT` on several keys merges them on the fly. Later versions adopted
-  Ertl's estimator (`hllSigma`/`hllTau`), i.e. `HyperLogLog.estimate` in section 8.
+  Ertl's estimator (`hllSigma`/`hllTau`), i.e. `HyperLogLog::estimate` in section 8.
 - **Trade-off:** No membership, no deletes, ±1.6% at 95% confidence; the sparse/dense
   encodings added complexity (memory-safety bugs in the HyperLogLog code were patched in 2019).
 - **Lesson for your interviews:** "One HLL per page per day, `PFMERGE` for the week: 12 KB
@@ -949,8 +1035,9 @@ real-time dashboard."
 - **Problem:** MinHash signatures for every page are too large to store and probe.
 - **What they did:** One 64-bit SimHash per page; near-duplicates differ in at most 3 bits,
   which the paper finds reasonable for 8 billion pages. To find fingerprints within distance
-  3, they keep several copies of the table sorted on different permutations of bit blocks:
-  by pigeonhole a near-duplicate matches one block exactly. Section 10, `simhash`.
+  3, they cut the 64 bits into blocks and keep copies of the table sorted on different blocks
+  first. With 4 blocks, 3 differing bits can spoil at most 3 of them, so at least one block
+  matches exactly (the pigeonhole principle). Section 10, `simhash`.
 - **Trade-off:** 64 bits capture coarse similarity only; table copies cost memory.
 - **Lesson for your interviews:** "8 bytes per page, Hamming ≤ 3, permuted sorted tables."
 - **Source:** Manku, Jain, Das Sarma, "Detecting Near-Duplicates for Web Crawling", WWW 2007.
@@ -987,9 +1074,9 @@ real-time dashboard."
 - **Sketch parameters are a schema.** Hash function, seed, $p$, $w$, $d$, $m$, $k$ are part of
   the data format; changing any one makes old and new sketches unmergeable. Persist them next
   to the bytes and version them.
-- **Know when the sketch loses.** 10^8 keys with a median of 50 members cost 1.1 TiB as dense
+- **Know when the sketch loses.** 10^8 keys with a mean of 50 members cost 1.1 TiB as dense
   HLLs vs ~40 GB as exact 64-bit sets: use sparse modes, smaller $p$, or exact sets below a
-  threshold.
+  threshold. (Take the mean, not the median: a few huge keys can hold most of the members.)
 - **Rollups must be idempotent or deduplicated.** OR and max tolerate replays; sums
   (Count-Min) double-count on redelivery. Key rollups by (shard, window) and overwrite.
 - **Monitor the sketch itself:** Bloom fill ratio (alert past 50%), HLL vs an exact daily
@@ -1001,7 +1088,7 @@ real-time dashboard."
 ## 15. Practical tips, debugging and common interview mistakes
 
 - **FPR far above the formula:** overfilled filter ($n$ larger than planned: check
-  `estimated_count`), correlated positions (`BrokenBloomFilter`, the rotated-$h_2$ story in
+  `estimated_count`), correlated positions (`BrokenBloomFilter`, the rotated $h_2$ story in
   section 2), or a weak hash on structured keys. Measure with never-inserted keys.
 - **HLL off by 2×–10× on small keys:** you are using the raw estimator without linear
   counting; use Ertl's estimator or HLL++.
@@ -1038,7 +1125,7 @@ Answer each one out loud in under two minutes, then open the answer.
    At 0.1%: 14.4 bits, 1.67 GiB, $k = 10$.
 
    **Follow-up:** The forecast is uncertain by 3x: what if 3 billion items arrive? — With
-   $k = 7$ and 9.59 bits per *planned* item, $(1 - e^{-7 \cdot 3/9.59})^7 \approx 44\%$: the
+   $k = 7$ and 9.59 bits per *planned* item, $(1 - e^{-7 \cdot 3/9.59})^7 \approx 0.44$: the
    filter is useless, silently. Size for the top of the forecast (3.4 GiB), or use
    time-partitioned or scalable filters (section 4), and alert when the fill ratio passes 50%.
 
@@ -1046,11 +1133,12 @@ Answer each one out loud in under two minutes, then open the answer.
 3. [Senior] Derive the optimal number of hash functions.
    <details><summary>Answer</summary>
 
-   Minimise $\exp(k \ln(1 - e^{-kn/m}))$ over $k$: the optimum has $e^{-kn/m} = 1/2$ (half the
-   bits set), so $k = (m/n)\ln 2$ and $p = 2^{-k} = 0.6185^{m/n}$. Measured at 10 bits per item:
-   ~0.85% for k = 6–8, 9.65% for k = 1.
+   Minimise $p = (1 - e^{-kn/m})^k$ over $k$. With $u = e^{-kn/m}$, the share of clear bits,
+   $\ln p = -\frac{m}{n} \ln u \cdot \ln(1 - u)$. That is symmetric in $u$ and $1 - u$, so the
+   optimum is $u = 1/2$ (half the bits set): $k = (m/n)\ln 2$ and $p = 2^{-k} = 0.6185^{m/n}$.
+   Measured at 10 bits per item: 0.85–0.93% for k = 6–8, 9.65% for k = 1.
 
-   **Follow-up:** $k^* = 6.64$ must be an integer; what does rounding cost? — Little for one
+   **Follow-up:** $k^{\ast} = 6.64$ must be an integer; what does rounding cost? — Little for one
    filter: at 9.59 bits per item, $k = 7$ gives 1.004% and $k = 6$ 1.014% instead of 1.000% (the
    optimum is flat). It matters when FPRs are summed as a budget, as in a scalable filter: size
    each sub-filter from the FPR of the integer $k$ (`parameters_meeting`).
@@ -1059,9 +1147,9 @@ Answer each one out loud in under two minutes, then open the answer.
 4. [Staff] How do you get k hash functions cheaply, and when is that trick wrong?
    <details><summary>Answer</summary>
 
-   Kirsch–Mitzenmacher: $g_i = h_1 + i h_2 \bmod m$ from one 128-bit hash, no asymptotic FPR loss
+   Kirsch–Mitzenmacher: $g_i = (h_1 + i h_2) \bmod m$ from one 128-bit hash, no asymptotic FPR loss
    for Bloom. Wrong for Count-Min rows: items colliding on $(h_1, h_2) \bmod w$ collide in every
-   row (max error 4,434 vs 420 in `cms.py`). $h_2$ must be independent of $h_1$ too.
+   row (max error 4,434 vs 420 in `cms.cpp`). $h_2$ must be independent of $h_1$ too.
 
    **Follow-up:** Attackers choose the keys (URLs, user names). What breaks? — With a public,
    unkeyed hash they can precompute keys whose $(h_1, h_2) \bmod m$ hit chosen bits: they fill
@@ -1114,9 +1202,11 @@ Answer each one out loud in under two minutes, then open the answer.
 8. [Staff] When is a cuckoo filter smaller than a Bloom filter?
    <details><summary>Answer</summary>
 
-   Bloom: $1.44\log_2(1/p)$ bits. Cuckoo: about $(\log_2(1/p) + 3)/0.955$. They cross near
-   $p \approx 0.3\%$: cuckoo wins below (13.6 vs 14.4 bits at 0.1%), Bloom above (4.8 vs 7.3 at 10%).
-   The paper's "below 3%" is for semi-sorted buckets, which save one bit per item (section 5).
+   Bloom: $1.44\log_2(1/p)$ bits. Cuckoo: about $(\log_2(1/p) + 3)/0.955$: more at 10% (7.3 vs
+   4.8 bits), less at 0.1% (13.6 vs 14.4). The formulas cross at about 0.4%. A fingerprint has a
+   whole number of bits, so near the crossing the two take turns, and cuckoo wins for good below
+   0.09%. The paper's "below 3%" is for semi-sorted buckets, which save one bit per item
+   (section 5).
 
    **Follow-up:** The set is static: a 10^7-URL blocklist shipped to every client at 0.1%. — Use
    an XOR or binary fuse filter: about $1.13 \log_2(1000) = 11.3$ bits per item, 14 MB, vs 18 MB
@@ -1127,9 +1217,10 @@ Answer each one out loud in under two minutes, then open the answer.
 9. [Senior] State the Count-Min guarantee and derive w and d.
    <details><summary>Answer</summary>
 
-   $f \le \hat f \le f + \varepsilon N$ w.p. $1 - \delta$. A row's expected collision mass is $\le N/w$;
-   Markov gives $P(\text{error} > eN/w) \le 1/e$; with $w = e/\varepsilon$, all $d$ independent rows
-   exceed $\varepsilon N$ with probability $\le e^{-d}$, so $d = \ln(1/\delta)$.
+   $f \le \hat f \le f + \varepsilon N$ with probability $1 - \delta$. A row's expected collision
+   mass is $\le N/w$; Markov gives $P(\text{error} > eN/w) \le 1/e$; with $w = e/\varepsilon$, all
+   $d$ independent rows exceed $\varepsilon N$ with probability $\le e^{-d}$, so
+   $d = \ln(1/\delta)$.
 
    **Follow-up:** Traffic doubles every month but the sketch size is fixed; what happens to the
    guarantee? — $\varepsilon N$ is absolute, so the error per item doubles with $N$ while light
@@ -1155,9 +1246,10 @@ Answer each one out loud in under two minutes, then open the answer.
 11. [Staff] Count-Min vs Count sketch?
     <details><summary>Answer</summary>
 
-    CMS: one-sided, error $\varepsilon \lVert f \rVert_1$, mergeable by sum. Count sketch: random signs,
-    median, unbiased, error $\propto \lVert f \rVert_2$ (much smaller on skewed data). At $w = 272$:
-    mean error 154 vs 37, but max error 565 vs 896.
+    CMS: one-sided, error $\varepsilon \lVert f \rVert_1$, mergeable by sum. Count sketch: random
+    signs, median, unbiased, error $\propto \lVert f \rVert_2$ (much smaller than
+    $\lVert f \rVert_1 = N$ when there are many items and none dominates). At $w = 272$: mean
+    error 154 vs 37, but max error 565 vs 896.
 
     **Follow-up:** The Count sketch returned -12 for an item; is it broken? — No: it is
     unbiased, so its error is two-sided and light items can go negative. Clamp at 0 for display
@@ -1209,13 +1301,15 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     Hash each item; $p$ bits choose one of $m = 2^p$ registers, which keeps the max position of
-    the first 1-bit in the rest. Value $r$ suggests ~$2^r$ items in that substream; the estimate
-    is $\alpha_m m^2 / \sum 2^{-M_j}$ (harmonic mean), error $1.04/\sqrt{m}$; duplicates change nothing.
+    the first 1-bit in the rest. Value $r$ suggests about $2^r$ items in that substream; the
+    estimate is $\alpha_m m^2 / \sum 2^{-M_j}$ (harmonic mean), error $1.04/\sqrt{m}$; duplicates
+    change nothing.
 
-    **Follow-up:** Why must the hash be 64-bit at 10^9 items? — With 32 bits, $10^9$ items map
-    to only about $0.89 \times 10^9$ distinct hash values (birthday collisions), an 11%
-    undercount no estimator can fix, and $\rho$ saturates at $32 - p$. HLL++ moved to a 64-bit
-    hash for exactly this reason (case study 13.4).
+    **Follow-up:** Why must the hash be 64-bit at 10^9 items? — With 32 bits, $10^9$ items map to
+    only about $2^{32}(1 - e^{-10^9/2^{32}}) = 0.89 \times 10^9$ distinct hash values (the balls
+    in bins of section 8: this is the number of non-empty bins), an 11% undercount no estimator
+    can fix, and $\rho$ saturates at $32 - p$. HLL++ moved to a 64-bit hash for exactly this
+    reason (case study 13.4).
 
     </details>
 16. [Senior] Why a harmonic mean in HLL?
@@ -1266,9 +1360,11 @@ Answer each one out loud in under two minutes, then open the answer.
 
     **Follow-up:** Now "unique users in the last 7 days, sliding, updated every minute". — Max
     is not invertible, so you cannot subtract the expired minute. Keep a hierarchy of aligned
-    day, hour and minute sketches and cover the window with the fewest blocks: up to 59 minute
-    and 23 hour sketches at *each* edge plus 6 whole days, so up to 59 + 23 + 6 + 23 + 59 =
-    **170 merges** per query instead of 10,080; or a sliding HLL that stores timestamps per
+    day, hour and minute sketches and cover the window with the fewest blocks. The window has 6
+    whole days and two partial ones at its edges, which add up to one day. If it ends at 14:25,
+    the right edge needs 14 hours and 25 minutes, and the left edge the other 9 hours and 35
+    minutes: 23 hour and 60 minute sketches together. So a query merges 6 + 23 + 60 =
+    **89 sketches** instead of 10,080. Or use a sliding HLL that stores timestamps per
     register value (Chabchoub & Hébrail 2010).
 
     </details>
@@ -1280,8 +1376,9 @@ Answer each one out loud in under two minutes, then open the answer.
     Use MinHash or theta sketches for intersections.
 
     **Follow-up:** Product insists on 10% relative error for a 1% overlap. How big a theta
-    sketch? — A KMV/theta sketch estimates the overlap as $\hat J \cdot |A \cup B|$ with
-    relative error about $1/\sqrt{J k}$; $J = 0.01$ and 10% need
+    sketch? — A KMV/theta sketch estimates the overlap as $\hat J \cdot |A \cup B|$. About $J k$ of
+    its $k$ hashes fall in the overlap, and a count of that size is off by about its square root,
+    so the relative error is about $1/\sqrt{J k}$; $J = 0.01$ and 10% need
     $k \approx 1/(0.01 \times 0.01) = 10^4$ hashes, ~80 KB per set. Say so, and ask whether a 1%
     overlap really needs 10%.
 
@@ -1289,9 +1386,11 @@ Answer each one out loud in under two minutes, then open the answer.
 21. [Senior] Prove that reservoir sampling is uniform.
     <details><summary>Answer</summary>
 
-    Induction: if each of $i$ items is kept w.p. $k/i$, item $i+1$ enters w.p. $k/(i+1)$ and
-    evicts a given item w.p. $\frac{k}{i+1}\cdot\frac{1}{k}$, so a kept item survives w.p. $\frac{i}{i+1}$ and is
-    kept w.p. $\frac{k}{i}\cdot\frac{i}{i+1} = \frac{k}{i+1}$.
+    Induction. At $i = k$ every item is in: $k/k = 1$. If each of $i$ items is kept with
+    probability $k/i$, item $i+1$ enters with probability $k/(i+1)$ and evicts a given item with
+    probability $\frac{k}{i+1}\cdot\frac{1}{k} = \frac{1}{i+1}$. So a kept item survives with
+    probability $\frac{i}{i+1}$ and is still there with probability
+    $\frac{k}{i}\cdot\frac{i}{i+1} = \frac{k}{i+1}$.
 
     **Follow-up:** The stream is sharded over 100 machines with very different volumes. — Give
     every item a uniform random key and keep the $k$ largest keys per shard (A-Res with
@@ -1317,8 +1416,8 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     Put the threshold $(1/b)^{1/r}$ below 0.8: $b = 10, r = 10$ (threshold 0.79) catches a
-    0.8-pair only w.p. 0.68; $b = 20, r = 5$ (threshold 0.55) catches it w.p. ≈ 1.00 at the cost
-    of more candidates, which an exact check filters.
+    0.8-pair only with probability 0.68; $b = 20, r = 5$ (threshold 0.55) catches it with
+    probability ≈ 1.00 at the cost of more candidates, which an exact check filters.
 
     **Follow-up:** Recall must be >= 99% at J = 0.8 and candidates <= 5% at J = 0.5, with 200
     hashes. — Not feasible with banding alone: $b = 25, r = 8$ (200 hashes) gives 99.0% at 0.8
@@ -1358,8 +1457,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 17. Exercises
 
-1. **Break it (Bloom):** in `BloomFilter.add` only, change `(h1 + i * h2) % m` to `(h1 + h2) % m`.
-   Predict which check fails first, the FPR one or the false-negative one, then run it.
+1. **Break it (Bloom):** in `BloomFilter::add` only, change `nth_position(h, i, m)` to
+   `nth_position(h, 1, m)`, so that every round sets the same bit. Predict which check fails
+   first, the FPR one or the false-negative one, then run `./run probabilistic/probabilistic_check`.
    <details><summary>Observed</summary>
 
    Four lines fail, in this order:
@@ -1375,32 +1475,32 @@ Answer each one out loud in under two minutes, then open the answer.
    - `scalable Bloom: ...` (FPR 0.000%): its sub-filters are `BloomFilter`s, so it inherits the
      false negatives.
 
-   The negative control (`BrokenBloomFilter`) still passes: it is a separate class.
+   The negative control (`BrokenBloomFilter`) still passes: it has its own `add`.
 
    </details>
-2. **Break it (HLL):** in `HyperLogLog.add_hash`, compute `rho` from the whole hash,
-   `self.q - h.bit_length() + 1`, instead of from the low $q$ bits. Only one check line catches
+2. **Break it (HLL):** in `HyperLogLog::add_hash`, compute `rho` from the whole hash,
+   `q - std::bit_width(h) + 1`, instead of from the low $q$ bits. Only one check line catches
    it: which one, and why do the accuracy, merge and bias checks all still pass?
    <details><summary>Observed</summary>
 
    Only `add_ints fast path == add; sparse mode == dense, then densifies` fails. `h` has ~64
-   significant bits and $q = 64 - p$, so `rho` is ≤ 0 for almost every item and `add` never
-   raises a register: a sketch built with `add` stays empty. But every accuracy, merge and bias
+   significant bits and $q = 64 - p$, so `rho` is ≤ 0 for almost every item. Only items whose
+   first $p$ bits are all 0 still count, and they all go to register 0: a sketch built with `add`
+   stays almost empty. But every accuracy, merge and bias
    check builds its sketches with `add_ints`, which inlines its own (correct) `rho`. Lesson:
    when you keep a fast path next to a slow one, the equivalence check is the *only* thing
    guarding the path the other checks don't exercise; never delete it as redundant.
 
    </details>
-3. **Break it (Space-Saving):** in `SpaceSaving.update`, make the newcomer start fresh: set
-   `self.error[item] = 0`, `self.count[item] = 1`, put it in bucket 1 and set
-   `self.min_count = 1` (instead of inheriting the victim's count `m`). Which bound in
-   `check_heavy_hitters` fails?
+3. **Break it (Space-Saving):** in `SpaceSaving::update`, make the newcomer start fresh: add
+   `m = 0;` right after `counters.erase(victim);`, so it enters with count 1 and error 0 instead
+   of inheriting the victim's count. Which bound in `check_heavy_hitters` fails?
    <details><summary>Observed</summary>
 
    All three stream lines fail (`zipf: ...`, `uniform: ...`, `adversarial: ...`, each printing
    `SS min_count 1`); the Misra-Gries merge line still passes. The broken part is
-   `count - err <= f <= count`: monitored items are now *under*estimated (30 of 50 monitored
-   items on Zipf, by up to 67; 12 of 50 on uniform, by up to 97), and 2,415 unmonitored Zipf
+   `count - err <= f <= count`: monitored items are now *under*estimated (23 of 50 monitored
+   items on Zipf, by up to 107; 26 of 50 on uniform, by up to 97), and 2,415 unmonitored Zipf
    items have true counts above `min_count` = 1, breaking "an evicted item's count is at most
    the minimum". Recall survived (all 6 heavy Zipf items still found) only because they are
    very heavy: inheriting `m` is what makes Space-Saving an *over*estimate with error ≤ N/k.
@@ -1424,10 +1524,11 @@ Answer each one out loud in under two minutes, then open the answer.
    ($|A| = |B| = 10^5$, theta $k = 4{,}096$, HLL $p = 12$, RMS over 8 trials): theta 16.8%,
    4.3%, 2.3% vs HLL 119%, 10.4%, 2.9%. The 1% row is the point: HLL's error exceeds the
    answer.
-7. **Extend:** add HLL++-style sparse precision ($p' = 25$ while sparse) and measure the error
-   for $n \le 1{,}000$ against the current sparse mode.
-   Success criteria: linear counting on $m' = 2^{25}$ predicts a relative error of
-   $\sqrt{m'(e^{t} - t - 1)}/n \approx 0.012\%$ at $n = 1{,}000$ ($t = n/m'$) vs $\approx 0.56\%$ on
+7. **Extend:** add HLL++-style sparse precision ($p' = 25$ while sparse) and measure the error for
+   $n \le 1{,}000$ against the current sparse mode. Success criteria: linear counting on
+   $m' = 2^{25}$ predicts a relative error of $\sqrt{m'(e^{t} - t - 1)}/n = 0.00012$ (0.012%) at
+   $n = 1{,}000$, with $t = n/m'$ (the formula of Whang, Vander-Zanden and Taylor, "A Linear-Time
+   Probabilistic Counting Algorithm for Database Applications", 1990), against 0.56% on
    $m = 2^{14}$; your measured RMS over 50 seeds should be within 2x of each, and the sketch must
    still convert to the dense $p = 14$ registers exactly (check: equal to a dense-only build).
 8. **Extend:** implement the Manku et al. permuted-table index for 64-bit SimHashes and a
@@ -1457,7 +1558,7 @@ Answer each one out loud in under two minutes, then open the answer.
       how you verify it (exact batch counts on a sampled set of videos).
     - The merge path is idempotent (register-wise max) and late events are handled.
     - Storage cost in \$/month with the arithmetic. Reference at \$0.023/GB-month, 90 days
-      retained: 74 GB × 90 = 6.6 TB ≈ **\$150/month** tiered vs ~1.1 PB ≈ **\$24k/month** dense.
+      retained: 74 GB × 90 = 6.6 TB ≈ **\$150/month** tiered vs ~1.1 PB ≈ **\$25k/month** dense.
     - Names the trade-off you accept (no per-user deletion from an HLL) and the exact fallback
       for anything billed.
 11. **Design:** for [`../interviews/18-ad-click-aggregator.md`](../interviews/18-ad-click-aggregator.md),

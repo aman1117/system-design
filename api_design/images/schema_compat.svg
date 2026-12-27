@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="13 -1 874.46 434" width="1165.95" height="578.67" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="91.63" y="45.96" width="338.38" height="338.38"/></clipPath>
+<clipPath id="c1"><rect x="542.62" y="45.96" width="338.38" height="338.38"/></clipPath>
+</defs>
+<rect x="13" y="-1" width="874.46" height="434" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<g shape-rendering="crispEdges">
+<rect x="92.63" y="46.96" width="252.29" height="84.09" fill="#8fd19e"/>
+<rect x="344.91" y="46.96" width="84.09" height="84.09" fill="#d6257f"/>
+<rect x="92.63" y="131.05" width="252.29" height="84.09" fill="#8fd19e"/>
+<rect x="344.91" y="131.05" width="84.09" height="84.09" fill="#d6257f"/>
+<rect x="92.63" y="215.15" width="336.38" height="84.1" fill="#8fd19e"/>
+<rect x="92.63" y="299.25" width="168.19" height="84.09" fill="#d6257f"/>
+<rect x="260.81" y="299.25" width="168.19" height="84.09" fill="#8fd19e"/>
+</g>
+<path d="M92.63 131.05L429 131.05" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M176.72 46.96L176.72 383.34" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M92.63 215.15L429 215.15" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M260.81 46.96L260.81 383.34" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M92.63 299.25L429 299.25" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M344.91 46.96L344.91 383.34" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+</g>
+<path d="M92.63 46.96L92.63 383.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M92.63 383.34L429 383.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M92.63 46.96L429 46.96" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M429 46.96L429 383.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M134.67 383.34L134.67 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="134.67" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v1</text>
+<path d="M218.77 383.34L218.77 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="218.77" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v2</text>
+<path d="M302.86 383.34L302.86 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="302.86" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v3</text>
+<path d="M386.96 383.34L386.96 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="386.96" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v3′</text>
+<text x="386.96" y="409.34" font-size="10" fill="#1a1a1a" text-anchor="middle">(reuses #3)</text>
+<text x="260.81" y="423.69" font-size="11" fill="#1a1a1a" text-anchor="middle">schema of the reader</text>
+<path d="M92.63 89.01L89.13 89.01" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="86.13" y="91.71" font-size="10" fill="#1a1a1a" text-anchor="end">v1</text>
+<path d="M92.63 173.1L89.13 173.1" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="86.13" y="175.8" font-size="10" fill="#1a1a1a" text-anchor="end">v2</text>
+<path d="M92.63 257.2L89.13 257.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="86.13" y="259.9" font-size="10" fill="#1a1a1a" text-anchor="end">v3</text>
+<path d="M92.63 341.29L89.13 341.29" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="86.13" y="337.99" font-size="10" fill="#1a1a1a" text-anchor="end">v3′</text>
+<text x="86.13" y="349.99" font-size="10" fill="#1a1a1a" text-anchor="end">(reuses #3)</text>
+<text x="25.28" y="218.12" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 25.28 215.15)">schema of the writer</text>
+<text x="134.67" y="92.25" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="218.77" y="92.25" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="302.86" y="92.25" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="386.96" y="92.25" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="134.67" y="176.34" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="218.77" y="176.34" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="302.86" y="176.34" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="386.96" y="176.34" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="134.67" y="260.44" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="218.77" y="260.44" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="302.86" y="260.44" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="386.96" y="260.44" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="134.67" y="344.53" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="218.77" y="344.53" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="302.86" y="344.53" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="386.96" y="344.53" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="260.81" y="38.23" font-size="13" fill="#1a1a1a" text-anchor="middle">tag-length-value (protobuf-style)</text>
+<g clip-path="url(#c1)">
+<g shape-rendering="crispEdges">
+<rect x="543.62" y="46.96" width="84.1" height="84.09" fill="#8fd19e"/>
+<rect x="627.72" y="46.96" width="252.28" height="84.09" fill="#fdc086"/>
+<rect x="543.62" y="131.05" width="168.19" height="84.09" fill="#8fd19e"/>
+<rect x="711.82" y="131.05" width="168.19" height="84.09" fill="#d6257f"/>
+<rect x="543.62" y="215.15" width="168.19" height="84.1" fill="#d6257f"/>
+<rect x="711.82" y="215.15" width="168.19" height="84.1" fill="#8fd19e"/>
+<rect x="543.62" y="299.25" width="168.19" height="84.09" fill="#d6257f"/>
+<rect x="711.82" y="299.25" width="168.19" height="84.09" fill="#8fd19e"/>
+</g>
+<path d="M543.62 131.05L880 131.05" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M627.72 46.96L627.72 383.34" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M543.62 215.15L880 215.15" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M711.82 46.96L711.82 383.34" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M543.62 299.25L880 299.25" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+<path d="M795.91 46.96L795.91 383.34" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+</g>
+<path d="M543.62 46.96L543.62 383.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M543.62 383.34L880 383.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M543.62 46.96L880 46.96" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M880 46.96L880 383.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M585.67 383.34L585.67 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="585.67" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v1</text>
+<path d="M669.77 383.34L669.77 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="669.77" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v2</text>
+<path d="M753.86 383.34L753.86 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="753.86" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v3</text>
+<path d="M837.96 383.34L837.96 386.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="837.96" y="397.34" font-size="10" fill="#1a1a1a" text-anchor="middle">v3′</text>
+<text x="837.96" y="409.34" font-size="10" fill="#1a1a1a" text-anchor="middle">(reuses #3)</text>
+<text x="711.82" y="423.69" font-size="11" fill="#1a1a1a" text-anchor="middle">schema of the reader</text>
+<path d="M543.62 89.01L540.12 89.01" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="537.12" y="91.71" font-size="10" fill="#1a1a1a" text-anchor="end">v1</text>
+<path d="M543.62 173.1L540.12 173.1" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="537.12" y="175.8" font-size="10" fill="#1a1a1a" text-anchor="end">v2</text>
+<path d="M543.62 257.2L540.12 257.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="537.12" y="259.9" font-size="10" fill="#1a1a1a" text-anchor="end">v3</text>
+<path d="M543.62 341.29L540.12 341.29" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="537.12" y="337.99" font-size="10" fill="#1a1a1a" text-anchor="end">v3′</text>
+<text x="537.12" y="349.99" font-size="10" fill="#1a1a1a" text-anchor="end">(reuses #3)</text>
+<text x="476.27" y="218.12" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 476.27 215.15)">schema of the writer</text>
+<text x="585.67" y="92.25" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="669.77" y="92.25" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">error</text>
+<text x="753.86" y="92.25" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">error</text>
+<text x="837.96" y="92.25" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">error</text>
+<text x="585.67" y="176.34" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="669.77" y="176.34" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="753.86" y="176.34" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="837.96" y="176.34" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="585.67" y="260.44" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="669.77" y="260.44" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="753.86" y="260.44" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="837.96" y="260.44" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="585.67" y="344.53" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="669.77" y="344.53" font-size="12" fill="white" text-anchor="middle" font-weight="bold">corrupt</text>
+<text x="753.86" y="344.53" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="837.96" y="344.53" font-size="12" fill="#1a1a1a" text-anchor="middle" font-weight="bold">ok</text>
+<text x="711.82" y="38.23" font-size="13" fill="#1a1a1a" text-anchor="middle">positional (columns in order)</text>
+<text x="486.31" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Can this reader decode what that writer wrote? (ok, loud error, SILENT corruption)</text>
+</svg>

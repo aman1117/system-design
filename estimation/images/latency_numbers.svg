@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 938.45 419.6" width="1251.27" height="559.47" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="214.34" y="23.48" width="242.37" height="358.46"/></clipPath>
+<clipPath id="c1"><rect x="688.63" y="23.48" width="242.37" height="358.46"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="938.45" height="419.6" fill="#ffffff"/>
+<path d="M231.04 24.48L231.04 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M298.44 24.48L298.44 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M365.84 24.48L365.84 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M433.24 24.48L433.24 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="-8755.62" y="347.73" width="9170.35" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="324.11" width="9150.69" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="300.49" width="9143.93" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="276.87" width="9121.46" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="253.25" width="9114.7" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="229.64" width="9107.93" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="206.02" width="9102.95" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="182.4" width="9076.53" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="158.78" width="9064.78" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="135.16" width="9031.59" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="111.54" width="9018.07" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="87.92" width="9005.65" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="64.3" width="9002.36" height="17.01" fill="#1f77b4"/>
+<rect x="-8755.62" y="40.68" width="8979.9" height="17.01" fill="#1f77b4"/>
+</g>
+<path d="M215.34 24.48L215.34 380.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M215.34 380.94L455.71 380.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M231.04 380.94L231.04 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="231.04" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 ns</text>
+<path d="M298.44 380.94L298.44 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="298.44" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 µs</text>
+<path d="M365.84 380.94L365.84 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="365.84" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 ms</text>
+<path d="M433.24 380.94L433.24 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="433.24" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 s</text>
+<text x="335.53" y="409.29" font-size="11" fill="#1a1a1a" text-anchor="middle">latency (log scale: each line is 1,000 × the last)</text>
+<path d="M215.34 356.23L211.84 356.23" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="358.93" font-size="10" fill="#1a1a1a" text-anchor="end">Packet California → Netherlands → California</text>
+<path d="M215.34 332.62L211.84 332.62" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="335.32" font-size="10" fill="#1a1a1a" text-anchor="end">Read 1 MB sequentially from disk</text>
+<path d="M215.34 309L211.84 309" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="311.7" font-size="10" fill="#1a1a1a" text-anchor="end">Disk seek</text>
+<path d="M215.34 285.38L211.84 285.38" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="288.08" font-size="10" fill="#1a1a1a" text-anchor="end">Read 1 MB sequentially from SSD</text>
+<path d="M215.34 261.76L211.84 261.76" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="264.46" font-size="10" fill="#1a1a1a" text-anchor="end">Round trip within same datacenter</text>
+<path d="M215.34 238.14L211.84 238.14" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="240.84" font-size="10" fill="#1a1a1a" text-anchor="end">Read 1 MB sequentially from memory</text>
+<path d="M215.34 214.52L211.84 214.52" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="217.22" font-size="10" fill="#1a1a1a" text-anchor="end">Read 4 KB randomly from SSD</text>
+<path d="M215.34 190.9L211.84 190.9" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="193.6" font-size="10" fill="#1a1a1a" text-anchor="end">Send 1 KB over 1 Gb/s network</text>
+<path d="M215.34 167.28L211.84 167.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="169.98" font-size="10" fill="#1a1a1a" text-anchor="end">Compress 1 KB (Snappy-class)</text>
+<path d="M215.34 143.66L211.84 143.66" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="146.36" font-size="10" fill="#1a1a1a" text-anchor="end">Main memory reference</text>
+<path d="M215.34 120.04L211.84 120.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="122.74" font-size="10" fill="#1a1a1a" text-anchor="end">Mutex lock/unlock</text>
+<path d="M215.34 96.42L211.84 96.42" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="99.12" font-size="10" fill="#1a1a1a" text-anchor="end">L2 cache reference</text>
+<path d="M215.34 72.8L211.84 72.8" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="75.5" font-size="10" fill="#1a1a1a" text-anchor="end">Branch mispredict</text>
+<path d="M215.34 49.19L211.84 49.19" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.84" y="51.89" font-size="10" fill="#1a1a1a" text-anchor="end">L1 cache reference</text>
+<text x="418.69" y="358.8" font-size="9.5" fill="#1a1a1a">150 ms</text>
+<text x="399.03" y="335.18" font-size="9.5" fill="#1a1a1a">20 ms</text>
+<text x="392.27" y="311.56" font-size="9.5" fill="#1a1a1a">10 ms</text>
+<text x="369.8" y="287.94" font-size="9.5" fill="#1a1a1a">1 ms</text>
+<text x="363.04" y="264.32" font-size="9.5" fill="#1a1a1a">500 µs</text>
+<text x="356.27" y="240.7" font-size="9.5" fill="#1a1a1a">250 µs</text>
+<text x="351.29" y="217.08" font-size="9.5" fill="#1a1a1a">150 µs</text>
+<text x="324.87" y="193.47" font-size="9.5" fill="#1a1a1a">10 µs</text>
+<text x="313.12" y="169.85" font-size="9.5" fill="#1a1a1a">3 µs</text>
+<text x="279.93" y="146.23" font-size="9.5" fill="#1a1a1a">100 ns</text>
+<text x="266.41" y="122.61" font-size="9.5" fill="#1a1a1a">25 ns</text>
+<text x="253.99" y="98.99" font-size="9.5" fill="#1a1a1a">7 ns</text>
+<text x="250.7" y="75.37" font-size="9.5" fill="#1a1a1a">5 ns</text>
+<text x="228.24" y="51.75" font-size="9.5" fill="#1a1a1a">0.5 ns</text>
+<text x="335.53" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Classic numbers (~2010)</text>
+<path d="M705.33 24.48L705.33 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M772.73 24.48L772.73 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M840.13 24.48L840.13 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M907.53 24.48L907.53 380.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c1)">
+<rect x="-8281.33" y="346.39" width="9170.35" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="320.92" width="9164.22" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="295.44" width="9162.19" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="269.97" width="9137.16" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="244.49" width="9137.16" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="219.01" width="9121.46" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="193.54" width="9105.76" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="168.06" width="9105.76" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="142.59" width="9092.23" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="117.11" width="9096.82" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="91.63" width="9029.42" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="66.16" width="9031.59" height="18.34" fill="#e8710a"/>
+<rect x="-8281.33" y="40.68" width="8986.66" height="18.34" fill="#e8710a"/>
+</g>
+<path d="M689.63 24.48L689.63 380.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M689.63 380.94L930 380.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M705.33 380.94L705.33 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="705.33" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 ns</text>
+<path d="M772.73 380.94L772.73 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="772.73" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 µs</text>
+<path d="M840.13 380.94L840.13 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="840.13" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 ms</text>
+<path d="M907.53 380.94L907.53 384.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="907.53" y="394.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1 s</text>
+<text x="809.82" y="409.29" font-size="11" fill="#1a1a1a" text-anchor="middle">latency (log scale: each line is 1,000 × the last)</text>
+<path d="M689.63 355.57L686.13 355.57" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="358.27" font-size="10" fill="#1a1a1a" text-anchor="end">Round trip US ↔ Asia/Australia</text>
+<path d="M689.63 330.09L686.13 330.09" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="332.79" font-size="10" fill="#1a1a1a" text-anchor="end">Round trip US East ↔ Europe</text>
+<path d="M689.63 304.61L686.13 304.61" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="307.31" font-size="10" fill="#1a1a1a" text-anchor="end">Round trip US East ↔ US West</text>
+<path d="M689.63 279.14L686.13 279.14" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="281.84" font-size="10" fill="#1a1a1a" text-anchor="end">Read 1 MB sequentially from HDD (~200 MB/s)</text>
+<path d="M689.63 253.66L686.13 253.66" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="256.36" font-size="10" fill="#1a1a1a" text-anchor="end">Disk seek (HDD, unchanged)</text>
+<path d="M689.63 228.19L686.13 228.19" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="230.89" font-size="10" fill="#1a1a1a" text-anchor="end">Round trip between availability zones</text>
+<path d="M689.63 202.71L686.13 202.71" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="205.41" font-size="10" fill="#1a1a1a" text-anchor="end">Read 1 MB sequentially from NVMe SSD</text>
+<path d="M689.63 177.23L686.13 177.23" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="179.93" font-size="10" fill="#1a1a1a" text-anchor="end">Round trip within an availability zone</text>
+<path d="M689.63 151.76L686.13 151.76" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="154.46" font-size="10" fill="#1a1a1a" text-anchor="end">Read 1 MB sequentially from memory</text>
+<path d="M689.63 126.28L686.13 126.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="128.98" font-size="10" fill="#1a1a1a" text-anchor="end">Read 4 KB randomly from NVMe SSD</text>
+<path d="M689.63 100.81L686.13 100.81" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="103.51" font-size="10" fill="#1a1a1a" text-anchor="end">Send 1 KB over 100 Gb/s network (serialization)</text>
+<path d="M689.63 75.33L686.13 75.33" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="78.03" font-size="10" fill="#1a1a1a" text-anchor="end">Main memory reference</text>
+<path d="M689.63 49.85L686.13 49.85" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.13" y="52.55" font-size="10" fill="#1a1a1a" text-anchor="end">L1 cache reference</text>
+<text x="892.98" y="358.13" font-size="9.5" fill="#1a1a1a">150 ms</text>
+<text x="886.85" y="332.65" font-size="9.5" fill="#1a1a1a">80 ms</text>
+<text x="884.82" y="307.18" font-size="9.5" fill="#1a1a1a">65 ms</text>
+<text x="859.79" y="281.7" font-size="9.5" fill="#1a1a1a">5 ms</text>
+<text x="859.79" y="256.23" font-size="9.5" fill="#1a1a1a">5 ms</text>
+<text x="844.09" y="230.75" font-size="9.5" fill="#1a1a1a">1 ms</text>
+<text x="828.39" y="205.27" font-size="9.5" fill="#1a1a1a">200 µs</text>
+<text x="828.39" y="179.8" font-size="9.5" fill="#1a1a1a">200 µs</text>
+<text x="814.86" y="154.32" font-size="9.5" fill="#1a1a1a">50 µs</text>
+<text x="819.45" y="128.85" font-size="9.5" fill="#1a1a1a">80 µs</text>
+<text x="752.05" y="103.37" font-size="9.5" fill="#1a1a1a">80 ns</text>
+<text x="754.22" y="77.9" font-size="9.5" fill="#1a1a1a">100 ns</text>
+<text x="709.29" y="52.42" font-size="9.5" fill="#1a1a1a">1 ns</text>
+<text x="809.82" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">2020s, order of magnitude</text>
+</svg>

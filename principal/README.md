@@ -24,41 +24,47 @@ rubric. No spreadsheet, no vendor calculator: you see every line.
 
 ## Files
 
+Each calculator is a header with the documented functions and a small program of the same name that
+prints the examples: read `capacity.hpp`, run `./run principal/capacity`.
+
 | File | What it teaches |
 |------|-----------------|
-| `mock_interview.py` | A timed mock: `PROBLEMS` (the 43 designs in `../interviews/` and their hard parts), `SCHEDULE` (the study week of each, from the root README's plan), `PHASES` (budgets, phrases, traps), `PROBES`, `FOLLOW_UPS` (100 in 10 themes), the 7-signal rubric `level_from_scores()`, and `DEEP_DIVE` (the past-project round, section 14). `--seed`, `--minutes 60`, `--problem 17`, `--upto-week 12` (only problems you have reached in the plan), `--studied 01,03,25` (only the ones you list; with both, the union), `--grade`, `--followups`, `--deep-dive`. |
-| `framework_visual.py` | Terminal walkthrough of the 45-minute framework on a news feed: clock, what you say and draw, the probe, the signal. |
-| `estimation_drill.py` | `make_problem()` (seeded problems in six product shapes), `solve()` (DAU → QPS → storage → egress → servers), `grade()` (2x / 10x tolerance), `newsfeed()` (the assumptions of `../interviews/05-news-feed.md`), `celebrity_threshold()`. `--quiz` grades you. |
-| `tradeoff_matrix.py` | `Decision`, `flip_interval()` (exact weight range where the winner survives), `brute_flip()`, `tornado()`, `win_probability()` (Monte Carlo). Example: a payments-ledger datastore. |
-| `cost_model.py` | TCO with approximate 2024 us-east-1 list prices: `tiered_cost()`, `compute_cost()` (on-demand vs commitments), `monthly_bill()` for three architectures, `commitment_breakeven()`, `build_vs_buy()`. |
-| `capacity.py` | `forecast()`, `fit_growth()` (least squares on log demand + 12 seasonal terms), `plan()` (headroom, N+spares, zone loss under policy B (survivors may reach 85%) or `policy="A"` (survivors stay at the target, as `estimation.servers_needed`); which binds), `procurement()`, `overload_probability()`. |
-| `principal_check.py` | Every calculator vs a hand computation, brute force or simulation: 33 checks, four negative controls (flat-rate egress, a fleet sized on the average, a sign-flipped flip formula, independently drawn chat reads), ~2 s. |
-| `make_figures.py` → `images/` | Draws the 7 figures below from the code (~10 s). |
+| `mock_interview.hpp`, `mock_interview.cpp` | A timed mock: `PROBLEMS` (the 43 designs in `../interviews/` and their hard parts), `SCHEDULE` (the study week of each, from the root README's plan), `PHASES` (budgets, phrases, traps), `PROBES`, `FOLLOW_UPS` (100 in 10 themes), the 7-signal rubric `level_from_scores()`, and `DEEP_DIVE` (the past-project round, section 14). `--seed`, `--minutes 60`, `--problem 17`, `--upto-week 12` (only problems you have reached in the plan), `--studied 01,03,25` (only the ones you list; with both, the union), `--grade`, `--followups`, `--deep-dive`. |
+| `framework_visual.cpp` | Terminal walkthrough of the 45-minute framework on a news feed: clock, what you say and draw, the probe, the signal. |
+| `estimation_drill.hpp`, `estimation_drill.cpp` | `make_problem()` (seeded problems in six product shapes), `solve()` (DAU → QPS → storage → egress → servers), `grade()` (2x / 10x tolerance), `newsfeed()` (the assumptions of `../interviews/05-news-feed.md`), `celebrity_threshold()`. `--quiz` grades you. |
+| `tradeoff_matrix.hpp`, `tradeoff_matrix.cpp` | `Decision`, `flip_interval()` (exact weight range where the winner survives), `brute_flip()`, `tornado()`, `win_probability()` (Monte Carlo). Example: a payments-ledger datastore. |
+| `cost_model.hpp`, `cost_model.cpp` | TCO with approximate 2024 us-east-1 list prices: `tiered_cost()`, `compute_cost()` (on-demand vs commitments), `monthly_bill()` for three architectures, `commitment_breakeven()`, `build_vs_buy()`. |
+| `capacity.hpp`, `capacity.cpp` | `forecast()`, `fit_growth()` (least squares on log demand + 12 seasonal terms), `plan()` (headroom, N+spares, zone loss under policy B (survivors may reach 85%) or `Policy::A` (survivors stay at the target, as `servers_needed()` in `../estimation/`); which binds), `procurement()`, `overload_probability()`. |
+| `principal_check.cpp` | Every calculator vs a hand computation, brute force or simulation: 33 checks, four negative controls (flat-rate egress, a fleet sized on the average, a sign-flipped flip formula, independently drawn chat reads), < 1 s. |
+| `make_figures.cpp` → `images/` | Draws the 7 figures below from the code (< 1 s). |
 | `templates/` | `design_doc.md` (RFC skeleton), `adr.md` (one decision, door type, revisit triggers), `design_review_checklist.md` (nine areas), `interview_scorecard.md` (7 signals with level-4 anchors, evidence, time check, red flags), `project_deep_dive.md` (the past-project round: structure, probes, impact in numbers). |
 
 ### Suggested order
 
+Run everything from the root of the repository. `./run` builds a program first if it has to; after
+that, every program here takes less than a second.
+
 1. Read sections 1–2 (what is graded, the framework). Run
-   `python principal/framework_visual.py` and press Enter through the six phases (~2 min).
-2. Read sections 3–4, run `python principal/estimation_drill.py` (< 1 s), then drill with
+   `./run principal/framework_visual` and press Enter through the six phases (~2 min).
+2. Read sections 3–4, run `./run principal/estimation_drill`, then drill with
    `--seed 11 --quiz` until you are within 2x in under four minutes.
-3. Read sections 5–7. Run `python principal/tradeoff_matrix.py` (~1 s) and change one score to
-   see the flip points move.
+3. Read sections 5–7. Run `./run principal/tradeoff_matrix`, then change one score in
+   `ledger_decision()` (`tradeoff_matrix.hpp`) and run it again to see the flip points move.
 4. Read section 8 (the worked interview) slowly, then section 9 (three levels of answer).
-5. Read sections 10–11 with `python principal/cost_model.py` and `python principal/capacity.py`
-   open (< 1 s each).
-6. Run `python principal/principal_check.py`: every number in sections 4–11, checked (~2 s).
+5. Read sections 10–11 with the output of `./run principal/cost_model` and
+   `./run principal/capacity` open.
+6. Run `./run principal/principal_check`: every number in sections 4–11, checked (< 1 s).
 7. Read sections 12–16 with the five files in `templates/` open next to them; fill in
    `templates/project_deep_dive.md` for one project and rehearse it with
-   `python principal/mock_interview.py --deep-dive` (45 min).
+   `./run principal/mock_interview --deep-dive` (45 min).
 8. Read sections 17–19, then do a real mock:
-   `python principal/mock_interview.py` (45 min), fill in `templates/interview_scorecard.md`, and
+   `./run principal/mock_interview` (45 min), fill in `templates/interview_scorecard.md`, and
    grade yourself with `--grade`. Following the root README's plan? Add `--upto-week W` so the
    draw only includes designs you have studied by week W (or `--studied 01,03,25` for your own
    list): an unread problem is a test of luck, not of practice.
 9. Answer the interview check out loud, then do the exercises.
 
-To redraw the pictures: `python principal/make_figures.py` (~10 s; needs matplotlib and numpy).
+To redraw the pictures: `./run principal/make_figures`.
 
 ---
 
@@ -68,7 +74,7 @@ To redraw the pictures: `python principal/make_figures.py` (~10 s; needs matplot
 *evidence of how you would behave as the senior technical person in a room where nobody knows
 the answer yet*. A perfect architecture recited from memory gives no evidence; a reasonable one
 reached by visible, quantified reasoning gives forty minutes of it. The signals are similar
-across companies (the rubric in `mock_interview.py` is a synthesis, not any one company's form):
+across companies (the rubric in `mock_interview.hpp` is a synthesis, not any one company's form):
 
 | Signal | What the interviewer writes down when it is strong | What sinks it |
 |---|---|---|
@@ -82,7 +88,7 @@ across companies (the rubric in `mock_interview.py` is a synthesis, not any one 
 
 **How the bar moves with level.** The same seven signals, scored 1–4, with a different bar:
 
-![The bar per level on 7 signals](images/level_radar.png)
+![The bar per level on 7 signals](images/level_radar.svg)
 
 **What to look at:** the senior polygon (blue) needs a 3 on scope, depth and communication but
 only a 2 on ambiguity, trade-offs, drive and operability: a senior candidate may be steered.
@@ -98,7 +104,9 @@ total; staff never takes that point on technical depth or drive, and principal h
 all, so depth cannot be bought back with polish: `--grade 4,4,4,2,4,4,4` and
 `--grade 4,2,4,2,4,2,4` read as senior, `--grade 3,2,3,3,4,3,3` as staff, and
 `--grade 4,3,4,3,4,3,4` as principal.
-`principal_check.py` proves the mapping monotone over all $4^7 = 16{,}384$ score vectors.
+The mapping is *monotone*: raising any one score never lowers the level. `principal_check.cpp`
+proves it by trying everything: 4 possible scores for each of 7 signals make $4^7 = 16{,}384$ lists
+of seven scores.
 
 The three sentences that summarize the levels:
 
@@ -114,9 +122,9 @@ The three sentences that summarize the levels:
 **The problem.** Most failed design interviews are not wrong; they are *unfinished*. The
 candidate spends 20 minutes on requirements and API, draws boxes until minute 38, and never
 reaches the deep dive, which is where depth, trade-offs and operability are scored. The fix is
-a clock with explicit budgets and exit conditions, which `mock_interview.PHASES` encodes:
+a clock with explicit budgets and exit conditions, which `PHASES` in `mock_interview.hpp` encodes:
 
-![Time allocation in a 45- and a 60-minute interview](images/time_allocation.png)
+![Time allocation in a 45- and a 60-minute interview](images/time_allocation.svg)
 
 **What to look at:** in a 45-minute interview, 15 minutes (one third) go to deep dives and the
 first 15 minutes cover *all* of scoping, estimation, API and data model. That front section is
@@ -166,7 +174,9 @@ The last row is the one most candidates skip: asking **"what would make this fai
 minute three says you design for the bad day. Every NFR carries a number and a consequence:
 
 - *Latency:* "feed p99 < 300 ms" → the feed cannot do a fan-out read across 200 followees at
-  request time (see the tail-at-scale math in [`../estimation/`](../estimation/)).
+  request time. If one read is slow 1% of the time, all 200 are fast with probability
+  $0.99^{200} = 0.13$, so 87% of the feeds wait for at least one slow read (the tail-at-scale math in
+  [`../estimation/`](../estimation/)).
 - *Availability:* "99.9%" = 8.8 hours of downtime a year; "99.99%" = 53 minutes.
 - *Durability:* "never lose a photo" → replicated or erasure-coded storage
   ([`../blob_storage/`](../blob_storage/)); a different number from availability.
@@ -185,7 +195,13 @@ fights happen *before* the code exists.
 count) or spend eight minutes on numbers they never use. Estimates exist to make **decisions**:
 one machine or many, read- or write-heavy, compute or egress, how many shards.
 
-The chain, one multiplication per step (`estimation_drill.solve()`):
+**First with numbers.** 500 million people use the product every day (DAU, daily active users) and
+each posts 0.4 times a day. That is 500M × 0.4 = 200M posts a day. A day has 86,400 seconds, so
+200M / 86,400 = 2,315 posts per second on average (QPS, queries per second), and three times that,
+6,944, at the busiest moment.
+
+The whole chain has one multiplication per step (`solve()` in `estimation_drill.hpp`). The brackets
+$\lceil x \rceil$ mean "round up to a whole number":
 
 ```math
 \begin{aligned}
@@ -199,7 +215,7 @@ The chain, one multiplication per step (`estimation_drill.solve()`):
 
 The news feed of section 8 (the same assumptions as
 [`../interviews/05-news-feed.md`](../interviews/05-news-feed.md)), as printed by
-`python principal/estimation_drill.py`:
+`./run principal/estimation_drill`:
 
 ```
 News feed numbers used in the worked interview (same assumptions as interviews/05, 500M DAU):
@@ -217,13 +233,15 @@ costs ~1.4M inserts/s at peak (affordable for an in-memory store sharded over ~1
 appends per node per second), but a single 100M-follower account would cost 72 s of that whole
 budget, hence the celebrity special case; timelines of 16-byte (post, author) entries are
 12.8 TB of RAM for two copies (~130 cache nodes, not thousands); post rows are ~66 TB/year
-(sharded storage, not one box). The two threshold lines are the same formula with two budgets,
-a 50x difference: section 8 shows how to choose.
+(sharded storage, not one box). The two threshold lines are one formula with two budgets: share of
+the fleet × inserts per second × seconds. 0.10 × 1.39M × 5 = 694k followers and
+0.01 × 1.39M × 1 = 14k, a 50x difference: section 8 shows how to choose.
 
 **Safe rounding:** $1 \text{ day} \approx 10^5$ s is 16% off and changes no decision; a
 million a day is ~12/s. **The grader** accepts 2x as "on target" and 10x as "right order of
-magnitude", which is how interviewers listen; a 100x error (bits vs bytes, forgetting 86,400)
-changes the design. Latency numbers and queueing live in [`../estimation/`](../estimation/).
+magnitude", which is how interviewers listen. Two slips are worse than rounding: bits vs bytes is 8x
+and can change the network link you pick; forgetting to divide by 86,400 is 86,400x and changes the
+design. Latency numbers and queueing live in [`../estimation/`](../estimation/).
 A drill problem:
 
 ```
@@ -233,16 +251,15 @@ A drill problem:
     cache (20% of a day's reads) 91 GB   servers at 60% 35
 ```
 
-Chat's read:write ratio is small: a message is read only by its recipients (1.2–5 per message
-in the drill; 1.8:1 here), against 25:1 for a feed whose posts are read by ~200 followers over
-many loads. Reads and writes cannot be estimated independently: each
-read *is* a delivered write, so reads = writes × recipients. Sample them separately and you get
-nonsense such as a "write-heavy" 0.71:1 chat app (the check's negative control shows independent
-draws do that for most chat problems). So writes are the design driver: every message is a
-durable, ordered append, storage (~276 TB a year with replication) is the line that grows, and
-egress is negligible. A different design from the feed, learned in four multiplications.
-**When not to estimate:** if the interviewer says "assume it fits", give one sentence of scale
-and move on.
+Chat's read:write ratio is small: a message is read only by its recipients (1.2–5 per message in
+the drill; 1.8:1 here), against 25:1 for a feed whose posts are read by ~200 followers over many
+loads. Reads and writes cannot be estimated independently: each read *is* a delivered write, so
+reads = writes × recipients. Sample them separately and you get nonsense such as a "write-heavy"
+0.71:1 chat app (in the check's negative control, independent draws do that for 50 of 79 chat
+problems). So writes are the design driver: every message is a durable, ordered append, storage
+(~276 TB a year with replication) is the line that grows, and egress is negligible. A different
+design from the feed, learned in four multiplications. **When not to estimate:** if the interviewer
+says "assume it fits", give one sentence of scale and move on.
 
 ## 5. Deciding under uncertainty: doors, reversibility and the trade-off sentence
 
@@ -295,8 +312,8 @@ signal at staff+.
 **The problem.** Teams argue about *conclusions* ("DynamoDB!") when they disagree about
 *weights* (five-year scale vs team familiarity). A weighted matrix makes weights explicit, and
 its value is the **sensitivity analysis**: which belief would have to change for the answer to
-change. `tradeoff_matrix.ledger_decision()` scores datastores for a new payments ledger (~2k
-writes/s); the scores are illustrative judgements:
+change. `ledger_decision()` in `tradeoff_matrix.hpp` scores datastores for a new payments ledger
+(~2k writes/s); the scores are illustrative judgements:
 
 ```
   criterion                        weight  Postgres + r  DynamoDB-sty  Spanner-styl
@@ -317,31 +334,42 @@ writes/s); the scores are illustrative judgements:
     Multi-region readiness           now 2: above 4.67 -> Spanner-style NewSQL
 ```
 
-**The flip point, derived.** Vary one weight $w_k$ with the others fixed. For the winner $\ast$
-and a challenger $j$, let $A$ be the weighted sum over the other criteria and $W$ their total
-weight. The gap in weighted-average score is
+**The flip point, first with numbers.** Take scale headroom, which has weight 3 today. On the other
+five criteria Postgres collects $25 + 20 + 15 + 8 + 4 = 72$ weighted points and NewSQL
+$25 + 8 + 6 + 6 + 10 = 55$, so Postgres leads by 17. On scale NewSQL scores 5 and Postgres 2, so
+every unit of weight wins back 3 points, and the lead is gone at a weight of $17/3 = 5.67$.
+
+**The flip point, derived.** Vary the weight $w_k$ of criterion $k$ with the others fixed. Write
+$s_{kj}$ for the score of option $j$ on criterion $k$, and mark today's winner with $\ast$, so
+$s_{k\ast}$ is its score. For each option let $A$ be its weighted sum over the other criteria
+(above, $A_\ast = 72$ and $A_j = 55$), and let $W$ be their total weight. The winner leads a
+challenger $j$ in weighted-average score by
 
 ```math
 \text{gap}(w_k) = \frac{(A_\ast - A_j) + w_k\,(s_{k\ast} - s_{kj})}{W + w_k}
 ```
 
 The denominator is positive, so the sign of the gap is the sign of a **linear** function of
-$w_k$: there is exactly one crossing, at $w_k = (A_\ast - A_j)/(s_{kj} - s_{k\ast})$. For
-scale headroom: Postgres's other criteria sum to $25 + 20 + 15 + 8 + 4 = 72$, NewSQL's to
-$25 + 8 + 6 + 6 + 10 = 55$, and NewSQL scores 3 points higher on scale, so the flip is at
-$17/3 = 5.67$. `principal_check.py` confirms the closed form against a brute-force weight scan
-on 241 criteria of 61 random decisions with 0 mismatches.
+$w_k$. A straight line crosses zero **at most once**, here at
+$w_k = (A_\ast - A_j)/(s_{kj} - s_{k\ast})$. Two cases never flip: both options score the same on
+$k$ (correctness, 5 and 5: no crossing), or the crossing is at a negative weight (reversibility:
+$(70 - 64)/(3 - 4) = -6$). `principal_check.cpp` confirms the closed form against a brute-force
+weight scan on 241 criteria of 61 decisions (this one and 60 random ones) with 0 mismatches.
 
-![Tornado chart and win probability for the ledger decision](images/decision_tornado.png)
+![Tornado chart and win probability for the ledger decision](images/decision_tornado.svg)
 
 **What to look at:** left, the tornado: each criterion's weight swung by −50% (blue) and +50%
 (red), plotted as Postgres's lead over the runner-up. Every bar stays positive, so no single
 ±50% change flips the decision; the longest bars (team familiarity, scale headroom) are where
-the argument really is. The annotations give the exact flip points: the decision flips only if
-scale headroom is weighted above 5.67 (vs 3 today) or team familiarity below 1.33 (vs 4).
-Right, `win_probability()`: perturbing every weight by a log-normal factor (~±35%), Postgres
-wins 90% of 20,000 trials; adding noise of 0.75 points to every score, 75%. The 21% for NewSQL
-is the honest residual risk, which is what a principal reports.
+the argument really is. The annotations give the exact flip points. Four weights can flip the
+decision, and each must move by 2.67 (today's lead is 8 weighted points, the scores differ by 3):
+team familiarity below 1.33 (4 today), scale headroom above 5.67 (3 today), cost below 0.33
+(3 today) or multi-region readiness above 4.67 (2 today).
+Right, `win_probability()`: you are not sure of the weights, so multiply each by a random factor
+$e^Z$, where $Z$ is normal with standard deviation 0.35 (a *log-normal* factor). It is between ×0.70
+and ×1.42 about two times out of three, and never negative. Postgres then wins 90% of 20,000 trials;
+with an error of 0.75 points (one standard deviation) added to every score as well, 75%. The 21% for
+NewSQL is the honest residual risk, which is what a principal reports.
 
 **In a meeting:** agree weights *before* scoring (or people tune them to their favourite);
 score independently and discuss the biggest disagreements; report flip points as sentences
@@ -356,8 +384,8 @@ weighting both double-counts). The total is never objective.
 **The problem.** If you deep-dive the load balancer, the interviewer will steer you to the hard
 part, and you lose the drive signal. Choose yourself: (1) **where the numbers are extreme** (1.4M
 inserts/s, a 100M-follower account, 6 PB/month of egress); (2) **where correctness can be lost**
-("never", "exactly", "at most" in the requirements); (3) **where the interviewer hinted**. A
-sample of `mock_interview.PROBLEMS` (all 43 are in the code, printed at the deep-dive phase):
+("never", "exactly", "at most" in the requirements); (3) **where the interviewer hinted**. A sample
+of `PROBLEMS` in `mock_interview.hpp` (it has all 43; a mock prints them at the deep-dive phase):
 
 | Problem | Deep dives worth doing |
 |---|---|
@@ -386,9 +414,9 @@ interviewer wants breadth, or the core flow is not yet correct.
 ## 8. A worked 45-minute interview: design a news feed
 
 This is a transcript-style walkthrough of a strong (staff-to-principal) performance, with the
-interviewer's likely probes. The numbers come from `estimation_drill.newsfeed()`; the full
+interviewer's likely probes. The numbers come from `newsfeed()` in `estimation_drill.hpp`; the full
 reference design is [`../interviews/05-news-feed.md`](../interviews/05-news-feed.md). Run
-`python principal/framework_visual.py` for the compressed version.
+`./run principal/framework_visual` for the compressed version.
 
 **[0:00] Interviewer:** Design a news feed, like Twitter's home timeline.
 
@@ -614,8 +642,8 @@ whom).
 ## 10. Cost modelling and TCO
 
 **The problem.** Designs spend 30 minutes on servers and never notice the bill is egress. Cost
-is four multiplications (`cost_model.monthly_bill()`): instance-hours, GB-months, GB transferred
-at a *tiered* rate, and requests. `cost_model.PRICES` holds **approximate 2024 us-east-1 list
+is four multiplications (`monthly_bill()` in `cost_model.hpp`): instance-hours, GB-months, GB
+transferred at a *tiered* rate, and requests. `PRICES` holds **approximate 2024 us-east-1 list
 prices, for illustration only**; real bills depend on region, discounts and the year, so
 re-check current pricing before quoting a number at work. The proportions are what transfer.
 
@@ -629,43 +657,59 @@ Event pipeline  on_demand        $4,415    $29,030         $0         $0    $41,
 Event pipeline  reserved_3y      $1,766    $29,030         $0         $0    $41,472    $72,268  cross_az 57%
 ```
 
-![Monthly bill by category for three architectures](images/cost_breakdown.png)
+![Monthly bill by category for three architectures](images/cost_breakdown.svg)
 
-**What to look at:** three different dominant lines. The URL shortener is compute-bound (72%),
-so a 3-year commitment cuts its bill by 43% (\$3.8k → \$2.2k). The photo service is 73% CDN
-egress (10M users × 100 views/day × 30 days × 200 KB = 6 PB/month); committing on compute saves 2%, while
-shrinking images by 30% would save ~\$40k. The event pipeline is 55% **cross-AZ transfer**:
-200 MB/s replicated to two other zones and read by two consumer groups crosses zone boundaries
-$2/3 + 2 + 2 \times 2/3 = 4$ times per byte, ~2 PB a month at \$0.02/GB. Rack-aware consumers that
-fetch from a same-zone replica (Kafka's KIP-392) remove the consumer share.
+**What to look at:** three different dominant lines. The URL shortener is compute-bound (72%), so a
+3-year commitment cuts its bill by 43% (\$3.8k → \$2.2k). The photo service is 73% CDN egress (10M
+users × 100 views/day × 30 days × 200 KB = 6 PB/month); committing on compute saves 2%, while
+shrinking images by 30% would save ~\$40k. The event pipeline is 55% **cross-AZ transfer**: 200
+MB/s replicated to two other zones and read by two consumer groups crosses zone boundaries
+$2/3 + 2 + 2 \times 2/3 = 4$ times per byte, ~2 PB a month at \$0.02/GB. Why 2/3: a random one of
+three zones is a different one 2 times out of 3. That is the chance that a producer sits in another
+zone than the leader, and the same for each of the two consumer groups; the two followers are
+always in the other two zones. Rack-aware consumers that fetch from a same-zone replica (Kafka's
+KIP-392) remove the consumer share.
 
-**Tiered pricing.** Egress is charged like a tax bracket. For 1 PB/month to the internet:
+**Tiered pricing.** Egress is charged like a tax bracket: every GB pays the price of the tier it
+falls in (`tiered_cost()`).
+
+| GB in the month | \$ per GB to the internet |
+|---|---|
+| the first 10,000 | 0.09 |
+| the next 40,000 | 0.085 |
+| the next 100,000 | 0.07 |
+| everything above 150,000 | 0.05 |
+
+So 1 PB (1,000,000 GB) in a month costs
 
 ```math
 10{,}000 \times 0.09 + 40{,}000 \times 0.085 + 100{,}000 \times 0.07 + 850{,}000 \times 0.05 = \$53{,}800
 ```
 
-A flat first-tier price would say \$90,000 (+67%); `principal_check.py` uses that as a negative
+A flat first-tier price would say \$90,000 (+67%); `principal_check.cpp` uses that as a negative
 control against a GB-by-GB brute force.
 
-**Commitments.** A reservation is billed for every hour; on-demand only for the hours used. With
-an effective rate of a fraction $f$ of on-demand, the break-even utilization is $u = f$: 62% for
-the 1-year and 40% for the 3-year factor used here. Commit for the baseline you will surely run
-for the term; keep the peak on-demand (or spot, for interruptible work).
+**Commitments.** A reservation is billed for every hour; on-demand only for the hours used. If you
+need the server a share $u$ of the time, on-demand costs $u$ × its hourly rate per hour of the
+month. The reservation costs a fraction $f$ of that rate for every hour. They are equal at $u = f$,
+the break-even utilization: 62% for the 1-year and 40% for the 3-year factor used here. Commit for
+the baseline you will surely run for the term; keep the peak on-demand (or spot, for interruptible
+work).
 
-![Commitment break-even and build vs buy](images/cost_decisions.png)
+![Commitment break-even and build vs buy](images/cost_decisions.svg)
 
-**What to look at:** left, the on-demand line crosses the 3-year line at 40% and the 1-year
-line at 62% of the month: a server needed only during business hours (~35%) should stay
-on-demand. Right, build vs buy for a component a vendor sells for \$45k/month: building takes 3
-engineer-years (a team of 3 for a year, \$750k by month 12), then 1.5 engineers plus \$8k/month
-of infrastructure, i.e. \$39k/month. Building only pays back at **month 49**, and only if the
-1.5-FTE estimate holds. That assumes the product can wait a year without the capability. If it
-cannot, you pay the vendor *during* the build too (`build_vs_buy(..., vendor_during_build=True)`,
-the dashed line): \$540k more up front, recovered at \$5,750/month, so the break-even moves to
-**month 143, almost 12 years**, past any planning horizon. The real decision variables are the
-run cost (people, not servers), whether the product can wait, and whether the component is
-differentiating.
+**What to look at:** left, the on-demand line crosses the 3-year line at 40% and the 1-year line at
+62% of the month: a server needed only during business hours (~35%) should stay on-demand. Right,
+build vs buy for a component a vendor sells for \$45k/month: building takes 3 engineer-years (a
+team of 3 for a year, \$750k by month 12), then 1.5 engineers plus \$8k/month of infrastructure,
+i.e. \$39,250/month. After month 12 the two curves are straight lines, and they meet where
+$750{,}000 + 39{,}250 (m - 12) = 45{,}000 m$, at $m = 48.5$. So building only pays back at **month
+49**, and only if the 1.5-FTE estimate holds. That assumes the product can wait a year without the
+capability. If it cannot, you pay the vendor *during* the build too (`.vendor_during_build = true`
+in `build_vs_buy()`, the dashed line): \$540k more up front, recovered at \$5,750/month, so the
+break-even moves to **month 143, almost 12 years**, past any planning horizon. The real decision
+variables are the run cost (people, not servers), whether the product can wait, and whether the
+component is differentiating.
 
 **Build-vs-buy TCO:** people to build *and run* (on-call, upgrades, patches: the forgotten
 line), infra, opportunity cost, vendor risk, exit cost, and whether it differentiates. Build what
@@ -675,31 +719,35 @@ dominant line and its lever.
 ## 11. Capacity planning and forecasting
 
 **The problem.** Capacity is bought before demand arrives, sized for the peak, and padded for
-failures; each padding term is a cost you should name. The sizing rule (`capacity.plan()`):
+failures; each padding term is a cost you should name. The sizing rule (`plan()` in `capacity.hpp`):
 
 ```math
 \text{servers} = \left\lceil \frac{\text{peak}}{\text{per-server capacity} \times \text{target utilization}} \right\rceil + \text{spares}
 ```
 
 then rounded up to an equal number of servers per zone (not necessarily an even number: month 6
-of `python principal/capacity.py` needs 61 per zone, 183 in total). If you promise to survive a
+of `./run principal/capacity` needs 61 per zone, 183 in total). If you promise to survive a
 zone loss, decide what the survivors may do when one of the $z$ zones is gone. There are two
 defensible policies, the same two as [`../estimation/`](../estimation/) section 12
 (`servers_needed`), and you must say which one you use:
 
 - **Policy A, keep the SLO-safe utilization after losing a zone:** the $z - 1$ surviving zones
-  still run at the target, so total capacity is $z/(z-1)$ of the no-loss fleet: **1.5×** for 3
-  zones, **2×** for 2 (`plan(..., policy="A")`: $z \lceil \text{base}/(z-1) \rceil$ + spares).
+  still run at the target. They must hold the whole load between them, so each zone is built for
+  $1/(z-1)$ of it, and you buy $z$ such zones: $z/(z-1)$ of the no-loss fleet, **1.5×** for 3
+  zones, **2×** for 2. In servers (`plan()` with `.policy = Policy::A`) that is
+  $z \lceil \text{base}/(z-1) \rceil$ + spares, where "base" is the rounded-up fraction in the rule
+  above: the servers you need before any spares.
 - **Policy B, accept an emergency utilization during a zone loss** (85% here, above the target
   but below the knee, for the hours a zone is down): the fleet is the larger of "headroom +
   spares" and "the survivors carry peak at 85%", spread evenly across zones (`plan()`'s default).
 
-Use **policy A** when the latency SLO must hold during a zone loss (user-facing tiers whose knee
-is close to the target, or when a zone outage can last days), and **policy B** when a few hours
-of degraded p99 during a rare zone outage is acceptable and the difference is real money; pair
-policy B with load shedding and retry budgets, because 83% leaves little room for a retry storm.
-The rest of this section and question 7 show both. Per-server capacity is the throughput at the latency SLO's knee from a load test
-(not the throughput at 100% CPU; see the hockey stick in [`../estimation/`](../estimation/)).
+Use **policy A** when the latency SLO must hold during a zone loss (user-facing tiers whose knee is
+close to the target, or when a zone outage can last days), and **policy B** when a few hours of
+degraded p99 during a rare zone outage is acceptable and the difference is real money; pair policy
+B with load shedding and retry budgets, because 83% leaves little room for a retry storm. The rest
+of this section and question 7 show both. Per-server capacity is the throughput at the latency
+SLO's knee from a load test (not the throughput at 100% CPU; see the hockey stick in
+[`../estimation/`](../estimation/)).
 
 ```
 4. The headroom tax at 50,000 QPS peak (1,000 QPS per server):
@@ -717,7 +765,7 @@ Policy B: headroom $84 + 2 = 86$ → 29 per zone; zone loss $\lceil 50\text{k}/(
 per zone → **90** (zone loss binds). Policy A costs 38 more servers (42%) to keep p99 inside the
 SLO during the outage.
 
-![The headroom tax and N+k at scale](images/headroom_tax.png)
+![The headroom tax and N+k at scale](images/headroom_tax.svg)
 
 **What to look at:** left, the 60% utilization target is the expensive term (50 → 84 servers);
 N+2 adds 2; surviving a zone loss with 3 zones under policy B adds 4 more and becomes *the binding
@@ -731,19 +779,29 @@ does not scale: with each server down 1% of hours, a 60-server fleet spends 2.2%
 hours a year) with more than 2 servers down, and at 300 servers, thousands of hours. Large
 fleets size spares as a **percentage** (or by zone), not a constant.
 
-**Forecasting.** `fit_growth()` fits $\log y_t = a + b\,t + s_{t \bmod 12}$ to 36 months of noisy
-history by least squares, recovering 4.01%/month growth (true 4.00%) and the December factor
-1.32 (true 1.32). `procurement()` then buys quarterly with a 3-month lead time:
+**Where the 2.2% comes from.** Suppose the 60 servers fail independently. Exactly $i$ of them are
+down with probability $\binom{60}{i} \times 0.01^i \times 0.99^{60-i}$, where $\binom{60}{i}$ is the
+number of ways to choose which $i$. That is 0.547 for none, 0.332 for one and 0.099 for two, so
+$1 - 0.547 - 0.332 - 0.099 = 0.022$ is left for three or more (`overload_probability()`).
 
-![Capacity forecast with procurement](images/capacity_forecast.png)
+**Forecasting.** Growth multiplies: 4% a month means × 1.04 every month. A logarithm turns
+multiplying into adding, so the logarithm of the demand grows along a straight line. `fit_growth()`
+therefore fits $\log y_t = a + b t + s_{t \bmod 12}$ to 36 months of noisy history. Here $y_t$ is the
+peak of month $t$, $a$ the starting level, $b$ the growth ($e^b - 1$ is the 4%), and $s$ holds one
+number per calendar month, highest for December. *Least squares* means: choose them so that the
+squared errors add up to as little as possible. The fit recovers 4.01%/month growth (true 4.00%) and
+the December factor 1.32 (true 1.32). `procurement()` then buys quarterly with a 3-month lead time:
+
+![Capacity forecast with procurement](images/capacity_forecast.svg)
 
 **What to look at:** the red forecast has a November–December peak on top of 4%/month (60%/year)
-growth. The solid green step is usable capacity when you can only order quarterly with a
-3-month lead time: each order must cover the maximum demand until the next order can land, so
-it overshoots, by **29% more server-months** than an ideal just-in-time plan (dashed: 7,794 vs
-6,048). That 29% is the price of lead time and seasonality; cloud elasticity is valuable exactly
-because it shrinks this gap (and in the cloud the step can come down after the peak; on your own
-hardware it never does).
+growth. The solid green step is usable capacity when you can only order quarterly with a 3-month
+lead time: each order must cover the maximum demand until the next order can land, so it
+overshoots, by **29% more server-months** than an ideal just-in-time plan (dashed). A server-month
+is one server kept for one month: added up over the 24 months, 7,794 are bought and 6,048 needed.
+That 29% is the price of lead time and seasonality; cloud elasticity is valuable exactly because it
+shrinks this gap (and in the cloud the step can come down after the peak; on your own hardware it
+never does).
 
 **When not to over-plan.** Early products with unknown demand should buy elasticity (autoscaling,
 on-demand) and measure; forecasting needs history. Plan carefully when lead times are long
@@ -796,10 +854,11 @@ vertical partitioning, then flag-reversible logical sharding, and only then phys
 ## 14. Risk, influence and the organization
 
 **Pre-mortems and the risk register.** "A year from now this failed; write down why." Imagining
-failure gives people permission to raise risks. Each becomes a row: likelihood (1–5), impact
-(1–5), mitigation, owner, trigger; review the top five monthly. Usual suspects: an irreversible
-migration, a dependency SLO assumed rather than measured, one person who understands a component,
-a capacity cliff, a dangerous manual operation (S3 2017, Knight Capital).
+failure gives people permission to raise risks. Each becomes a row: likelihood (1–5), impact (1–5),
+mitigation, owner, trigger; rank the rows by likelihood × impact and review the top five monthly
+(the scores only put risks in order; they are not probabilities or dollars). Usual suspects: an
+irreversible migration, a dependency SLO assumed rather than measured, one person who understands a
+component, a capacity cliff, a dangerous manual operation (S3 2017, Knight Capital).
 
 **Influence without authority.** You rarely own the teams doing the work. Write so others can
 disagree precisely; bring data (flip points turn opinions into testable beliefs); pre-wire
@@ -827,7 +886,7 @@ numbers before and after, a single option ever considered, and "nothing went wro
 `templates/project_deep_dive.md` is the structure: a one-sentence frame, context in numbers, the
 architecture with *your* boxes marked, the hard decision with rejected alternatives and who
 disagreed, execution and what broke, impact in numbers, reflection.
-`python principal/mock_interview.py --deep-dive` runs it against a 45-minute clock (3 + 5 + 8 +
+`./run principal/mock_interview --deep-dive` runs it against a 45-minute clock (3 + 5 + 8 +
 10 + 8 + 6 + 5 minutes) and draws one probe per phase ("Which part did you personally design?",
 "Who disagreed?", "How do you know it worked?"). **Quantifying impact** is where most answers are
 weak: give the baseline and the measurement window ("p99 900 → 250 ms over the following
@@ -838,9 +897,9 @@ made the contested decision, not the most famous system you touched.
 
 ## 15. The 100 follow-up questions
 
-Interviewers draw from a surprisingly stable bank. `python principal/mock_interview.py
---followups` prints all 100, grouped into ten themes of ten; each mock draws two for the
-wrap-up. Two per theme, to calibrate:
+Interviewers draw from a surprisingly stable bank. `./run principal/mock_interview --followups`
+prints all 100, grouped into ten themes of ten; each mock draws two for the wrap-up. Two per theme,
+to calibrate:
 
 | Theme | Examples |
 |---|---|
@@ -1010,8 +1069,8 @@ Practise answering each in under 90 seconds with the trade-off sentence; the int
 
 ## 19. Practical tips, debugging and common interview mistakes
 
-- **Practise out loud, timed**, with `mock_interview.py` and the scorecard: the gap between what
-  you know and what you can say in 45 minutes is what you are training.
+- **Practise out loud, timed**, with `./run principal/mock_interview` and the scorecard: the gap
+  between what you know and what you can say in 45 minutes is what you are training.
 - **Keep a numbers card** you can reproduce from memory: seconds per day/month/year, the latency
   ladder, QPS per box for common components, the nines table, prices to an order of magnitude.
 - **Write requirements and numbers in a corner of the board** and point at them when you decide.
@@ -1081,10 +1140,11 @@ Answer each one out loud in under two minutes, then open the answer.
 6. [Senior] Why is "1 day ≈ 10^5 s" fine, and which errors are not?
    <details><summary>Answer</summary>
 
-   It is 16% off and changes no decision. Not fine: 10x+ errors such as bits vs bytes (8x),
-   forgetting replication and the peak factor together (9x), or not dividing by 86,400.
+   It is 16% off and changes no decision. Not fine: errors of 8x and more, such as bits vs bytes
+   (8x), forgetting replication and the peak factor together (9x), or not dividing by 86,400
+   (86,400x).
 
-   **Follow-up:** Several 16% roundings compound. When does that matter? — Five independent ~16% errors in the same direction compound to ~2x, still "on target"; it matters only at a decision boundary (a fleet that "just fits" one box or one primary). Then redo that one number exactly and say which way the error leans.
+   **Follow-up:** Several 16% roundings compound. When does that matter? — Errors multiply: five of ~16%, all in the same direction, give $1.16^5 = 2.1$, about 2x, the edge of "on target". Independent errors rarely all point the same way, so it is usually less. It matters only at a decision boundary (a fleet that "just fits" one box or one primary). Then redo that one number exactly and say which way the error leans.
 
    </details>
 7. [Staff] Size the fleet: 50k QPS peak, 1k QPS/server, 60% target, N+2, three zones surviving a zone at 85%.
@@ -1115,7 +1175,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    A commitment bills every hour, on-demand only used hours, so break-even utilization equals
    the discount factor: ~62% (1-year) and ~40% (3-year) with the illustrative factors in
-   `cost_model.py`. Commit the certain baseline; keep peaks on-demand or spot.
+   `cost_model.hpp`. Commit the certain baseline; keep peaks on-demand or spot.
 
    **Follow-up:** Growth is uncertain: 4%/month ± 3%. How much do you commit? — Commit to the low end of the forecast's trough for the term (the capacity you would run even in the pessimistic case), and buy flexible commitments (instance-family or spend-based) so a migration does not strand them; the regret of under-committing is a few percent of the bill, of over-committing the whole unused reservation.
 
@@ -1143,8 +1203,11 @@ Answer each one out loud in under two minutes, then open the answer.
 12. [Staff] Derive the flip point of a decision matrix for one weight.
     <details><summary>Answer</summary>
 
-    gap(w) = [(A* − Aj) + w(s_k* − s_kj)]/(W + w); the denominator is positive, so the sign is
-    linear in w with one root, w = (A* − Aj)/(s_kj − s_k*). Ledger: (72 − 55)/(5 − 2) = 5.67.
+    With ∗ the winner and $j$ a challenger, the winner leads by
+    $[(A_\ast - A_j) + w (s_{k\ast} - s_{kj})]/(W + w)$. The denominator is positive, so the sign is
+    that of a straight line in $w$, with at most one root: $w = (A_\ast - A_j)/(s_{kj} - s_{k\ast})$.
+    Ledger: $(72 - 55)/(5 - 2) = 5.67$. No flip if both score the same on that criterion or the
+    root is negative.
 
     **Follow-up:** Two weights move together (scale and multi-region both rise with growth). What then? — The flip set becomes a line in weight space, not a point; scan the joint change (or compute the minimum-norm weight change that flips the winner, exercise 7) and report it as one belief: "Postgres wins unless growth makes scale and multi-region both matter much more than today", with the joint numbers.
 
@@ -1231,9 +1294,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Build cost; run cost in people (on-call, upgrades, security: usually dominant); infra;
     opportunity cost; vendor risk and exit cost; differentiation; and whether the product can
-    wait for the build. The `cost_model.py` example breaks even only at month 49 if 1.5 FTE
+    wait for the build. The `cost_model.hpp` example breaks even only at month 49 if 1.5 FTE
     suffices and nothing is bought meanwhile; if the vendor must run during the 12-month build
-    (`vendor_during_build=True`), the extra \$540k pushes break-even to month 143, ~12 years.
+    (`.vendor_during_build = true`), the extra \$540k pushes break-even to month 143, ~12 years.
 
     **Follow-up:** The vendor raises prices 40% in year 2. Was "buy" wrong? — Not necessarily: re-run the break-even with the new price and the exit cost. If the component is not differentiating, the right move is often to negotiate with a credible exit plan (an abstraction layer, a data export) rather than to build; the time to have priced that was the original ADR's "revisit when".
 
@@ -1302,21 +1365,22 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 21. Exercises
 
-1. **Break the tiers.** In `cost_model.tiered_cost`, replace `min(remaining, size)` with `size`
-   (charge every tier in full). Predict which checks in `principal_check.py` section 1 fail and
-   what the bill for 5 TB becomes; explain why the hand-computed 1 PB check is blind to it.
+1. **Break the tiers.** In `tiered_cost()` (`cost_model.hpp`), replace
+   `std::min(remaining, *t.size_gb)` with `*t.size_gb` (charge every tier in full). Predict which
+   checks in `principal_check.cpp` section 1 fail and what the bill for 5 TB becomes; explain why the
+   hand-computed 1 PB check is blind to it.
    <details><summary>Observed</summary>
 
    Two checks fail: "tiered egress == GB-by-GB brute force" (max difference \$5,820) and "tiered
    cost == clamp formulation" (max difference ~\$99,900). At 5 TB the broken function charges the
    whole first 10 TB tier, \$900 instead of \$450. The 1 PB case still passes because 1 PB fills
-   every bounded tier completely, where `size` and `min(remaining, size)` agree: test cases at
-   tier edges hide this bug; volumes inside a tier expose it.
+   every bounded tier completely, where the size of the tier and the smaller of the two agree: test
+   cases at tier edges hide this bug; volumes inside a tier expose it.
 
    </details>
-2. **Drop the spares.** In `capacity.plan`, delete `+ spares` from `normal`. Which checks fail,
-   and in what fraction of the 2,000 random cases? Why does the zone-loss case sometimes still
-   pass?
+2. **Drop the spares.** In `plan()` (`capacity.hpp`), delete `+ o.spares` from `normal`. Which
+   checks fail, and in what fraction of the 2,000 random cases? Why does the zone-loss case
+   sometimes still pass?
    <details><summary>Observed</summary>
 
    Two checks fail: "plan() == smallest fleet by brute force" with 756 of 2,000 cases (38%)
@@ -1326,51 +1390,60 @@ Answer each one out loud in under two minutes, then open the answer.
    already buys more than N+2.
 
    </details>
-3. **Flip the sign.** In `tradeoff_matrix.flip_interval`, swap the conditions `slope < 0` and
-   `slope > 0`. Predict which checks fail and why the tornado check fails too.
+3. **Flip the sign.** In `flip_interval()` (`tradeoff_matrix.hpp`), swap the conditions `slope < 0`
+   and `slope > 0`. Predict which checks fail and why the tornado check fails too.
    <details><summary>Observed</summary>
 
    "Closed-form flip points == brute-force weight scan" fails with 224 mismatches in 241
    criteria (the ledger's scale-weight flip becomes `inf` instead of 5.667), and "tornado margins
    agree with flip intervals" fails: the tornado bars are computed by re-scoring, independently of
-   `flip_interval`, so once the interval is wrong the two disagree about whether a ±50% swing
+   `flip_interval()`, so once the interval is wrong the two disagree about whether a ±50% swing
    flips the winner. The broken function even reports intervals with `hi < lo`.
 
    </details>
-4. **Spot instances.** Add a `spot` commitment to `cost_model.py` with a discount and an
+4. **Spot instances.** Add a `SPOT` commitment to `cost_model.hpp` with a discount and an
    interruption rate that forces recomputation of lost work. Derive the break-even interruption
    rate and add a check that a simulation matches the formula. Reference model: spot costs a
-   fraction $s$ of on-demand; interruptions are Poisson at rate $r$ per hour; work is
-   checkpointed every $C$ hours and each interruption costs a restart $R$ plus the segment's lost
-   work, so a segment takes $E[T] = (1/r + R)(e^{rC} - 1)$ hours and spot wins while
-   $s \cdot E[T] / C < 1$. With $s = 0.3$, $C = 1$ h, $R = 0.1$ h the break-even is
-   $r^* \approx 1.81$ interruptions per hour (the first-order $r(C/2 + R)$ approximation says
-   1.17). Success: a seeded simulation matches $E[T]$ within 2% at $r = 0.1, 0.5, 1.0$, and a
-   negative control without checkpoints (a 10-hour job, $C = 10$) has $r^* \approx 0.20$: it
-   loses to on-demand at $r = 0.5$, where the checkpointed job still wins.
-5. **Prediction intervals.** Extend `capacity.fit_growth` with bootstrap prediction intervals
-   (resample residuals). Check that ~90% of held-out months fall inside the 90% interval on
-   synthetic data. Success: coverage between 85% and 95% over 20 seeds x 12 held-out months of
-   `sample_history` (5% noise), and a 12-month-ahead interval of roughly ±9-11% (±1.645 x 5% of
-   noise, widened by the uncertainty in $g$); the interval must widen with the horizon.
-6. **Cells.** Add `cells` to `capacity.plan` (fixed-size cells, each with its own N+1). Plot total
+   fraction $s$ of on-demand; interruptions are Poisson at rate $r$ per hour; work is checkpointed
+   every $C$ hours and each interruption costs a restart $R$ plus the segment's lost work. A
+   segment then takes $E[T] = (1/r + R)(e^{rC} - 1)$ hours on average. (Why: $C$ hours pass without
+   an interruption with probability $e^{-rC}$, so a segment fails $e^{rC} - 1$ times on average
+   before it succeeds; add the lost hours and one restart per failure and simplify.) Spot wins
+   while $s \cdot E[T] / C < 1$. With $s = 0.3$, $C = 1$ h, $R = 0.1$ h the break-even is
+   $r^\ast \approx 1.81$ interruptions per hour. The first-order shortcut says that each
+   interruption wastes $C/2 + R$ hours, so a share $1 - r(C/2 + R)$ of the time is useful; setting
+   that equal to $s$ gives 1.17. It is far off because it only holds while $rC$ is small, and here
+   $rC$ is about 1.8. Success: a seeded simulation matches $E[T]$ within 2% at $r = 0.1, 0.5, 1.0$,
+   and a negative control without checkpoints (a 10-hour job, $C = 10$) has $r^\ast \approx 0.20$:
+   it loses to on-demand at $r = 0.5$, where the checkpointed job still wins.
+5. **Prediction intervals.** Extend `fit_growth()` with bootstrap prediction intervals (resample
+   residuals). Check that ~90% of held-out months fall inside the 90% interval on synthetic data.
+   Two hints: 90% of a normal distribution lies within 1.645 standard deviations of its mean, and
+   the residuals are smaller than the real noise, because 13 fitted numbers have adapted to only 36
+   months: multiply them by $\sqrt{36/(36-13)} = 1.25$ first. Success: coverage between 85% and 95%
+   over 20 seeds x 12 held-out months of `sample_history()` (5% noise), and a 12-month-ahead
+   interval of roughly ±9-11% (±1.645 x 5% = ±8.2% of noise, widened by the uncertainty of the
+   fit); the interval must be wider for months 13-24 ahead than for months 1-12 (±10.7% against
+   ±10.1% in theory).
+6. **Cells.** Add a cell size to `PlanOptions` (fixed-size cells, each with its own N+1). Plot total
    servers vs cell size and report the blast radius (customers per cell) next to the overhead.
    Reference (50k QPS, 1k QPS/server, 60%, cells of $c$ servers, $c - 1$ serving):
    $\lceil 50\text{k} / ((c-1) \times 600) \rceil \times c$ = 105 servers for $c = 5$ (21 cells,
    blast radius ~5%), 100 for $c = 10$ (10 cells, 10%), 100 for $c = 20$ (5 cells, 20%), against
    86 for one pool with N+2. Success: your plot reproduces these, and you state the cell size you
    would pick and what its +16% buys.
-7. **Minimum flip.** Add `min_flip_distance(decision)`: the smallest change in L1 norm of the
-   *whole* weight vector that changes the winner. Verify against a grid search on 3-criterion
+7. **Minimum flip.** Add `min_flip_distance(decision)`: the smallest change of the *whole* list of
+   weights that changes the winner, measured in L1 norm (add up how much every weight moved, up or
+   down). Verify against a grid search on 3-criterion
    decisions. Success: within 0.02 (L1) of a 0.01-step grid search on 100 random 3-criterion
-   decisions, and never larger than the smallest single-weight distance from `flip_interval`
+   decisions, and never larger than the smallest single-weight distance from `flip_interval()`
    (moving one weight is one of the directions the minimum ranges over).
-8. **Record your mocks.** Add `--record` to `mock_interview.py` that appends phase timings and
+8. **Record your mocks.** Add `--record` to `mock_interview.cpp` that appends phase timings and
    scores to `principal/out/mocks.jsonl`, and a `--history` summary of average overrun per phase.
    Success: after 20 synthetic sessions with known timings, `--history` prints exactly the
    hand-computed mean overrun per phase against the 45-minute budgets (5, 4, 6, 10, 15, 5); every
    line of the file parses as JSON; a run without `--record` leaves the file untouched.
-9. **LLM serving estimates.** Add an "LLM chat" scenario to `estimation_drill.py` with tokens per
+9. **LLM serving estimates.** Add an "LLM chat" scenario to `estimation_drill.hpp` with tokens per
    request, tokens/s per GPU and \$ per GPU-hour, and output GPUs and \$ per million tokens
    (compare with [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md)).
    Reference, with interview 24's numbers: 4.6M output tokens/s on average at its planning point
@@ -1378,7 +1451,7 @@ Answer each one out loud in under two minutes, then open the answer.
    \$2.50/GPU-hour that is \$2.50 / (1,450 x 3,600 / 10^6) ≈ \$0.48 per million output tokens.
    Success: the drill reproduces these to 1% from the same inputs, and the check recomputes them.
 10. **Design: an ADR.** Your team must choose self-hosted Kafka vs a managed service. Use
-    `cost_model.build_vs_buy` and `tradeoff_matrix.py`, and fill in a copy of `templates/adr.md`
+    `build_vs_buy()` and `tradeoff_matrix.hpp`, and fill in a copy of `templates/adr.md`
     with the flip point and the "revisit when" triggers.
     Success criteria:
     - the monthly \$ of both options is shown with its arithmetic (brokers, storage, cross-AZ,
@@ -1391,7 +1464,7 @@ Answer each one out loud in under two minutes, then open the answer.
     - the door type is stated and justified, with the exit cost of the losing option in \$ or weeks;
     - "revisit when" lists two or more observable triggers (a throughput, a price, a team change);
     - a rollback plan exists if the chosen option fails in the first quarter.
-11. **Design: a full mock.** Run `python principal/mock_interview.py --minutes 60`, design the
+11. **Design: a full mock.** Run `./run principal/mock_interview --minutes 60`, design the
     problem on paper, fill in `templates/interview_scorecard.md`, then turn it into a one-page
     design doc with `templates/design_doc.md` and review it with
     `templates/design_review_checklist.md`.
@@ -1402,7 +1475,7 @@ Answer each one out loud in under two minutes, then open the answer.
     - the failure table gives the blast radius of the worst failure and a rollback for the rollout;
     - the scorecard scores at least 3 on every signal, with timestamped evidence.
 12. **Design: your own deep dive.** Fill in `templates/project_deep_dive.md` for a project you led
-    and run `python principal/mock_interview.py --deep-dive` with a peer playing the interviewer.
+    and run `./run principal/mock_interview --deep-dive` with a peer playing the interviewer.
     Success criteria:
     - every phase finished within its budget (45 minutes in total);
     - at least two rejected alternatives with numbers, and who disagreed and how it was resolved;

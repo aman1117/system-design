@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 866.45 318.8" width="1155.27" height="425.07" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="40.96" y="45.96" width="240.71" height="249.74"/></clipPath>
+<clipPath id="c1"><rect x="332.41" y="45.96" width="240.71" height="249.74"/></clipPath>
+<clipPath id="c2"><rect x="618.29" y="45.96" width="240.71" height="249.74"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="866.45" height="318.8" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<rect x="52.81" y="138.79" width="77" height="155.91" fill="#4C72B0"/>
+<rect x="192.81" y="232.34" width="77" height="62.36" fill="#4C72B0"/>
+<rect x="52.81" y="111.92" width="77" height="26.87" fill="#55A868"/>
+<rect x="192.81" y="205.47" width="77" height="26.87" fill="#55A868"/>
+<rect x="52.81" y="111.92" width="77" height="0" fill="#C44E52"/>
+<rect x="192.81" y="205.47" width="77" height="0" fill="#C44E52"/>
+<rect x="52.81" y="86.74" width="77" height="25.19" fill="#8172B2"/>
+<rect x="192.81" y="180.28" width="77" height="25.19" fill="#8172B2"/>
+<rect x="52.81" y="79.27" width="77" height="7.46" fill="#CCB974"/>
+<rect x="192.81" y="172.82" width="77" height="7.46" fill="#CCB974"/>
+</g>
+<path d="M41.96 46.96L41.96 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M41.96 294.7L280.67 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M91.31 294.7L91.31 298.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="91.31" y="308.7" font-size="10" fill="#1a1a1a" text-anchor="middle">on-demand</text>
+<path d="M231.32 294.7L231.32 298.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="231.32" y="308.7" font-size="10" fill="#1a1a1a" text-anchor="middle">3-yr commit</text>
+<path d="M41.96 294.7L38.46 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="297.4" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M41.96 266.72L38.46 266.72" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="269.42" font-size="10" fill="#1a1a1a" text-anchor="end">0.5</text>
+<path d="M41.96 238.73L38.46 238.73" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="241.43" font-size="10" fill="#1a1a1a" text-anchor="end">1.0</text>
+<path d="M41.96 210.75L38.46 210.75" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="213.45" font-size="10" fill="#1a1a1a" text-anchor="end">1.5</text>
+<path d="M41.96 182.76L38.46 182.76" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="185.46" font-size="10" fill="#1a1a1a" text-anchor="end">2.0</text>
+<path d="M41.96 154.78L38.46 154.78" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="157.48" font-size="10" fill="#1a1a1a" text-anchor="end">2.5</text>
+<path d="M41.96 126.79L38.46 126.79" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="129.49" font-size="10" fill="#1a1a1a" text-anchor="end">3.0</text>
+<path d="M41.96 98.81L38.46 98.81" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="101.51" font-size="10" fill="#1a1a1a" text-anchor="end">3.5</text>
+<path d="M41.96 70.82L38.46 70.82" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="73.52" font-size="10" fill="#1a1a1a" text-anchor="end">4.0</text>
+<text x="11.28" y="173.8" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 170.83)">$ thousand per month</text>
+<text x="91.31" y="74.81" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">$3.8k</text>
+<text x="231.32" y="169.29" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">$2.2k</text>
+<text x="161.31" y="38.23" font-size="13" fill="#1a1a1a" text-anchor="middle">URL shortener</text>
+<rect x="196.67" y="52.96" width="78" height="75.8" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="202.17" y="59.66" width="21" height="7.2" fill="#4C72B0"/>
+<text x="229.17" y="65.96" font-size="10" fill="#1a1a1a">compute</text>
+<rect x="202.17" y="73.46" width="21" height="7.2" fill="#55A868"/>
+<text x="229.17" y="79.76" font-size="10" fill="#1a1a1a">storage</text>
+<rect x="202.17" y="87.26" width="21" height="7.2" fill="#C44E52"/>
+<text x="229.17" y="93.56" font-size="10" fill="#1a1a1a">requests</text>
+<rect x="202.17" y="101.06" width="21" height="7.2" fill="#8172B2"/>
+<text x="229.17" y="107.36" font-size="10" fill="#1a1a1a">egress</text>
+<rect x="202.17" y="114.86" width="21" height="7.2" fill="#CCB974"/>
+<text x="229.17" y="121.16" font-size="10" fill="#1a1a1a">cross-AZ</text>
+<g clip-path="url(#c1)">
+<rect x="344.26" y="287.4" width="77" height="7.3" fill="#4C72B0"/>
+<rect x="484.26" y="291.78" width="77" height="2.92" fill="#4C72B0"/>
+<rect x="344.26" y="275.38" width="77" height="12.02" fill="#55A868"/>
+<rect x="484.26" y="279.76" width="77" height="12.02" fill="#55A868"/>
+<rect x="344.26" y="236.53" width="77" height="38.85" fill="#C44E52"/>
+<rect x="484.26" y="240.91" width="77" height="38.85" fill="#C44E52"/>
+<rect x="344.26" y="80.25" width="77" height="156.27" fill="#8172B2"/>
+<rect x="484.26" y="84.64" width="77" height="156.27" fill="#8172B2"/>
+<rect x="344.26" y="79.27" width="77" height="0.98" fill="#CCB974"/>
+<rect x="484.26" y="83.66" width="77" height="0.98" fill="#CCB974"/>
+</g>
+<path d="M333.41 46.96L333.41 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M333.41 294.7L572.11 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M382.76 294.7L382.76 298.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="382.76" y="308.7" font-size="10" fill="#1a1a1a" text-anchor="middle">on-demand</text>
+<path d="M522.76 294.7L522.76 298.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="522.76" y="308.7" font-size="10" fill="#1a1a1a" text-anchor="middle">3-yr commit</text>
+<path d="M333.41 294.7L329.91 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="326.91" y="297.4" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M333.41 245.65L329.91 245.65" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="326.91" y="248.35" font-size="10" fill="#1a1a1a" text-anchor="end">50</text>
+<path d="M333.41 196.59L329.91 196.59" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="326.91" y="199.29" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<path d="M333.41 147.54L329.91 147.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="326.91" y="150.24" font-size="10" fill="#1a1a1a" text-anchor="end">150</text>
+<path d="M333.41 98.49L329.91 98.49" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="326.91" y="101.19" font-size="10" fill="#1a1a1a" text-anchor="end">200</text>
+<path d="M333.41 49.44L329.91 49.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="326.91" y="52.14" font-size="10" fill="#1a1a1a" text-anchor="end">250</text>
+<text x="299.95" y="173.8" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 299.95 170.83)">$ thousand per month</text>
+<text x="382.76" y="74.81" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">$219.6k</text>
+<text x="522.76" y="79.24" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">$215.1k</text>
+<text x="452.76" y="38.23" font-size="13" fill="#1a1a1a" text-anchor="middle">Photo sharing</text>
+<g clip-path="url(#c2)">
+<rect x="630.14" y="282" width="77" height="12.7" fill="#4C72B0"/>
+<rect x="770.15" y="289.62" width="77" height="5.08" fill="#4C72B0"/>
+<rect x="630.14" y="198.53" width="77" height="83.48" fill="#55A868"/>
+<rect x="770.15" y="206.14" width="77" height="83.48" fill="#55A868"/>
+<rect x="630.14" y="198.53" width="77" height="0" fill="#C44E52"/>
+<rect x="770.15" y="206.14" width="77" height="0" fill="#C44E52"/>
+<rect x="630.14" y="198.53" width="77" height="0" fill="#8172B2"/>
+<rect x="770.15" y="206.14" width="77" height="0" fill="#8172B2"/>
+<rect x="630.14" y="79.27" width="77" height="119.25" fill="#CCB974"/>
+<rect x="770.15" y="86.89" width="77" height="119.25" fill="#CCB974"/>
+</g>
+<path d="M619.29 46.96L619.29 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M619.29 294.7L858 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M668.64 294.7L668.64 298.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="668.64" y="308.7" font-size="10" fill="#1a1a1a" text-anchor="middle">on-demand</text>
+<path d="M808.65 294.7L808.65 298.2" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="808.65" y="308.7" font-size="10" fill="#1a1a1a" text-anchor="middle">3-yr commit</text>
+<path d="M619.29 294.7L615.79 294.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="297.4" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M619.29 265.94L615.79 265.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="268.64" font-size="10" fill="#1a1a1a" text-anchor="end">10</text>
+<path d="M619.29 237.19L615.79 237.19" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="239.89" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M619.29 208.43L615.79 208.43" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="211.13" font-size="10" fill="#1a1a1a" text-anchor="end">30</text>
+<path d="M619.29 179.68L615.79 179.68" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="182.38" font-size="10" fill="#1a1a1a" text-anchor="end">40</text>
+<path d="M619.29 150.92L615.79 150.92" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="153.62" font-size="10" fill="#1a1a1a" text-anchor="end">50</text>
+<path d="M619.29 122.17L615.79 122.17" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="124.87" font-size="10" fill="#1a1a1a" text-anchor="end">60</text>
+<path d="M619.29 93.41L615.79 93.41" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="96.11" font-size="10" fill="#1a1a1a" text-anchor="end">70</text>
+<path d="M619.29 64.66L615.79 64.66" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="612.79" y="67.36" font-size="10" fill="#1a1a1a" text-anchor="end">80</text>
+<text x="591.39" y="173.8" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 591.39 170.83)">$ thousand per month</text>
+<text x="668.64" y="74.81" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">$74.9k</text>
+<text x="808.65" y="82.5" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">$72.3k</text>
+<text x="738.65" y="38.23" font-size="13" fill="#1a1a1a" text-anchor="middle">Event pipeline</text>
+<text x="449.98" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Monthly bill by category (approximate 2024 us-east-1 list prices, illustrative)</text>
+</svg>

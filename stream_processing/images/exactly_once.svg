@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 722.45 347.6" width="963.27" height="463.47" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="43.74" y="23.48" width="671.26" height="286.86"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="722.45" height="347.6" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<rect x="75.16" y="309.34" width="64.04" height="0" fill="#ff7f0e"/>
+<rect x="235.27" y="309.34" width="64.04" height="0" fill="#ff7f0e"/>
+<rect x="395.38" y="80.43" width="64.04" height="228.91" fill="#ff7f0e"/>
+<rect x="555.49" y="67.72" width="64.04" height="241.62" fill="#ff7f0e"/>
+<rect x="139.2" y="309.34" width="64.04" height="0" fill="#d62728"/>
+<rect x="299.31" y="309.34" width="64.04" height="0" fill="#d62728"/>
+<rect x="459.43" y="55" width="64.04" height="254.34" fill="#d62728"/>
+<rect x="619.54" y="55" width="64.04" height="254.34" fill="#d62728"/>
+</g>
+<path d="M44.74 24.48L44.74 309.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M44.74 309.34L714 309.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M139.2 309.34L139.2 312.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="139.2" y="324.09" font-size="11" fill="#1a1a1a" text-anchor="middle">aligned +</text>
+<text x="139.2" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">transactional sink</text>
+<path d="M299.31 309.34L299.31 312.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="299.31" y="324.09" font-size="11" fill="#1a1a1a" text-anchor="middle">aligned +</text>
+<text x="299.31" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">idempotent sink</text>
+<path d="M459.43 309.34L459.43 312.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="459.43" y="324.09" font-size="11" fill="#1a1a1a" text-anchor="middle">no alignment +</text>
+<text x="459.43" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">transactional sink</text>
+<path d="M619.54 309.34L619.54 312.84" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="619.54" y="324.09" font-size="11" fill="#1a1a1a" text-anchor="middle">aligned +</text>
+<text x="619.54" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">direct sink</text>
+<path d="M44.74 309.34L41.24 309.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="312.04" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M44.74 258.47L41.24 258.47" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="261.17" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M44.74 207.6L41.24 207.6" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="210.3" font-size="10" fill="#1a1a1a" text-anchor="end">40</text>
+<path d="M44.74 156.74L41.24 156.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="159.44" font-size="10" fill="#1a1a1a" text-anchor="end">60</text>
+<path d="M44.74 105.87L41.24 105.87" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="108.57" font-size="10" fill="#1a1a1a" text-anchor="end">80</text>
+<path d="M44.74 55L41.24 55" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="57.7" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<text x="11.28" y="169.88" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 166.91)">runs whose committed output is wrong (%)</text>
+<text x="107.18" y="305.52" font-size="11" fill="#1a1a1a" text-anchor="middle">0%</text>
+<text x="171.23" y="305.52" font-size="11" fill="#1a1a1a" text-anchor="middle">0%</text>
+<text x="267.29" y="305.52" font-size="11" fill="#1a1a1a" text-anchor="middle">0%</text>
+<text x="331.34" y="305.52" font-size="11" fill="#1a1a1a" text-anchor="middle">0%</text>
+<text x="427.4" y="76.62" font-size="11" fill="#1a1a1a" text-anchor="middle">90%</text>
+<text x="491.45" y="51.19" font-size="11" fill="#1a1a1a" text-anchor="middle">100%</text>
+<text x="587.51" y="63.9" font-size="11" fill="#1a1a1a" text-anchor="middle">95%</text>
+<text x="651.56" y="51.19" font-size="11" fill="#1a1a1a" text-anchor="middle">100%</text>
+<text x="379.37" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Exactly-once needs BOTH consistent snapshots and a cooperating sink (20 runs each)</text>
+<rect x="50.74" y="30.48" width="121.6" height="36.12" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="56.51" y="37.52" width="22.05" height="7.56" fill="#ff7f0e"/>
+<text x="84.86" y="44.13" font-size="10.5" fill="#1a1a1a">1 crash per run</text>
+<rect x="56.51" y="52.01" width="22.05" height="7.56" fill="#d62728"/>
+<text x="84.86" y="58.62" font-size="10.5" fill="#1a1a1a">2 crashes per run</text>
+</svg>

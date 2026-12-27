@@ -27,37 +27,42 @@ see every line, and a check proves each claim next to a deliberately broken vari
 
 | File | What it teaches |
 |------|-----------------|
-| `scheduler.py` | A 20-line deterministic scheduler: each concurrent request is a generator, each `yield` a possible context switch chosen by a seeded RNG. A seed *is* an interleaving, so races reproduce exactly. |
-| `pagination.py` | `offset_page` (walks past every skipped row) vs `keyset_page` (`WHERE (key, id) > cursor`) on an ordered `Table` with a rows-read counter; the no-tiebreaker bug; `CursorCodec` (opaque tokens: base64url JSON + HMAC, bound to the query, expiring); `list_items` (AIP-158 shape, `page_size + 1` trick); `Mutator` (inserts, deletes and `moves` that change a row's sort key); `traverse`/`audit` count duplicates and skips under concurrent writes. |
-| `idempotency.py` | `IdempotencyStore.begin` (atomic: started / replay / 409 in flight / 422 mismatch / recovered; TTL), `CheckThenActStore` (the race), `PaymentServer` + `PaymentProcessor` with crash injection, a lossy `Network`, retrying clients, and `simulate_payments` vs the closed form $1/(1-p)$. |
-| `webhooks.py` | `sign_header`/`verify` (HMAC-SHA256 over `timestamp.payload`, 300 s tolerance, rotation), `leaky_equals` vs `constant_time_equals` and a working `timing_attack`, `retry_delays` (capped exponential, none/full/equal jitter), `simulate_storm`, `NaiveReceiver` vs `SafeReceiver` (dedupe + version check), `poll_cost`. |
-| `etag.py` | `DocumentStore` with strong ETags, `If-Match` → 412, required preconditions → 428, `If-None-Match` → 304; `simulate` counts lost updates and retries per write under random interleavings. |
-| `schema_evolution.py` | Varints, zigzag, a protobuf-style tag-length-value codec that skips and preserves unknown fields, four versions of a `User` message (add, remove with `reserved`, and the bug: reuse a number), a positional codec for contrast, `compatibility()` for the writer × reader matrix, and a schema registry: `registry_accepts`/`register_all` with Confluent's modes (BACKWARD, FORWARD, FULL, each optionally transitive). |
-| `graphql_n1.py` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level; `per_key_limit=True` applies `first` per parent key in the query), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included); `count_nodes` vs the level-by-level `count_direct`. |
-| `api_check.py` | 43 checks against brute force, formulas or invariants, each section with a negative control. ~4 s. |
-| `idempotency_visual.py` | Terminal walkthrough with the real `PaymentServer`: lost response → replay, double-click → 409 → replay, key reuse → 422, crash after the charge → recovery without a second charge, and the same lost response without a key. |
-| `make_figures.py` → `images/` | The nine figures in this README, from the simulations above (~30 s). |
+| `scheduler.hpp`, `scheduler.cpp` | A small deterministic scheduler: each concurrent request is a coroutine (a C++ function that can pause and continue later), each `co_await yield()` a possible context switch chosen by a seeded random generator. A seed *is* an interleaving, so races reproduce exactly. |
+| `pagination.hpp`, `pagination.cpp` | `offset_page` (walks past every skipped row) vs `keyset_page` (`WHERE (key, id) > cursor`) on an ordered `Table` with a rows-read counter; the no-tiebreaker bug; `CursorCodec` (opaque tokens: base64url JSON + HMAC, bound to the query, expiring); `list_items` (AIP-158 shape, `page_size + 1` trick); `Mutator` (inserts, deletes and `moves` that change a row's sort key); `traverse`/`audit` count duplicates and skips under concurrent writes. |
+| `idempotency.hpp`, `idempotency.cpp` | `IdempotencyStore::begin` (atomic: started / replay / 409 in flight / 422 mismatch / recovered; TTL), `CheckThenActStore` (the race), `PaymentServer` + `PaymentProcessor` with crash injection, a lossy `Network`, retrying clients, and `simulate_payments` vs the closed form $1/(1-p)$. |
+| `webhooks.hpp`, `webhooks.cpp` | `sign_header`/`verify` (HMAC-SHA256 over `timestamp.payload`, 300 s tolerance, rotation), `leaky_equals` vs `constant_time_equals` and a working `timing_attack`, `retry_delays` (capped exponential, none/full/equal jitter), `simulate_storm`, `NaiveReceiver` vs `SafeReceiver` (dedupe + version check), `poll_cost`. |
+| `etag.hpp`, `etag.cpp` | `DocumentStore` with strong ETags, `If-Match` → 412, required preconditions → 428, `If-None-Match` → 304; `simulate_edits` counts lost updates and retries per write under random interleavings. |
+| `schema_evolution.hpp`, `schema_evolution.cpp` | Varints, zigzag, a protobuf-style tag-length-value codec that skips and preserves unknown fields, four versions of a `User` message (add, remove with `reserved`, and the bug: reuse a number), a positional codec for contrast, `compatibility()` for the writer × reader matrix, and a schema registry: `registry_accepts`/`register_all` with Confluent's modes (BACKWARD, FORWARD, FULL, each optionally transitive). |
+| `graphql_n1.hpp`, `graphql_n1.cpp` | A tiny GraphQL-like executor: `execute_naive` (N+1), `DataLoader` + `execute_batched` (one query per level; with `per_key_limit`, `first` is applied per parent key in the query), `max_nodes` (GitHub's documented node limit: connections only, `first` in 1..100, ≤ 500,000) and `max_objects` (everything the server may load, single-object fields included); `count_nodes` vs the level-by-level `count_direct`. |
+| `api_check.cpp` | 43 checks against brute force, formulas or invariants, each section with a negative control. ~1 s. |
+| `idempotency_visual.cpp` | Terminal walkthrough with the real `PaymentServer`: lost response → replay, double-click → 409 → replay, key reuse → 422, crash after the charge → recovery without a second charge, and the same lost response without a key. |
+| `make_figures.cpp` → `images/` | The nine figures in this README, from the simulations above (~3 s). |
+
+Read the header (for example `pagination.hpp`): it holds the whole mechanism. The program of the same
+name next to it is a short demo that prints the numbers quoted below.
 
 ### Suggested order
 
 1. Read sections 1–2 (why the contract is the hard part; resources, methods, errors).
-2. Read section 3, run `python api_design/idempotency_visual.py` (Enter through six scenes),
-   then read `idempotency.py` and run `python api_design/idempotency.py` (~1 s).
-3. Read section 4 and run `python api_design/pagination.py` (~2 s). Change `head_fraction` in
-   `Mutator` and watch the offset anomalies move; set `moves=2` and watch keyset break too.
-4. Read sections 5–7 and run `python api_design/webhooks.py` (~2 s): the timing attack forges a
-   valid signature in 1,024 queries.
+2. Read section 3, run `./run api_design/idempotency_visual` (Enter through six scenes),
+   then read `idempotency.hpp` and run `./run api_design/idempotency`.
+3. Read section 4 and run `./run api_design/pagination`. In `pagination.cpp`, change the line
+   `const Writes writes{...}`: with `.head_fraction = 1.0` (every new row goes to the top) offset
+   repeats 104 rows and skips none; with `.moves = 2` keyset breaks too.
+4. Read sections 5–7 and run `./run api_design/webhooks`: the timing attack forges a valid
+   signature in 1,024 queries.
 5. Read sections 8–9 (9.1: event contracts and schema-registry modes); run
-   `python api_design/etag.py` (~3 s) and `python api_design/schema_evolution.py` (<1 s): read the
+   `./run api_design/etag` and `./run api_design/schema_evolution`: read the
    hex dump and watch BACKWARD admit a schema that BACKWARD_TRANSITIVE rejects.
-6. Run `python api_design/api_check.py` (~4 s): every claim so far, checked.
+6. Run `./run api_design/api_check`: every claim so far, checked.
 7. Read sections 10–14 (12.1: gRPC deadlines, status codes, retries and flow control) with
-   `python api_design/graphql_n1.py` (<1 s).
+   `./run api_design/graphql_n1`.
 8. Read the case studies and the principal lens, answer the interview questions out loud, and do
    the exercises.
 
-Redraw the pictures with `python api_design/make_figures.py`. Run everything from the repo root;
-nothing touches the network and every script is deterministic.
+Redraw the pictures with `./run api_design/make_figures`. Run everything from the repo root;
+`./run` builds the program first if needed. Each program finishes in a few seconds at most, nothing
+touches the network, and every program prints the same numbers each time.
 
 ---
 
@@ -68,8 +73,8 @@ whether the server never saw it, failed, or charged the card and lost the reply
 ([`../networking/`](../networking/)). Clients must retry to be available
 ([`../reliability/`](../reliability/)), so every mutating endpoint will eventually receive the
 same logical request twice. With a 20% chance of losing a request or a response, a retrying
-client without idempotency keys makes $1/(1-p) = 1.25$ charges per payment and charges $p = 20\%$
-of customers twice (section 3).
+client without idempotency keys makes $1/(1-p) = 1.25$ charges per payment ($p = 0.2$) and charges
+20% of customers twice or more (section 3).
 
 **Clients outlive your code.** An app version shipped today still calls you in three years from
 phones that never update. Hyrum's law (Hyrum Wright): *with a sufficient number of users of an
@@ -163,25 +168,31 @@ indistinguishable from a request that never arrived. Not retrying loses the sale
 blindly charges twice.
 
 **How bad is blind retrying?** Let each request and each response be lost independently with
-probability $p$; the client retries until it sees a response. Each attempt either loses the
-request ($p$, no charge), loses the response ($(1-p)p$, **charge**, retry) or succeeds
-($(1-p)^2$, charge, done). Attempts are geometric with mean $1/(1-p)^2$ and each reaches the
-server with probability $1-p$, so
+probability $p$; the client retries until it sees a response. A lost request costs nothing, because
+the server never saw it. So count only the attempts that reach the server. Each of them charges the
+card. Each is the last one with probability $1-p$: its response gets through. Otherwise the client
+tries again. This is like rolling a die until the first six: a roll ends the game with probability
+1/6, and the game takes 6 rolls on average. In general, if every try ends the game with probability
+$q$, the mean number of tries is $1/q$. Here $q = 1-p$, so the mean $E$ and the probability $P$ are
 
 ```math
-E[\text{charges}] = \frac{1-p}{(1-p)^2} = \frac{1}{1-p}, \qquad
-P(\text{charged twice or more}) = 1 - \frac{(1-p)^2}{(1-p)p + (1-p)^2} = p .
+E[\text{charges}] = \frac{1}{1-p}, \qquad
+P(\text{charged twice or more}) = P(\text{the first response is lost}) = p .
 ```
 
 At $p = 0.2$: 1.25 charges per payment and 20% of customers charged at least twice.
-`simulate_payments` measures **1.253** (`api_check.py`, 3,000 payments; worst relative error 0.5%
-over $p = 0.1, 0.2, 0.3$) and **20.2%** (the figure's 2,000-payment run; the demo seed in
-`idempotency.py` prints 1.239 and 19.8%, ordinary sampling noise). Real loss rates are far
-lower, but at a million payments a day even 0.01% is 100 double charges a day.
+`simulate_payments` measures **1.253** (`api_check.cpp`, 3,000 payments; worst relative error 0.5%
+over $p = 0.1, 0.2, 0.3$) and **20.2%** (the figure's 2,000-payment run). The demo seed in
+`idempotency.cpp` prints 1.239 and 19.8%. That is ordinary sampling noise: the charges of one
+payment have standard deviation $\sqrt{p}/(1-p) = 0.56$, so an average over 2,000 payments is
+typically off by $0.56/\sqrt{2000} = 0.0125$ (its standard error), and 1.239 is 0.9 of that below
+1.25. Real loss rates are far lower, but at a million payments a day even 0.01% is 100 double
+charges a day.
 
-**The mechanism.** The client generates a unique key per *logical operation* (a UUIDv4) and
-sends it on every attempt, as an `Idempotency-Key` header (Stripe's name; an IETF httpapi draft
-standardises it). The server keeps one record per key:
+**The mechanism.** The client generates a unique key per *logical operation* (a UUIDv4: 122 random
+bits, so even among a billion keys two are equal with probability about $10^{-19}$) and sends it on
+every attempt, as an `Idempotency-Key` header (Stripe's name; an IETF httpapi draft standardises
+it). The server keeps one record per key:
 
 ```mermaid
 stateDiagram-v2
@@ -195,29 +206,25 @@ stateDiagram-v2
     Done --> [*]: TTL expires, key forgotten
 ```
 
-`IdempotencyStore.begin` in `idempotency.py` is the whole state machine:
+`IdempotencyStore::begin` in `idempotency.hpp` is the whole state machine:
 
-```python
-rec = self.records.get(key)
-if rec is not None and now - rec.created_at >= self.ttl:
-    del self.records[key]
-    rec = None
-if rec is None:
-    self.records[key] = Record(fp, "in_flight", now, now)
-    return "started", self.records[key]
-if rec.fingerprint != fp:
-    return "mismatch", rec
-if rec.state == "done":
-    return "replay", rec
-if now - rec.locked_at < self.lock_timeout:
-    return "in_flight", rec
-rec.locked_at = now          # the previous owner is presumed dead: take over
-rec.executions += 1
-return "recovered", rec
+```cpp
+if (records.contains(key) && now - records.at(key).created_at >= limits.ttl) records.erase(key);
+if (!records.contains(key)) {
+    records[key] = {fp, KeyState::InFlight, now, now};
+    return {Outcome::Started, records.at(key)};
+}
+Record& rec = records.at(key);
+if (rec.fingerprint != fp) return {Outcome::Mismatch, rec};
+if (rec.state == KeyState::Done) return {Outcome::Replay, rec};
+if (now - rec.locked_at < limits.lock_timeout) return {Outcome::InFlight, rec};
+rec.locked_at = now;  // the previous owner is presumed dead: take over
+++rec.executions;
+return {Outcome::Recovered, rec};
 ```
 
-`PaymentServer.handle` maps `started`/`recovered` → run the handler and store its response,
-`replay` → return the stored response byte for byte, `in_flight` → **409**, `mismatch` → **422**.
+`PaymentServer::handle` maps `Started`/`Recovered` → run the handler and store its response,
+`Replay` → return the stored response byte for byte, `InFlight` → **409**, `Mismatch` → **422**.
 The fingerprint is a SHA-256 of method, path and body, excluding headers like `User-Agent` (a
 retry from a newer SDK is still the same request).
 
@@ -245,8 +252,8 @@ sequenceDiagram
 
 A double-click or an SDK retry racing a slow first attempt arrives *while the first is still
 running*. If the store does "`GET key`; if absent, `PUT key`" in two steps, both handlers see
-"absent" and both charge. `CheckThenActStore` is that bug (a `yield` between check and insert).
-Five concurrent copies of one request:
+"absent" and both charge. `CheckThenActStore` is that bug (a `co_await yield()` between check and
+insert). Five concurrent copies of one request:
 
 ```
 atomic insert-if-absent    charges 1   distinct responses 1
@@ -262,7 +269,7 @@ client already knows how to retry with backoff.
 ### 3.2 The crash between the side effect and the record
 
 The handler charges the card, then the process dies before saving the response. The key stays
-`IN_FLIGHT`; retries get 409 until the lock expires; then `begin` returns `recovered` and the
+`IN_FLIGHT`; retries get 409 until the lock expires; then `begin` returns `Recovered` and the
 handler runs **again**. `simulate_payments` with 5% crashes after the charge, $p = 0.1$: **101 of
 2,000** customers double-charged when the key is not passed to the processor, **0** when it is.
 Three ways to close the gap:
@@ -270,19 +277,21 @@ Three ways to close the gap:
 1. **One transaction.** If the effect is a row in your database, write it and mark the key `DONE`
    in the same transaction. Brandur Leach's Postgres design splits a request into **atomic
    phases** with **recovery points** stored on the key row, so a retry resumes where it stopped.
-2. **Pass the key down.** Send a derived key (`f"{key}:charge"`) to every external effect so the
-   downstream dedupes (`PaymentServer(propagate=True)`).
+2. **Pass the key down.** Send a derived key (`key + ":charge"`) to every external effect so the
+   downstream dedupes (`ServerOptions::propagate`, on by default).
 3. **Reconcile.** For downstreams without idempotency, record the intent first and on recovery
    ask the downstream "did k1 happen?" before acting (the outbox pattern,
    [`../messaging/`](../messaging/)).
 
-![Charges per payment and double-charged customers vs network loss](images/idempotency_retries.png)
+![Charges per payment and double-charged customers vs network loss](images/idempotency_retries.svg)
 
 **What to look at:** left, the red curve (no key) sits on the dotted $1/(1-p)$ line: 1.056 at
-$p = 0.05$, 1.253 at 0.2, 1.647 at 0.4 (theory 1.667); green (keys) is exactly 1.000. Orange
-(keys, 5% crashes, key not passed downstream) is flat at about **1.05** whatever $p$ is: those
-duplicates come from crashes, so a better network will never fix them. Right, customers charged
-twice: red tracks $p$ (5.4%, 20.2%, 39.6%), orange stays near 5%, green is zero.
+$p = 0.05$, 1.253 at 0.2, 1.647 at 0.4 (theory 1.667); green (keys) is exactly 1.000. Orange (keys,
+5% crashes, key not passed downstream) is flat at about **1.05** whatever $p$ is: every run of the
+handler crashes with probability 0.05 after the charge, so a payment needs $1/(1-0.05) = 1.053$
+runs, and charges, on average. Those duplicates come from crashes, so a better network will never
+fix them. Right, customers charged twice: red tracks $p$ (5.4%, 20.2%, 39.6%), orange stays near 5%,
+green is zero.
 
 ### 3.3 Design decisions you will be asked about
 
@@ -321,30 +330,38 @@ measures one page of 20 on a 1,000,000-row table:
   999,000    999,020       20
 ```
 
-Paging through everything (an export, a sync client, a crawler) costs
+Paging through everything (an export, a sync client, a crawler) adds these costs up. With 10,000
+rows and pages of 20, the first page reads 20 rows, the second 40, the third 60, and the last of the
+500 pages 10,000. Add them in pairs, first with last, second with second last, and so on: every pair
+gives 10,020 and there are 250 pairs, so $250 \times 10{,}020 = 2{,}505{,}000$ rows, **250×** a
+keyset scan. In general there are $N/L$ pages ($N$ rows, $L$ per page), and half the number of pages
+times "first plus last" is
 
 ```math
-\sum_{k=0}^{N/L-1} (kL + L) = \frac{N}{2}\left(\frac{N}{L}+1\right) \approx \frac{N^2}{2L}
+L + 2L + 3L + \dots + N = \frac{1}{2} \cdot \frac{N}{L} \cdot (L + N) \approx \frac{N^2}{2L}
 ```
 
-For $N = 10{,}000$, $L = 20$: $5{,}000 \times 501 = 2{,}505{,}000$ rows, **250×** a keyset scan.
+when $N$ is much larger than $L$: a table twice as large costs four times as much to export.
+
 *Positions move:* an insert before the reader's position shifts every row down by one (the next
 page repeats a row, a **duplicate**); a delete shifts them up (a **skip**). On a newest-first feed
 every new post is inserted at the top.
 
-**Keyset (seek) pagination** names a page by the last key seen: `WHERE (created_at, id) < (:t,
-:id) ORDER BY created_at DESC, id DESC LIMIT 20`. With an index on `(created_at, id)` that is a
-seek plus 20 rows at any depth, and writes elsewhere can't move a boundary defined by a *value*,
-**provided no row's sort key ever changes** (`created_at` and `id` never do; `updated_at`, a
-score or a priority do). From `pagination.py`:
+**Keyset (seek) pagination** names a page by the last key seen:
+`WHERE (created_at, id) < (:t, :id) ORDER BY created_at DESC, id DESC LIMIT 20`. Pairs are compared
+like words in a dictionary: by the first entry, and only if those are equal by the second. With an
+index on `(created_at, id)` that is a seek (a handful of index pages, even in a huge table) plus 20
+rows at any depth, and writes elsewhere can't move a boundary defined by a *value*, **provided no
+row's sort key ever changes** (`created_at` and `id` never do; `updated_at`, a score or a priority
+do). From `pagination.hpp`, where `upper_bound` is a binary search for the first entry greater than
+its last argument:
 
-```python
-if after is None:
-    start = 0
-elif tiebreak:
-    start = bisect.bisect_right(table.entries, after)          # (key, id) > after
-else:
-    start = bisect.bisect_right(table.entries, (after[0], float("inf")))  # key > after.key
+```cpp
+auto start = table.entries.begin();
+if (after) {
+    const Entry last_of_its_key{after->first, std::numeric_limits<i64>::max()};
+    start = std::upper_bound(start, table.entries.end(), tiebreak ? *after : last_of_its_key);
+}
 ```
 
 `traverse` pages through a table while a `Mutator` inserts and deletes between fetches; `audit`
@@ -368,7 +385,7 @@ of 5, the offset reader fetched 1,000 pages (the cap) of a 40-page table; keyset
 `created_at`. "Recently active first" sorts by `updated_at`, and every edit *moves* a row: a row
 the reader has not reached yet that moves into the part already read is never seen (a skip); a
 row already read that moves into the part still ahead is seen twice (a duplicate).
-`Mutator(moves=2)` re-keys two rows between fetches, on the same traversal as above:
+`Writes{.moves = 2}` re-keys two rows between fetches, on the same traversal as above:
 
 ```
 keyset, edits move rows anywhere   duplicates   23   skipped stable rows   30 / 1807
@@ -393,19 +410,21 @@ traversals; 643 skips when edits move rows to the top). Three honest options:
    never reaches a final page, so a sync API ends each pass with a token meaning "caught up to
    here" and the client resumes from it later.
 
-![Rows read per page vs depth, and total rows to page through everything](images/pagination_cost.png)
+![Rows read per page vs depth, and total rows to page through everything](images/pagination_cost.svg)
 
-**What to look at:** left, offset is the diagonal $y = d + 20$ on log-log axes, keyset is flat at
-20 rows. Right, walking the whole table costs $N^2/40$ rows with offset: the annotations are the
-ratio to keyset (×26 at 1,000 rows, ×250 at 10,000, ×25,000 at 1,000,000). A deep export over
+**What to look at:** on these log scales every grid line is 10 times the one before. Left, offset
+reads $d + 20$ rows at depth $d$: near the top of the list the 20 decides, but soon it is too small
+to matter and the curve becomes a straight diagonal (10 times deeper costs 10 times more); keyset is
+flat at 20 rows. Right, walking the whole table costs $N^2/40$ rows with offset: the annotations are
+the ratio to keyset (×26 at 1,000 rows, ×250 at 10,000, ×25,000 at 1,000,000). A deep export over
 offset pagination works in the demo and takes the database down at the first big customer.
 
-![Duplicates and skips while paging under concurrent writes](images/pagination_anomalies.png)
+![Duplicates and skips while paging under concurrent writes](images/pagination_anomalies.svg)
 
 **What to look at:** with no writes all methods are perfect. Offset anomalies then rise roughly
 linearly: at 8 inserts and 8 deletes per page, **97 duplicates and 37 skips per 1,000 rows**.
 Keyset on an immutable key is exactly zero at every rate (60 randomized traversals in
-`api_check.py`, 17,091 stable rows). Skips grow more slowly than duplicates because an insert and
+`api_check.cpp`, 17,091 stable rows). Skips grow more slowly than duplicates because an insert and
 a delete in the same gap cancel, and half the inserts here land at the top of the feed, so the
 net shift is usually positive. The purple and pink lines are keyset with $k$ rows *re-keyed* per
 page as well: 65 duplicates and 50 skips per 1,000 rows at $k = 8$, the same order as offset.
@@ -413,12 +432,15 @@ Keyset's guarantee is a property of the key, not of the technique.
 
 **The cursor is an opaque, signed token.** Don't expose `?after_created_at=…&after_id=…`:
 encode the position so you can change the sort, index or store without breaking anyone.
-`CursorCodec.encode`:
+`CursorCodec::encode`:
 
-```python
-body = {"k": list(position), "q": query_fingerprint(query), "t": now, "v": 1}
-payload = json.dumps(body, separators=(",", ":"), sort_keys=True).encode()
-return _b64e(payload) + "." + _b64e(self._tag(payload))     # tag = HMAC-SHA256(secret)[:16]
+```cpp
+const Json body = Json::object({{"k", Json::array({position.first, position.second})},
+                                {"q", query_fingerprint(query)},
+                                {"t", now},
+                                {"v", 1}});
+const std::string payload = body.canonical();
+return to_base64url(payload) + "." + to_base64url(tag(payload));  // tag: 16 bytes of HMAC-SHA256
 ```
 
 It is **signed** (an edited position gets 400, not someone else's rows), **bound to the query**
@@ -449,8 +471,8 @@ there is no scatter-gather at all: that is the real design decision.
 
 | Option | Pros | Cons | Use when |
 |---|---|---|---|
-| Offset/limit | trivial, random access | O(depth), duplicates/skips, may never end | small admin lists with a depth cap |
-| Keyset | O(log n + L), stable under inserts and deletes if the sort key is immutable | no random access, needs a matching index and a unique, immutable sort key | feeds, chats, exports, every public List |
+| Offset/limit | trivial, random access | cost grows with depth, duplicates/skips, may never end | small admin lists with a depth cap |
+| Keyset | a seek plus $L$ rows at any depth, stable under inserts and deletes if the sort key is immutable | no random access, needs a matching index and a unique, immutable sort key | feeds, chats, exports, every public List |
 | Opaque signed token | evolvable, tamper-proof, query-bound | no hand-built links | the default wrapper for keyset |
 | Snapshot / change token | consistent across pages, enables sync | snapshot retention, more state | exports, mobile sync, CDC |
 
@@ -487,9 +509,11 @@ GET  /v1/operations/op_91                ->  {"name": "operations/op_91", "done"
 
 Google's AIP-151 standardises this `Operation` resource (`name`, `done`, `metadata` for
 progress, and `response` or `error`) with optional cancel and wait. **Polling arithmetic:** a job
-finishing at $T$ polled every $\Delta$ costs $\lceil T/\Delta\rceil$ requests and is noticed
-$\Delta/2$ late on average. `poll_cost` for a job done at 95 s: every 1 s → 95 polls, 0 s late;
-every 10 s → 10 polls, 5 s late; 1 s growing ×1.5 to a 60 s cap → 10 polls, 18.3 s late. Send a
+finishing at $T$ polled every $\Delta$ costs $T/\Delta$ requests, rounded up, and is noticed
+$\Delta/2$ late on average (it can finish anywhere between two polls with equal chance, so the delay
+is spread evenly from 0 to $\Delta$). `poll_cost` for a job done at 95 s: every 1 s → 95 polls, 0 s
+late; every 10 s → 10 polls, 5 s late; 1 s growing ×1.5 to a 60 s cap → 10 polls, 18.3 s late (the
+tenth poll comes at $1 + 1.5 + 1.5^2 + \dots + 1.5^9 = 113.3$ s). Send a
 suggested interval or `Retry-After` so the *server* controls polling load (100,000 exports polled
 every second is 100,000 QPS of useless reads), and offer push: a webhook (section 7) for servers,
 SSE or WebSockets for browsers. Keep the operation resource anyway; it is the source of truth
@@ -519,19 +543,19 @@ sequenceDiagram
 
 **Authenticity.** Anyone can `POST` to the receiver's URL. The standard scheme (Stripe's
 `Stripe-Signature: t=…,v1=…` is the best-known) is HMAC-SHA256 with a per-endpoint secret over
-the timestamp **and the raw body** (`webhooks.py`):
+the timestamp **and the raw body** (`webhooks.hpp`):
 
-```python
-def signature(secret: bytes, timestamp: int, payload: bytes) -> str:
-    msg = str(timestamp).encode() + b"." + payload
-    return hmac.new(secret, msg, hashlib.sha256).hexdigest()
+```cpp
+inline std::string signature(const std::string& secret, i64 timestamp, const std::string& payload) {
+    return hex(hmac(sha256, secret, std::to_string(timestamp) + "." + payload));
+}
 ```
 
 Verify the bytes as received, before any JSON parsing (re-serialising reorders keys: a classic
-receiver bug). Signing the timestamp and rejecting $|now - t| > 300$ s stops replays of captured
-deliveries (the check: ±300 s accepted, ±301 s and a day later rejected). During secret rotation
-the provider emits one `v1=` per active secret and the receiver accepts either. Over 300 random
-payloads every valid signature verified and all 900 tampered variants (flipped body byte,
+receiver bug). Signing the timestamp and rejecting $\lvert now - t \rvert > 300$ s stops replays of
+captured deliveries (the check: ±300 s accepted, ±301 s and a day later rejected). During secret
+rotation the provider emits one `v1=` per active secret and the receiver accepts either. Over 300
+random payloads every valid signature verified and all 900 tampered variants (flipped body byte,
 timestamp moved by 1 s, wrong secret) were rejected.
 
 **The timing attack: why `==` is a vulnerability.** String equality stops at the first
@@ -543,35 +567,39 @@ leaky ==       forged == real: True   (1,024 oracle queries)
 constant-time  forged == real: False   (1,024 oracle queries)
 ```
 
-64 × 16 = **1,024 queries** to forge an HMAC-SHA256 *without the secret*, instead of
-$16^{64} = 2^{256}$. Over a network the difference per character is tiny and the attacker needs
-many samples per guess, but the leak is real and the fix is free: `hmac.compare_digest`,
-`crypto.timingSafeEqual`, `subtle.ConstantTimeCompare`, `MessageDigest.isEqual`.
+64 × 16 = **1,024 queries** to forge an HMAC-SHA256 *without the secret*, instead of trying up to
+$16^{64}$ signatures (16 choices for each of 64 characters; since $16 = 2^4$, that is
+$2^{4 \times 64} = 2^{256}$). Over a network the difference per character is tiny and the attacker
+needs many samples per guess, but the leak is real and the fix is free: `CRYPTO_memcmp` in OpenSSL,
+`crypto.timingSafeEqual` in Node.js, `subtle.ConstantTimeCompare` in Go, `MessageDigest.isEqual` in
+Java; here `constant_time_equal` in `common/hash.hpp`.
 
-![Timing leak of an early-exit compare and the attack's progress](images/timing_attack.png)
+![Timing leak of an early-exit compare and the attack's progress](images/timing_attack.svg)
 
 **What to look at:** left, early-exit compare time is a straight line in the number of correct
-leading characters (1 comparison for 0, 65 for all 64): an oracle. `compare_digest` takes 64 for
-every guess. Right, against the leaky compare the attacker gains one character per 16 queries
+leading characters (1 comparison for 0, 65 for all 64): an oracle. The constant-time compare takes
+64 for every guess. Right, against the leaky compare the attacker gains one character per 16 queries
 and finishes at 1,024; against constant time it guesses blind and is right only by luck (4 of 64
-here). The same applies to API keys, reset tokens and cursor tags (`CursorCodec` uses
-`compare_digest` too).
+here). The same applies to API keys, reset tokens and cursor tags (`CursorCodec` compares its tags
+in constant time too).
 
-**Retries with a long horizon.** Receivers go down. `retry_delays` waits
-$\min(6\text{ h}, 60\text{ s} \cdot 2^k)$: 1, 2, 4, …, 256 minutes (511 min ≈ 8.5 h in total), then every
-6 h, so **20 attempts** fit in 3 days. Stripe documents retrying live-mode deliveries for up to three days
-with exponential backoff; GitHub documents that it does *not* automatically redeliver failed
-deliveries (you redeliver from the UI or API). Either is fine if it is documented: it is part of
-the contract.
+**Retries with a long horizon.** Receivers go down. Before retry $k = 0, 1, 2, \dots$ the sender
+waits $\min(6\text{ h}, 60\text{ s} \cdot 2^k)$ (`retry_delays`): 1, 2, 4, …, 256 minutes (9 waits,
+511 min ≈ 8.5 h in total), then every 6 h. Ten waits of 6 h bring that to 68.5 h, so **20 attempts**
+fit in 3 days: the first delivery and 19 retries. Stripe documents retrying live-mode deliveries for
+up to three days with exponential backoff; GitHub documents that it does *not* automatically
+redeliver failed deliveries (you redeliver from the UI or API). Either is fine if it is documented:
+it is part of the contract.
 
-![Retry schedule and how late delivery is after an outage](images/retry_schedule.png)
+![Retry schedule and how late delivery is after an outage](images/retry_schedule.svg)
 
-**What to look at:** left, attempt 20 lands just under 72 h; the orange band (equal jitter,
-delays drawn from $[d/2, d]$) spreads late attempts by hours. Right, the hidden cost of backoff:
+**What to look at:** left, the 20th attempt lands at 68.5 h; the 21st, 6 h later, is past the 3-day
+line. The orange band (equal jitter: a delay drawn between $d/2$ and $d$, where $d$ is the delay
+without jitter) comes earlier and spreads late attempts by hours. Right, the hidden cost of backoff:
 after the receiver recovers, the next attempt can be up to one interval away. Without jitter the
 lateness is a sawtooth (0 when the outage ends right at an attempt, almost a full interval just
-after one); for outages beyond ~6 h the cap bounds it. The cap is a product decision: how stale
-may a customer be after they fix their endpoint?
+after one); for outages beyond ~6 h the cap bounds it. The cap is a product decision: how stale may
+a customer be after they fix their endpoint?
 
 **Jitter is not optional.** 10,000 events that fail together (a midnight billing run) retry
 together forever under deterministic backoff. `simulate_storm`: receiver down 30 minutes, then
@@ -583,16 +611,21 @@ serving 50 req/s (the rest get 503):
 | equal | 69,995 | 22 req/s | 10,000 | 61 min |
 | full | 75,089 | 15 req/s | 10,000 | 275 min |
 
-![Retry storm with and without jitter](images/webhook_storm.png)
+The first row can be checked by hand. The waves at 0, 1, 3, 7 and 15 minutes find the receiver down:
+5 × 10,000 attempts. Each of the 25 waves after that delivers 50, so they shrink from 10,000 to
+8,800 events, 9,400 on average: 25 × 9,400 = 235,000 attempts and 25 × 50 = 1,250 deliveries. Seven
+of those waves come in the first 24 hours: 350 deliveries.
+
+![Retry storm with and without jitter](images/webhook_storm.svg)
 
 **What to look at:** left, red spikes: every wave is 10,000 requests in one second against a
-receiver that takes 50, so each wave delivers 50 and the rest retry together again at 31, 63,
-127, 255 … minutes. Jitter spreads each wave over a window as wide as the delay and the peak drops
-below capacity. Right, the delivery CDF: equal jitter keeps a minimum backoff of $d/2$ and wastes
-fewer attempts during the outage; full jitter retries some events almost immediately (still down)
-and pushes others far out, so its tail is longer here. Full jitter is the better default under
-*contention* ([`../reliability/`](../reliability/)); equal jitter suits a *hard outage*. Either
-beats none by orders of magnitude.
+receiver that takes 50, so each wave delivers 50 and the rest retry together again at 31, 63, 127,
+255 … minutes. Jitter spreads each wave over a window as wide as the delay (half of it for equal
+jitter) and the peak drops below capacity. Right, the share of events delivered so far: equal jitter
+keeps a minimum backoff of $d/2$ and wastes fewer attempts during the outage; full jitter retries
+some events almost immediately (still down) and pushes others far out, so its tail is longer here.
+Full jitter is the better default under *contention* ([`../reliability/`](../reliability/)); equal
+jitter suits a *hard outage*. Either beats none by orders of magnitude.
 
 **At-least-once and unordered: the receiver's job.** A delivery whose 200 was lost is retried, so
 webhooks are **at-least-once**; a retried v3 can arrive after v4, so they are **unordered**.
@@ -620,12 +653,15 @@ webhook URL of `http://169.254.169.254/` is an SSRF probe of your cloud metadata
 ## 8. Concurrency control: ETags, If-Match and the lost update
 
 **The problem.** Two clients `GET` a document, each changes something, each `PUT`s it back: the
-second write silently erases the first. `etag.py`, 8 clients × 50 read-modify-write increments:
+second write silently erases the first. `etag.cpp`, 8 clients × 50 read-modify-write increments:
 
 ```
 blind PUT  final count 100 / 400  lost 300  412s    0  HTTP requests per successful write 2.00
 If-Match   final count 400 / 400  lost   0  412s  633  HTTP requests per successful write 5.17
 ```
+
+(Every attempt is two requests, a `GET` and a `PUT`. With `If-Match`, 400 attempts succeeded and 633
+got a 412: 2 × 1,033 / 400 = 5.17 requests per success.)
 
 **The mechanism (RFC 9110 conditional requests).** `GET` returns `ETag: "v7-3f2a…"`; the write
 sends it back as `If-Match` and succeeds only if the resource is unchanged, else **412**, and the
@@ -637,16 +673,18 @@ comparing in application code and then writing reintroduces the race
 ([`../databases/`](../databases/)). `make_etag` combines the version and a content hash, so
 A → B → A gets a new ETag (no ABA). Weak ETags (`W/"…"`) are for caching, never for `If-Match`.
 
-![Lost updates without If-Match and retries with it](images/etag_contention.png)
+![Lost updates without If-Match and retries with it](images/etag_contention.svg)
 
-**What to look at:** left, blind PUTs lose 34% of updates with 2 clients, 80% with 8 and 93%
-with 32 (mean of 3 seeds), bounded above by the $1 - 1/n$ line (all $n$ writes overlap and one
-survives). Right, the price of correctness:
-requests per successful update rise from 2.0 to 2.7 (2 clients), 5.3 (8) and 9.6 (32). This is
-the worst case (everyone hammering one document with zero think time); with a couple of
-concurrent writers optimistic concurrency is nearly free. **When not to use it:** genuinely hot
-objects (counters, inventory): use a server-side atomic operation (`POST /posts/9:like`), a short
-lease, or a mergeable type (CRDT counters, [`../replication/`](../replication/)).
+**What to look at:** left, blind PUTs lose 34% of updates with 2 clients, 80% with 8 and 93% with 32
+(mean of 3 seeds). The dotted line $1 - 1/n$ is what $n$ clients in lockstep lose: in every round
+all $n$ read the same version, all write, and one write survives. It is a guide, not a limit: one
+client that holds an old copy for a long time erases everything written since, so an unlucky
+schedule can lose more. Right, the price of correctness: requests per successful update rise from
+2.0 to 2.7 (2 clients), 5.3 (8) and 9.6 (32). This is the worst case (everyone hammering one
+document with zero think time); with a couple of concurrent writers optimistic concurrency is nearly
+free. **When not to use it:** genuinely hot objects (counters, inventory): use a server-side atomic
+operation (`POST /posts/9:like`), a short lease, or a mergeable type (CRDT counters,
+[`../replication/`](../replication/)).
 
 ## 9. Versioning and compatibility: changing an API you can't change
 
@@ -658,7 +696,7 @@ default preserves old behaviour is safe; a new required field, tighter validatio
 default is breaking. AIP-180 lists these rules: old clients must keep the same *behaviour*, not
 just parseable bytes.
 
-**Why the wire format matters: numbers, not names or positions.** `schema_evolution.py` encodes
+**Why the wire format matters: numbers, not names or positions.** `schema_evolution.hpp` encodes
 each field as `varint(number << 3 | wire_type)` plus a varint, 8 bytes, or a length and bytes. A
 reader skips unknown numbers (the wire type says how long they are) and gives absent fields their
 defaults. `User` v2 is **47 bytes** vs 107 bytes of compact JSON:
@@ -668,11 +706,21 @@ defaults. `User` v2 is **47 bytes** vs 107 bytes of compact JSON:
 id=42 | name="Ada"     | email="ada@example.com"   | display_name="Ada L."    | karma | tags="admin"           | tags=...
 ```
 
-(`08` = field 1, varint; `28 05` = field 5, zigzag(−3) = 5; varint 300 is `ac 02`, 7 bits per
-byte, low group first.) The check decodes random messages for all nine v1/v2/v3 writer × reader
-pairs: new reader/old writer gets defaults, old reader/new writer skips the unknown fields.
+How to read it (two hex digits are one byte):
 
-![Writer x reader compatibility for tag-length-value vs positional encoding](images/schema_compat.png)
+- **The key** is $8 \times \text{number} + \text{wire type}$ (`number << 3` shifts by three bits, which
+  multiplies by 8). `08` is field 1 with type 0, a varint. `12` is 18 = 8 × 2 + 2: field 2 with type 2, a
+  length and then that many bytes.
+- **A varint** carries 7 bits of the number per byte, the lowest group first, and adds 128 to a byte
+  when more bytes follow. 300 = 2 × 128 + 44, so it is sent as 44 + 128 = 172 = `ac`, then 2 = `02`.
+- **Signed numbers are folded first** ("zigzag"), so that small ones stay short: 0, −1, 1, −2, 2 become
+  0, 1, 2, 3, 4, that is $2n$ for $n \ge 0$ and $-2n - 1$ for $n < 0$. The karma of −3 becomes 5: the
+  `05` in `28 05`.
+
+The check decodes random messages for all nine v1/v2/v3 writer × reader pairs: new reader/old writer
+gets defaults, old reader/new writer skips the unknown fields.
+
+![Writer x reader compatibility for tag-length-value vs positional encoding](images/schema_compat.svg)
 
 **What to look at:** left, tag-length-value is green except where a version **reused field
 number 3**: v3′ deleted `email` (#3) and gave #3 to `phone`, so every old email decodes as a
@@ -682,7 +730,7 @@ positional format (CSV, packed struct): appending a column makes old data unread
 readers (orange, a loud error) and removing one silently shifts every later column. That is why
 protobuf, Thrift and Avro carry field identity (numbers, or the writer's schema in Avro).
 
-Two more lessons from the script. **Preserve unknown fields** in pass-through services: a v1
+Two more lessons from the demo. **Preserve unknown fields** in pass-through services: a v1
 service that edits `name` and re-encodes a v2 message keeps `display_name`, `karma` and `tags`
 only if it carries the unknown bytes along (otherwise they come back `''`, `0`, `[]`).
 **Names are free on the wire, numbers are forever**: renaming a protobuf field is
@@ -731,7 +779,7 @@ deduplicate and identify the payload), the **channel catalogue** (who publishes 
 | BACKWARD/FORWARD/FULL\_TRANSITIVE | the same, against **every** registered version | as above | topics with long retention, replays, event sourcing |
 | NONE | nothing | coordinated | development only |
 
-`schema_evolution.registry_accepts` implements these rules on top of the section's
+`registry_accepts` in `schema_evolution.hpp` implements these rules on top of the section's
 `compatibility()` (it tests with random messages; a real registry compares the schemas' rules,
 e.g. "a field number may not change type"). The trap it demonstrates: drop `email` without
 `reserved 3;` (v1b: compatible with v1), then add `phone` as field 3 (v1c: compatible with v1b,
@@ -799,7 +847,7 @@ control.
 | Home | public APIs, browsers, partners | internal service-to-service | client-facing aggregation for many UIs |
 | Main risk | chatty clients | browsers need gRPC-Web | N+1 and unbounded query cost |
 
-**The N+1 problem, measured.** `graphql_n1.py` resolves `users(first: 20) { posts(first: 5) {
+**The N+1 problem, measured.** `graphql_n1.cpp` resolves `users(first: 20) { posts(first: 5) {
 comments(first: 3) { author { name } } } }`:
 
 ```
@@ -809,13 +857,12 @@ DataLoader + first per key     4 SQL queries,   354 rows read, 377 objects retur
 ```
 
 The 377 objects are 20 users + 75 posts + 141 comments + 141 authors (the check compares
-`count_nodes` with that level-by-level count). Naive resolvers issue exactly
-$1 + \text{users} + \text{posts} + \text{comments}$ = 1 + 20 + 75 + 141 = 237 queries (checked
-on 12 random queries). A **DataLoader** (open-sourced by Facebook in 2015) collects the keys
-requested at one level and issues one `WHERE fk IN (…)` per field per level, with a per-request
-cache: 4 queries whatever the page sizes, identical JSON. The same walk from a REST client is 237
-sequential calls (~12 s at a 50 ms RTT), or 4 rounds if each level is parallelised: the honest
-argument for GraphQL or a BFF.
+`count_nodes` with that level-by-level count). Naive resolvers issue exactly 1 + users + posts +
+comments = 1 + 20 + 75 + 141 = 237 queries (checked on 12 random queries). A **DataLoader**
+(open-sourced by Facebook in 2015) collects the keys requested at one level and issues one
+`WHERE fk IN (…)` per field per level, with a per-request cache: 4 queries whatever the page sizes,
+identical JSON. The same walk from a REST client is 237 sequential calls (~12 s at a 50 ms RTT), or
+4 rounds if each level is parallelised: the honest argument for GraphQL or a BFF.
 
 **Batching loses the per-parent limit.** `posts(first: 5)` means five posts *per user*, but one
 `SELECT ... WHERE author_id IN (…)` has no per-key `LIMIT`: the plain DataLoader reads every post
@@ -833,35 +880,35 @@ CROSS JOIN LATERAL (SELECT * FROM posts WHERE posts.author_id = k.author_id
                     ORDER BY id LIMIT 5) p;
 ```
 
-`execute_batched(..., per_key_limit=True)` does this: still 4 queries and identical JSON, 354
+`execute_batched` with `per_key_limit` does this: still 4 queries and identical JSON, 354
 rows read (20 users + 75 posts + 141 comments + the distinct comment authors), and the check
 asserts that over 12 random queries it reads exactly the rows it needs (each distinct object
 once) while the plain loader over-reads in all 12. The limit now saves bytes on the wire and in
 the app; inside the database the window-function form usually still reads every matching row to
-number them, while the `LATERAL ... LIMIT` form with an index on `(fk, sort key)` reads only $k$
+number them, while the `LATERAL ... LIMIT 5` form with an index on `(fk, sort key)` reads only five
 index entries per key. Cursors (`after:`) work the same way, with the cursor predicate
 inside the partition.
 
-![SQL queries per request: naive vs DataLoader, and the static cost bound](images/graphql_n1.png)
+![SQL queries per request: naive vs DataLoader, and the static cost bound](images/graphql_n1.svg)
 
-**What to look at:** red (naive) grows with the data returned, 780 queries at $n = 50$; green
-stays at 4. Purple is what the query *could* make the server load, computed by `max_objects`
-before execution: every object-valued field, i.e. the product of `first` along each path summed
-over users, posts, comments *and* the single `author` of each comment, $n + n^2 + 2n^3$, 252,550
-at $n = 50$. Blue is the node count as GitHub defines it (`max_nodes`): connections only, the
-sum over connections of the product of `first` along the path, $n + n^2 + n^3$ = 127,550 at
-$n = 50$ (GitHub's own example: `repositories(first: 50) { issues(first: 10) }` = 50 + 50 × 10 =
-550 nodes, which the check reproduces). Batching fixes round trips; only a cost limit stops a
-client from asking for the purple curve. Under GitHub's rules (`first`/`last` of 1–100 on every
-connection, at most 500,000 nodes per call), `users(100){posts(100){comments(100){author}}}` is
-rejected at 100 + 10,000 + 1,000,000 = 1,010,100 nodes (2,010,100 objects counting the authors),
+**What to look at:** red (naive) grows with the data returned, 780 queries at $n = 50$; green stays
+at 4. Purple is what the query *could* make the server load, computed by `max_objects` before
+execution: every object-valued field, i.e. the product of `first` along each path summed over users,
+posts, comments *and* the single `author` of each comment, $n + n^2 + 2n^3$, 252,550 at $n = 50$.
+Blue is the node count as GitHub defines it (`max_nodes`): connections only, the sum over
+connections of the product of `first` along the path, $n + n^2 + n^3$ = 127,550 at $n = 50$
+(GitHub's own example: `repositories(first: 50) { issues(first: 10) }` = 50 + 50 × 10 = 550 nodes,
+which the check reproduces). Batching fixes round trips; only a cost limit stops a client from
+asking for the purple curve. Under GitHub's rules (`first`/`last` of 1–100 on every connection, at
+most 500,000 nodes per call), `users(100){posts(100){comments(100){author}}}` is rejected at 100 +
+10,000 + 1,000,000 = 1,010,100 nodes (2,010,100 objects counting the authors),
 `users(50){posts(20){comments(10){author}}}` passes at 11,050 nodes (21,050 objects), and a list
 without `first` is rejected. Counting connections only is a choice: it is simple for clients to
 compute, but a field like `author` that costs a lookup per comment is free under it, so your own
-limit may want `max_objects`. Also use **persisted queries** (clients send the hash of a query registered at build
-time, enabling GET caching and refusing arbitrary text), depth limits and resolver-level
-authorization. **When not to use GraphQL:** fixed-shape server-to-server calls (gRPC), streaming
-and uploads, and public APIs where HTTP caching matters most.
+limit may want `max_objects`. Also use **persisted queries** (clients send the hash of a query
+registered at build time, enabling GET caching and refusing arbitrary text), depth limits and
+resolver-level authorization. **When not to use GraphQL:** fixed-shape server-to-server calls
+(gRPC), streaming and uploads, and public APIs where HTTP caching matters most.
 
 ### 12.1 gRPC contract semantics: deadlines, status codes, retries and flow control
 
@@ -902,16 +949,16 @@ per server name:
   "retryThrottling": {"maxTokens": 10, "tokenRatio": 0.1}
 ```
 
-A method gets a retry policy *or* a hedging policy, not both; `maxAttempts` counts the original
-and is capped at 5 by the client; backoff has ±20% jitter; the call's deadline covers all
-attempts; and once response headers arrive (or a client stream outgrows the retry buffer) the
-call is committed and is not retried.
-`retryThrottling` is a **retry budget**: each failure costs a token, each success earns 0.1,
-and at or below half of `maxTokens` retries and hedges stop until successes refill it, so in a
-sustained failure retry traffic stays on the order of `tokenRatio` (10%) of successful calls
-(the hedge storm of [`../estimation/`](../estimation/) section 9.4 is what it prevents). Hedging
-duplicates work on the server, so declare it only for idempotent reads, and check your language:
-A6 lists hedging as not implemented in Go and C-core (which Python, Ruby and C++ wrap).
+A method gets a retry policy *or* a hedging policy, not both; `maxAttempts` counts the original and
+is capped at 5 by the client; backoff has ±20% jitter; the call's deadline covers all attempts; and
+once response headers arrive (or a client stream outgrows the retry buffer) the call is committed
+and is not retried. `retryThrottling` is a **retry budget**: each failure costs a token, each
+success earns 0.1, and at or below half of `maxTokens` retries and hedges stop until successes
+refill it. It takes ten successes to pay for one failure, so in a sustained failure retry traffic
+stays on the order of `tokenRatio` (10%) of successful calls (the hedge storm of
+[`../estimation/`](../estimation/) section 9.4 is what it prevents). Hedging duplicates work on the
+server, so declare it only for idempotent reads, and check your language: A6 lists hedging as not
+implemented in Go and C-core (which Python, Ruby and C++ wrap).
 
 **Streaming has flow control, which is backpressure.** Each HTTP/2 stream and each connection
 has a receive window (65,535 bytes initially, widened by `WINDOW_UPDATE`; several gRPC
@@ -1153,9 +1200,10 @@ Answer each one out loud in under two minutes, then open the answer.
    responses are each lost with probability $p$.
    <details><summary>Answer</summary>
 
-   Attempts until success are geometric with $P = (1-p)^2$, mean $1/(1-p)^2$; each reaches the
-   server with probability $1-p$: $E = 1/(1-p)$ (1.25 at $p = 0.2$).
-   $P(\ge 2 \text{ charges}) = p$. Simulated: 1.253 and 20.2%.
+   Count only the attempts that reach the server: each charges the card, and each is the last one
+   with probability $1-p$ (its response gets through). So the number of charges is geometric (tries
+   until the first success) with mean $E = 1/(1-p)$ (1.25 at $p = 0.2$). A second charge happens exactly when the first response
+   is lost: probability $p$. Simulated: 1.253 and 20.2%.
 
    **Follow-up:** Requests and responses are lost with different probabilities $p_{req}$ and
    $p_{resp}$. What changes? — Only response loss creates duplicates: an attempt that reaches the
@@ -1317,7 +1365,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     HMAC-SHA256 with a per-endpoint secret over `t + "." + raw_body`, sent as `t=…,v1=…`;
     the receiver recomputes over raw bytes, compares in constant time and rejects
-    $|now - t| > 300$ s, which defeats replays. Several `v1` values allow secret rotation.
+    $\lvert now - t \rvert > 300$ s, which defeats replays. Several `v1` values allow secret rotation.
 
     **Follow-up:** The receiver sits behind a proxy that re-serialises JSON, and signatures fail. —
     Verify where the raw bytes still exist (at the edge, before the proxy) or configure the proxy to
@@ -1330,13 +1378,13 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     Early exit leaks the length of the matching prefix through timing, so a signature can be
-    found one character at a time: 1,024 queries for hex HMAC-SHA256 instead of $2^{256}$. Use
-    `hmac.compare_digest`.
+    found one character at a time: 1,024 queries for hex HMAC-SHA256 instead of $2^{256}$. Use a
+    constant-time compare (`CRYPTO_memcmp`, `crypto.timingSafeEqual`, `subtle.ConstantTimeCompare`).
 
-    **Follow-up:** `compare_digest` with inputs of different lengths: does it leak? — Python's
-    documentation says a timing attack could then reveal the types and lengths of the inputs, but
-    not their values. An HMAC's length is public anyway; for secrets of variable length, compare
-    fixed-length digests of them instead.
+    **Follow-up:** A constant-time compare with inputs of different lengths: does it leak? — Yes, the
+    length, but not the contents: Go's `ConstantTimeCompare` returns 0 at once when the lengths differ,
+    Node's `timingSafeEqual` throws. An HMAC's length is public anyway; for secrets of variable length,
+    compare fixed-length digests of them instead.
 
     </details>
 
@@ -1555,38 +1603,38 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 19. Exercises
 
-1. **Break the fingerprint.** In `IdempotencyStore.begin`, delete the `rec.fingerprint != fp`
-   branch. Predict which check fails and what a client now receives for a reused key. Then
-   restore it and instead delete the `in_flight` branch (a duplicate takes over immediately):
+1. **Break the fingerprint.** In `IdempotencyStore::begin`, delete the `rec.fingerprint != fp`
+   line. Predict which check fails and what a client now receives for a reused key. Then
+   restore it and instead delete the `Outcome::InFlight` line (a duplicate takes over immediately):
    which check fails, and in roughly how many of the 150 races?
    <details><summary>Observed</summary>
 
-   Without the fingerprint branch one line fails, "201, replay 201, other body 422, ...": the
+   Without the fingerprint line one check fails, "201, replay 201, other body 422, ...": the
    statuses become `[201, 201, 201, 400, 201, 409, 201]`, i.e. a reused key with a *different*
    body gets 201 and the first request's stored response (a receipt for a payment it did not
-   make), silently. Without the `in_flight` branch two lines fail: "N concurrent duplicates ->
+   make), silently. Without the `InFlight` line two checks fail: "N concurrent duplicates ->
    exactly one charge" (its detail reads "150 races, 744 requests, N = 2..8; 138 of 150 races
-   charged more than once, 368 extra charges";
-   the 12 that escape are interleavings in which no duplicate reached `begin` while the record
-   was still in flight, so every duplicate got a replay) and the status-sequence line (the in-flight
-   duplicate gets 201 instead of 409).
+   charged more than once, 368 extra charges"; the 12 that escape are interleavings in which no
+   duplicate reached `begin` while the record was still in flight, so every duplicate got a replay)
+   and the status-sequence line (the in-flight duplicate gets 201 instead of 409).
 
    </details>
-2. **Break the cursor.** In `pagination.keyset_page`, change `bisect_right` to `bisect_left` in
-   the tiebreak branch: duplicate or skip, and which check? Then make `CursorCodec.decode` skip
-   the query-fingerprint test and see which token rejection disappears.
+2. **Break the cursor.** In `keyset_page`, change `std::upper_bound` (the first entry after the
+   cursor) to `std::lower_bound` (the first entry at or after it): duplicate or skip, and which check?
+   Then make `CursorCodec::decode` skip the query-fingerprint test and see which token rejection
+   disappears.
    <details><summary>Observed</summary>
 
-   `bisect_left` starts each page *at* the cursor row instead of after it, so every page repeats
+   `lower_bound` starts each page *at* the cursor row instead of after it, so every page repeats
    the previous page's last row: duplicates, not skips. Three lines fail: "keyset pagination: no
-   duplicates, no skipped stable rows" (dup 9,248 and skip 83 over 60 traversals), "without mutations both methods return exactly the
-   sorted table" and "list_items: page_size+1 trick ends exactly at the last row" (142 pages
-   instead of 125). Skipping the fingerprint test fails one line, "page tokens reject forged
-   position, bad tag, garbage, other query, expiry" (4/5 rejected): a token from
+   duplicates, no skipped stable rows" (dup 9,248 and skip 83 over 60 traversals), "without mutations
+   both methods return exactly the sorted table" and "list_items: page_size+1 trick ends exactly at
+   the last row" (142 pages instead of 125). Skipping the fingerprint test fails one line, "page
+   tokens reject forged position, bad tag, garbage, other query, expiry" (4/5 rejected): a token from
    `status=open` is now accepted for `status=closed`, and its position means nothing there.
 
    </details>
-3. **Break the receiver.** In `webhooks.SafeReceiver.handle`, assign the state unconditionally
+3. **Break the receiver.** In `SafeReceiver::handle` (`webhooks.hpp`), assign the state unconditionally
    (drop the version comparison), and separately remove the `seen` check. Which causes stale
    state and which duplicate emails?
    <details><summary>Observed</summary>
@@ -1600,8 +1648,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 4. **Recovery points.** Give `PaymentServer` Brandur-style atomic phases: store a recovery point
-   on the record after the charge and skip completed phases on `recovered`. Success criteria:
-   with `propagate=False` and the check's crash rate, double charges fall from **101 of 2,000**
+   on the record after the charge and skip completed phases on `Recovered`. Success criteria:
+   with `.propagate = false` and the check's crash rate, double charges fall from **101 of 2,000**
    (the negative-control line today) to **0 of 2,000**, all 2,000 requests answered; add it as a
    check.
 5. **Snapshot pagination.** Put a snapshot version in page tokens and keep row versions in
@@ -1615,7 +1663,7 @@ Answer each one out loud in under two minutes, then open the answer.
    client that honours `Retry-After` with jitter needs ≤ **1.2 attempts per success**, the one
    that retries immediately ≥ **2**; add both as checks.
 7. **Nested messages.** Add a nested `message` type and packed repeated varints to
-   `schema_evolution.py`. Success criteria: the protobuf documentation's examples byte for byte
+   `schema_evolution.hpp`. Success criteria: the protobuf documentation's examples byte for byte
    (a nested `Test1{a: 150}` as field 3 is `1a 03 08 96 01`; packed field 6 holding
    `[3, 270, 86942]` is `32 06 03 8e 02 9e a7 05`, where today's unpacked codec writes `30 03 30
    8e 02 30 9e a7 05`), and the round-trip and compatibility checks extended to nested messages.

@@ -2,7 +2,7 @@
 
 Fill this in right after a mock interview (as the candidate, the interviewer, or both).
 Score each signal 1–4 using the anchors, write the *evidence* (what was said or drawn, with the
-minute), then run `python principal/mock_interview.py --grade s1,s2,s3,s4,s5,s6,s7` for the
+minute), then run `./run principal/mock_interview --grade s1,s2,s3,s4,s5,s6,s7` for the
 level signal. Evidence beats adjectives: "picked fan-out on write after computing 231k
 inserts/s at minute 14" is useful; "good trade-offs" is not.
 
@@ -23,7 +23,7 @@ the per-signal anchor below, and do not give a 4 for "a very good 3".
 | 6 | Drive / ownership of the clock | | | 2 | 3 | 3 |
 | 7 | Operability & cost | | | 2 | 3 | 3 |
 
-**How the bars combine** (`level_from_scores()` in `mock_interview.py`): senior and staff may be
+**How the bars combine** (`level_from_scores()` in `mock_interview.hpp`): senior and staff may be
 one point below the bar on at most one signal if the total still meets the bar's total; staff
 never on technical depth or drive. **Principal** has no
 slack: 4 on scope and trade-offs, nothing below 3, **plus any two other signals at 4** (e.g.
@@ -40,6 +40,7 @@ slack: 4 on scope and trade-offs, nothing below 3, **plus any two other signals 
 | Communication | A third person could read the board cold: requirements box, numbered write path, decisions column; check-ins came with proposed defaults. |
 | Drive / ownership of the clock | Chose the deep dives from the numbers, re-planned out loud when the interviewer's interest shifted, and finished every phase on time. |
 | Operability & cost | Raised blast radius, the dominant monthly \$ line with its lever, and who owns and operates each part, unprompted and before minute 40. |
+
 ## Time check
 
 | Phase | Budget (45 / 60) | Actual start–end | Over/under |

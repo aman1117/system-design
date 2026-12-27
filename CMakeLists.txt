@@ -14,6 +14,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Release or Debug" FORCE)
 endif()
 
+option(LAB_SAFE "Stop with a message at the first memory error or undefined operation (slower)" OFF)
+if(LAB_SAFE AND NOT MSVC)
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
 find_package(Threads REQUIRED)
 file(GLOB common_sources CONFIGURE_DEPENDS common/*.cpp)
 add_library(common STATIC ${common_sources})

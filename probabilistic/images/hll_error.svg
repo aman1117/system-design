@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 722.45 333.2" width="963.27" height="444.27" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="47.07" y="23.48" width="667.93" height="272.06"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="722.45" height="333.2" fill="#ffffff"/>
+<path d="M78.34 24.48L78.34 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M199.42 24.48L199.42 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M320.5 24.48L320.5 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M441.57 24.48L441.57 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M562.65 24.48L562.65 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M683.73 24.48L683.73 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M48.07 268.31L714 268.31" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M48.07 221.75L714 221.75" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M48.07 160.18L714 160.18" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M48.07 113.61L714 113.61" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M48.07 67.05L714 67.05" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M48.07 39.8L714 39.8" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<path d="M78.34 49.42L138.88 72.7 199.42 95.99 259.96 119.27 320.5 142.56 381.04 165.84 441.57 189.13 502.11 212.41 562.65 235.7 623.19 258.98 683.73 282.26" fill="none" stroke="#000000" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="78.34" cy="36.76" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="138.88" cy="85.54" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="199.42" cy="92.93" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="259.96" cy="125.45" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="320.5" cy="152.61" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="381.04" cy="161.33" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="441.57" cy="196.78" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="502.11" cy="226.72" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="562.65" cy="232.92" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="623.19" cy="254.12" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="683.73" cy="281.01" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+</g>
+<path d="M48.07 24.48L48.07 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M48.07 294.54L714 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M78.34 294.54L78.34 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="78.34" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">16</text>
+<path d="M199.42 294.54L199.42 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="199.42" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">64</text>
+<path d="M320.5 294.54L320.5 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="320.5" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">256</text>
+<path d="M441.57 294.54L441.57 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="441.57" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">1,024</text>
+<path d="M562.65 294.54L562.65 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="562.65" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">4,096</text>
+<path d="M683.73 294.54L683.73 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.73" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">16,384</text>
+<text x="381.03" y="322.89" font-size="11" fill="#1a1a1a" text-anchor="middle">registers <tspan font-style="italic">m</tspan> = 2<tspan dy="-4.18" font-size="7.92" font-style="italic">p</tspan><tspan dy="4.18"> (log scale)</tspan></text>
+<path d="M48.07 268.31L44.57 268.31" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="41.57" y="271.01" font-size="10" fill="#1a1a1a" text-anchor="end">1%</text>
+<path d="M48.07 221.75L44.57 221.75" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="41.57" y="224.45" font-size="10" fill="#1a1a1a" text-anchor="end">2%</text>
+<path d="M48.07 160.18L44.57 160.18" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="41.57" y="162.88" font-size="10" fill="#1a1a1a" text-anchor="end">5%</text>
+<path d="M48.07 113.61L44.57 113.61" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="41.57" y="116.31" font-size="10" fill="#1a1a1a" text-anchor="end">10%</text>
+<path d="M48.07 67.05L44.57 67.05" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="41.57" y="69.75" font-size="10" fill="#1a1a1a" text-anchor="end">20%</text>
+<path d="M48.07 39.8L44.57 39.8" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="41.57" y="42.5" font-size="10" fill="#1a1a1a" text-anchor="end">30%</text>
+<text x="11.28" y="162.48" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 159.51)">relative standard error</text>
+<text x="85.34" y="30.66" font-size="10" fill="#1a1a1a">p = 4: 12 B, 31.4%</text>
+<text x="434.57" y="207.28" font-size="10" fill="#1a1a1a" text-anchor="end">p = 10: 768 B, 2.9%</text>
+<text x="676.73" y="291.51" font-size="10" fill="#1a1a1a" text-anchor="end">p = 14: 12.0 KiB, 0.8%</text>
+<text x="381.03" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">HyperLogLog: 4x the memory halves the error</text>
+<rect x="501.63" y="30.48" width="206.37" height="32.68" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<path d="M506.86 40.27L526.81 40.27" fill="none" stroke="#000000" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="532.51" y="42.83" font-size="9.5" fill="#1a1a1a">1.04/√<tspan font-style="italic">m</tspan></text>
+<circle cx="516.83" cy="53.38" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<text x="532.51" y="55.94" font-size="9.5" fill="#1a1a1a">measured std of relative error (n = 20 m)</text>
+</svg>

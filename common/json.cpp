@@ -267,36 +267,36 @@ double Json::number() const {
     if (type_ != Real) wrong_type("number", *this);
     return d_;
 }
-const std::string& Json::str() const {
+const std::string& Json::str() const& {
     if (type_ != String) wrong_type("string", *this);
     return s_;
 }
-const Json::List& Json::items() const {
+const Json::List& Json::items() const& {
     if (type_ != Array) wrong_type("array", *this);
     return list_;
 }
-Json::List& Json::items() {
+Json::List& Json::items() & {
     if (type_ != Array) wrong_type("array", *this);
     return list_;
 }
-const std::vector<Json::Member>& Json::members() const {
+const std::vector<Json::Member>& Json::members() const& {
     if (type_ != Object) wrong_type("object", *this);
     return obj_;
 }
 
-const Json& Json::operator[](i64 i) const {
+const Json& Json::operator[](i64 i) const& {
     const List& v = items();
     if (i < 0) i += static_cast<i64>(v.size());
     if (i < 0 || i >= static_cast<i64>(v.size())) throw std::out_of_range("JSON: array index out of range");
     return v[static_cast<std::size_t>(i)];
 }
-Json& Json::operator[](i64 i) { return const_cast<Json&>(static_cast<const Json&>(*this)[i]); }
-const Json& Json::at(std::string_view key) const {
+Json& Json::operator[](i64 i) & { return const_cast<Json&>(static_cast<const Json&>(*this)[i]); }
+const Json& Json::at(std::string_view key) const& {
     for (const Member& m : members())
         if (m.first == key) return m.second;
     throw std::out_of_range("JSON: no member '" + std::string(key) + "'");
 }
-Json& Json::operator[](std::string_view key) {
+Json& Json::operator[](std::string_view key) & {
     if (type_ == Null) type_ = Object;
     if (type_ != Object) wrong_type("object", *this);
     for (Member& m : obj_)
