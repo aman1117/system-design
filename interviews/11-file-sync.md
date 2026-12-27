@@ -465,7 +465,7 @@ Data residency: pin namespaces of EU tenants to EU regions; the namespace is the
 | Connection server crash | Connection count drop | Jittered reconnect; hints are optional | Sync delayed seconds |
 | Notifier / change log lag | Consumer lag | Clients fall back to polling `changes` every few minutes | Slower sync |
 | Buggy client release deletes files | Spike in delete rate per client version | Kill switch by version; restore from journal and version history | Bulk restore |
-| Ransomware encrypts a user's files | Spike of rewrites with high entropy (encrypted bytes look random, ~8 bits of information per byte; documents have far less) | Alert user; one-click "restore namespace to time T" from the journal | Recoverable |
+| Ransomware encrypts a user's files | Spike of rewrites that turn low-entropy files into high-entropy ones (encrypted bytes look random, ~8 bits of information per byte). High entropy alone proves nothing: zip, docx and photos are at ~8 bits too | Alert user; one-click "restore namespace to time T" from the journal | Recoverable |
 | Region outage | Health checks | Namespaces fail over to replica region (RPO seconds to minutes) | Brief read-only |
 
 ---

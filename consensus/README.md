@@ -127,6 +127,10 @@ flowchart BT
     LIN --> SS
 ```
 
+An arrow means "also keeps the promise below it". One detail: causal order alone does not say that the
+replicas ever become equal. Real systems promise both, and papers call that *causal+*; the picture
+means this version.
+
 **Linearizability** (Herlihy & Wing, 1990) is a recency guarantee: once a write returns, every read
 that *starts* later sees it, whichever replica answers. It is **local**: a history is linearizable
 if and only if each object's sub-history is, so you reason per key (serializability does not
