@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 938.45 405.2" width="1251.27" height="540.27" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="50.4" y="23.48" width="405.76" height="336.3"/></clipPath>
+<clipPath id="c1"><rect x="525.24" y="23.48" width="405.76" height="336.3"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="938.45" height="405.2" fill="#ffffff"/>
+<path d="M74.07 24.48L74.07 358.78" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M194.7 24.48L194.7 358.78" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M315.34 24.48L315.34 358.78" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M435.97 24.48L435.97 358.78" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M51.4 335.06L455.16 335.06" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M51.4 276.83L455.16 276.83" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M51.4 218.59L455.16 218.59" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M51.4 160.36L455.16 160.36" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M51.4 102.13L455.16 102.13" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<path d="M194.7 212.76L204.76 207.9 214.81 203.05 224.86 198.19 234.92 193.34 244.97 188.49 255.02 183.63 265.07 178.78 275.13 173.93 285.18 169.07 295.23 164.22 305.29 159.37 315.34 154.52 325.39 149.66 335.44 144.81 345.5 139.96 355.55 135.1 365.6 130.25 375.66 125.4 385.71 120.55 395.76 115.69 405.82 110.84 415.87 105.99 425.92 101.13 435.97 96.28" fill="none" stroke="#d62728" stroke-width="2" stroke-linejoin="round"/>
+<path d="M194.7 300.41L204.76 295.55 214.81 290.7 224.86 285.84 234.92 280.99 244.97 276.14 255.02 271.28 265.07 266.43 275.13 261.58 285.18 256.73 295.23 251.87 305.29 247.02 315.34 242.17 325.39 237.31 335.44 232.46 345.5 227.61 355.55 222.76 365.6 217.9 375.66 213.05 385.71 208.2 395.76 203.34 405.82 198.49 415.87 193.64 425.92 188.79 435.97 183.93" fill="none" stroke="#e8710a" stroke-width="2" stroke-linejoin="round"/>
+<path d="M194.7 300L204.76 300 214.81 300 224.86 300 234.92 300 244.97 300 255.02 300 265.07 300 275.13 300 285.18 300 295.23 300 305.29 300 315.34 300 325.39 300 335.44 300 345.5 300 355.55 300 365.6 300 375.66 300 385.71 300 395.76 300 405.82 300 415.87 300 425.92 300 435.97 300" fill="none" stroke="#2a9134" stroke-width="2" stroke-linejoin="round"/>
+<path d="M70.59 264.62L72.44 270.12 78.24 270.18 73.58 273.64 75.32 279.18 70.59 275.82 65.85 279.18 67.59 273.64 62.93 270.18 68.73 270.12Z" fill="#d62728"/>
+<path d="M70.59 305.52L72.44 311.02 78.24 311.08 73.58 314.54 75.32 320.08 70.59 316.72 65.85 320.08 67.59 314.54 62.93 311.08 68.73 311.02Z" fill="#e8710a"/>
+<path d="M70.59 338.5L72.44 344 78.24 344.06 73.58 347.52 75.32 353.06 70.59 349.7 65.85 353.06 67.59 347.52 62.93 344.06 68.73 344Z" fill="#2a9134"/>
+</g>
+<path d="M51.4 24.48L51.4 358.78" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M51.4 358.78L455.16 358.78" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M74.07 358.78L74.07 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="74.07" y="372.78" font-size="10" fill="#1a1a1a" text-anchor="middle">1 MB</text>
+<path d="M194.7 358.78L194.7 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="194.7" y="372.78" font-size="10" fill="#1a1a1a" text-anchor="middle">1 GB</text>
+<path d="M315.34 358.78L315.34 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="315.34" y="372.78" font-size="10" fill="#1a1a1a" text-anchor="middle">1 TB</text>
+<path d="M435.97 358.78L435.97 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="435.97" y="372.78" font-size="10" fill="#1a1a1a" text-anchor="middle">1 PB</text>
+<text x="253.28" y="387.13" font-size="11" fill="#1a1a1a" text-anchor="middle">data under the key (1 MiB objects, 1,000 tenants)</text>
+<path d="M51.4 335.06L47.9 335.06" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="44.9" y="337.76" font-size="10" fill="#1a1a1a" text-anchor="end">1 KB</text>
+<path d="M51.4 276.83L47.9 276.83" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="44.9" y="279.53" font-size="10" fill="#1a1a1a" text-anchor="end">1 MB</text>
+<path d="M51.4 218.59L47.9 218.59" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="44.9" y="221.29" font-size="10" fill="#1a1a1a" text-anchor="end">1 GB</text>
+<path d="M51.4 160.36L47.9 160.36" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="44.9" y="163.06" font-size="10" fill="#1a1a1a" text-anchor="end">1 TB</text>
+<path d="M51.4 102.13L47.9 102.13" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="44.9" y="104.83" font-size="10" fill="#1a1a1a" text-anchor="end">1 PB</text>
+<text x="11.28" y="194.6" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 191.63)">bytes read + written by one rotation</text>
+<text x="84.36" y="337.77" font-size="9.5" fill="#777777">stars: measured on EnvelopeStore,</text>
+<text x="84.36" y="349.17" font-size="9.5" fill="#777777">200 objects of 4 KiB, 4 tenants</text>
+<text x="253.28" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Rotation cost: re-wrap keys, not data</text>
+<rect x="57.4" y="30.48" width="123.21" height="45.79" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<path d="M62.62 40.27L82.58 40.27" fill="none" stroke="#d62728" stroke-width="2" stroke-linejoin="round"/>
+<text x="88.28" y="42.83" font-size="9.5" fill="#1a1a1a">re-encrypt all data</text>
+<path d="M62.62 53.38L82.58 53.38" fill="none" stroke="#e8710a" stroke-width="2" stroke-linejoin="round"/>
+<text x="88.28" y="55.94" font-size="9.5" fill="#1a1a1a">re-wrap object DEKs</text>
+<path d="M62.62 66.48L82.58 66.48" fill="none" stroke="#2a9134" stroke-width="2" stroke-linejoin="round"/>
+<text x="88.28" y="69.05" font-size="9.5" fill="#1a1a1a">re-wrap tenant keys</text>
+<path d="M526.24 343.93L930 343.93" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M526.24 256.23L930 256.23" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M526.24 168.54L930 168.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M526.24 100.46L930 100.46" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M526.24 51.14L930 51.14" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c1)">
+<rect x="544.59" y="97.33" width="74.19" height="16976.45" fill="#d62728"/>
+<rect x="642.21" y="83.5" width="74.19" height="16990.28" fill="#e8710a"/>
+<rect x="739.83" y="246.31" width="74.19" height="16827.47" fill="#b5a400"/>
+<rect x="837.46" y="329.09" width="74.19" height="16744.69" fill="#2a9134"/>
+</g>
+<path d="M526.24 24.48L526.24 358.78" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M526.24 358.78L930 358.78" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M581.69 358.78L581.69 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="581.69" y="372.4" font-size="9.5" fill="#1a1a1a" text-anchor="middle">re-encrypt</text>
+<text x="581.69" y="383.8" font-size="9.5" fill="#1a1a1a" text-anchor="middle">all data</text>
+<text x="581.69" y="395.2" font-size="9.5" fill="#1a1a1a" text-anchor="middle">(1 GB/s)</text>
+<path d="M679.31 358.78L679.31 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="679.31" y="372.4" font-size="9.5" fill="#1a1a1a" text-anchor="middle">re-wrap every DEK</text>
+<text x="679.31" y="383.8" font-size="9.5" fill="#1a1a1a" text-anchor="middle">in the KMS (2 calls</text>
+<text x="679.31" y="395.2" font-size="9.5" fill="#1a1a1a" text-anchor="middle">each, 1,000 calls/s)</text>
+<path d="M776.93 358.78L776.93 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="776.93" y="372.4" font-size="9.5" fill="#1a1a1a" text-anchor="middle">re-wrap DEKs locally</text>
+<text x="776.93" y="383.8" font-size="9.5" fill="#1a1a1a" text-anchor="middle">under tenant keys</text>
+<text x="776.93" y="395.2" font-size="9.5" fill="#1a1a1a" text-anchor="middle">(1M wraps/s)</text>
+<path d="M874.55 358.78L874.55 362.28" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="874.55" y="372.4" font-size="9.5" fill="#1a1a1a" text-anchor="middle">re-wrap 1,000</text>
+<text x="874.55" y="383.8" font-size="9.5" fill="#1a1a1a" text-anchor="middle">tenant keys</text>
+<text x="874.55" y="395.2" font-size="9.5" fill="#1a1a1a" text-anchor="middle">in the KMS</text>
+<path d="M526.24 343.93L522.74 343.93" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="519.74" y="346.63" font-size="10" fill="#1a1a1a" text-anchor="end">1 s</text>
+<path d="M526.24 256.23L522.74 256.23" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="519.74" y="258.93" font-size="10" fill="#1a1a1a" text-anchor="end">1 min</text>
+<path d="M526.24 168.54L522.74 168.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="519.74" y="171.24" font-size="10" fill="#1a1a1a" text-anchor="end">1 hour</text>
+<path d="M526.24 100.46L522.74 100.46" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="519.74" y="103.16" font-size="10" fill="#1a1a1a" text-anchor="end">1 day</text>
+<path d="M526.24 51.14L522.74 51.14" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="519.74" y="53.84" font-size="10" fill="#1a1a1a" text-anchor="end">10 days</text>
+<text x="474.44" y="194.6" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 474.44 191.63)">wall-clock time (log scale)</text>
+<text x="581.69" y="89.4" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">28 h</text>
+<text x="679.31" y="75.57" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">53 h</text>
+<text x="776.93" y="238.38" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">1.6 min</text>
+<text x="874.55" y="321.16" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">2 s</text>
+<text x="728.12" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Rotating the key over 100 TB (1 MiB objects): model</text>
+</svg>

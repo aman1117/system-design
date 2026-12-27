@@ -58,8 +58,9 @@ persistent store was always right. When the store itself held the "bad" value, e
 the fleet simultaneously concluded its cache was wrong and went to the source of truth.
 
 **Why it got worse**
-- **Error ≡ invalid.** A failed query triggered the same action as a bad value. The loop gain was
-  at least 1: every failure created at least one more query, so it could not converge.
+- **Error ≡ invalid.** A failed query triggered the same action as a bad value. The loop gain $g$
+  (new queries per failed query) was at least 1, so the loop could not converge: one failure leads
+  to $1 + g + g^2 + \dots$ queries, 2 in total for $g = 0.5$ but without end for $g \ge 1$.
 - **Fleet-wide synchrony**, with no jitter or rate limit on the repair path.
 - **The only drain was removing all load.** Facebook called it its worst outage in over four years.
 
@@ -223,7 +224,9 @@ weighted selection code passed it to `rand.Int63n`, which panics on a non-positi
 panic was recovered, but the resolution failed.
 
 **Why it got worse.** "Time cannot go backwards" was embedded in arithmetic, and smoothing *hid*
-single bad samples until enough accumulated, so failures appeared after the leap second.
+single bad samples until enough accumulated, so failures appeared after the leap second. With
+invented numbers: the estimate starts at 20 ms, each step takes 0.9 × old + 0.1 × new, and every bad
+sample is −50 ms. The estimate goes 13, 6.7, 1.0, −4.1 ms: negative only at the fourth bad sample.
 
 **How it was fixed / what changed.** Negative values are no longer recorded (RRDNS forgets
 resolver performance if time skips back); all RRDNS servers were restarted, rolling out one node,
@@ -252,7 +255,7 @@ Cloudflare blog, January 2017,
 | ± 19:00 | Database load rose (spam, plus a job hard-deleting an employee's account wrongly flagged for abuse). |
 | ± 23:00 | Replication to the secondary broke: the primary had already removed WAL segments it needed (no WAL archiving). Re-syncing meant wiping the secondary's data directory and running `pg_basebackup`, which seemed to hang (it silently waits for the primary). Raising `max_wal_senders` failed until `max_connections` (8,000) was cut to 2,000. |
 | ± 23:30 | Believing he was on the secondary, an engineer wiped the data directory **on the primary**; stopped within a second or two, but about 300 GB were gone. None of the backups could restore a recent copy (below). |
-| Next ~18 h | The 6-hour-old snapshot was copied from staging over slow network disks (around 60 Mbps). |
+| Next ~18 h | The 6-hour-old snapshot was copied from staging over slow network disks (around 60 Mbps, megabits per second: 300 GB alone take 300 GB × 8 / 60 Mbit/s = 40,000 s, about 11 hours). |
 | 1 Feb, ~17:00 to ~18:00 | Database, then webhooks, restored. |
 
 GitLab estimated it lost roughly 5,000 projects, 5,000 comments and 700 new user accounts
@@ -344,7 +347,7 @@ the recovery, which is where most of the 24 hours went.
 | 22:54 to 23:13 | Alerts; responders see West-only topologies; deploys locked; status yellow, then red. |
 | 23:19 | Webhook delivery and Pages builds **paused** to protect data integrity. |
 | 22 Oct 00:05 to 00:41 | Plan: restore from backups, sync both sites, fail back, drain queues. Backups (every four hours) lived in remote cloud storage; transferring, decompressing, checksumming and loading terabytes took hours. |
-| 11:12 | All primaries back East, but dozens of read replicas hours behind: users saw inconsistent data. Catch-up followed a decaying curve, not the linear estimate, and slowed as Europe and the US woke up; extra cloud replicas (13:15) let it finish. |
+| 11:12 | All primaries back East, but dozens of read replicas hours behind: users saw inconsistent data. Catch-up followed a decaying curve, not the linear estimate, and slowed as Europe and the US woke up (catch-up time = backlog / (apply rate − write rate): when writes rise from 50% to 90% of the apply rate, it takes 5 times as long); extra cloud replicas (13:15) let it finish. |
 | 16:24 / 16:45 | Original topology restored; draining over five million webhook events and 80 thousand Pages builds. About 200,000 webhook payloads had outlived an internal TTL and were dropped before the TTL was raised. |
 | 22 Oct 23:03 | Status green: **24 hours 11 minutes** of degradation. |
 
@@ -440,9 +443,10 @@ Cloudflare's core proxy, CDN and WAF were down for 27 minutes.
 
 **Root cause.** The rule contained a regular expression whose critical part,
 `.*(?:.*=.*)`, backtracks catastrophically: Cloudflare showed that `.*.*=.*` takes 23 steps
-to match `x=x` and 555 steps with 20 `x` characters after the `=`. The Lua WAF used PCRE, a
-backtracking engine without complexity guarantees, and the rule ran on every HTTP request even in
-"simulate" mode.
+to match `x=x` and 555 steps with 20 `x` characters after the `=`. The counts for $n$ = 1, 2, 3 and
+20 characters (23, 33, 45, 555) fit $n^2 + 7n + 15$ exactly: doubling a long input costs about 4
+times the steps. The Lua WAF used PCRE, a backtracking engine without complexity guarantees, and the
+rule ran on every HTTP request even in "simulate" mode.
 
 **Why it got worse.** Cloudflare listed eleven contributing factors (a model postmortem). The
 design-relevant ones:
@@ -539,8 +543,9 @@ Here: the dependency cascade and why restart was slow.
 | 22:23 | Kinesis fully normal (CloudWatch metrics and alarms 22:31; Cognito had recovered at 14:18). |
 
 **Root cause.** Each front-end server kept one thread per other front-end server, so per-host
-threads grew as $O(N)$ and fleet-wide as $O(N^2)$; a modest capacity addition crossed the OS
-limit on all hosts at once.
+threads grew as $O(N)$ and fleet-wide as $O(N^2)$: 100 servers keep 99 threads each, 9,900 in
+total; 200 servers keep 199 each, 39,800 in total. A modest capacity addition crossed the OS limit on
+all hosts at once.
 
 **Why it got worse**
 - **Adding capacity was the trigger**, which defeats the instinct to "scale out" in an incident.
@@ -576,7 +581,7 @@ Region", November 2020, [aws.amazon.com/message/11201](https://aws.amazon.com/me
 | Time | Event |
 |---|---|
 | Morning | First working day of the year. An external monitor pages: errors creeping up. Soon after, Slack's **dashboarding and alerting service becomes unavailable**. |
-| 06:57 | 99% of messages still sent successfully (normally above 99.999%). |
+| 06:57 | 99% of messages still sent successfully (normally above 99.999%): failures went from under 1 in 100,000 to 1 in 100, over 1,000 times more. |
 | 07:00 | The top-of-hour mini-peak plus network degradation saturate the web tier; Slack becomes unavailable. |
 | 07:01 to 07:15 | Autoscaling first **scaled down** (threads blocked on the network meant low CPU), then tried to **add 1,200 servers** (thread utilisation high). Health-check replacement and downscaling deprovisioned instances, killing responders' SSH sessions. |
 | Next hour | `provision-service` hit the Linux open-files limit and an AWS quota; half-provisioned instances filled the autoscaling groups to their maximum. |
@@ -725,7 +730,7 @@ streaming implementation concentrated contention on a single Go channel, blockin
 the dual-socket NUMA machines). (2) BoltDB, which stores Consul's Raft log, never shrinks: freed
 pages go on a freelist that is rewritten on every commit. Roblox's analysis showed a 4.2 GB log
 store holding only 489 MB of data, with a 7.8 MB freelist, so each Raft append of 16 kB or less
-also wrote a 7.8 MB freelist to disk.
+also wrote a 7.8 MB freelist to disk: roughly 490 bytes or more for every useful byte.
 
 **Why it got worse**
 - **One Consul cluster for all workloads**: a shared single point of failure.

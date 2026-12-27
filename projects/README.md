@@ -31,6 +31,8 @@ that found my stale-read bug, and the fix".
    understand the system yet.
 3. Copy the module files you need into the project folder **together with their checks**
    (modules stay self-contained; the copy keeps its guarantees because its check comes along).
+   Every `*.cpp` file in that folder is its own program (`./run projects/01-<short-name>/<file>`
+   builds and starts it); code that several programs share goes into `*.hpp` files.
 4. Week 1: a walking skeleton that runs end to end from one command (servers, load generator,
    history recorder, checker, report). Then add the hard part one step at a time, keeping the
    checker green.
@@ -53,18 +55,21 @@ that found my stale-read bug, and the fix".
 - **Real processes over real sockets.** Each node is an OS process listening on `127.0.0.1`
   (port 0 in tests, so runs never collide). Real files and real `fsync`. The module's simulation
   is your *reference model*: when the real system and the simulation disagree, find out why.
-- **No wrappers that hide the mechanism.** Standard library first (`socket`, `asyncio`,
-  `http.server`, `struct`; `sqlite3` where storage is not the point). Libraries are fine for
-  plumbing (plotting), never for the part the project teaches.
+- **No wrappers that hide the mechanism.** C++20 with its standard library first, plus this repo's
+  [`common/`](../common/) for plumbing: TCP sockets and a small HTTP server (`net.hpp`), starting
+  and stopping node processes (`process.hpp`), JSON, options, plots. `fsync` and `kill` come from
+  the operating system. Never use a library for the part the project teaches.
 - **A checker proves correctness.** Every run records a history (invoke and complete events with
   real timestamps) and a checker judges it: [`../consensus/linearizability.py`](../consensus/linearizability.py)
   for registers and KV stores, an invariant (no acknowledged write lost, counts equal the batch
   recomputation, no message processed twice) or a reference model. Include a **negative
   control**: the system with one mechanism disabled must fail the same checker, or the checker
   has no teeth.
-- **Load test before "done".** An *open-loop* generator (requests on a schedule, not after the
-  previous reply, or you measure coordinated omission: [`../estimation/`](../estimation/)
-  exercise 8), p50/p99/p999 and error rate at the target load and beyond, until the SLO breaks.
+- **Load test before "done".** An *open-loop* generator: requests leave on a schedule, not after the
+  previous reply. A client that waits for each reply sends 1 slow request during a 1 s stall
+  instead of the 1,000 that were due at 1,000 req/s, so its p99 hides the stall (**coordinated
+  omission**: [`../estimation/`](../estimation/) exercise 8). Report p50/p99/p999 and error rate at
+  the target load and beyond, until the SLO breaks.
 - **Fault injection before "done".** A nemesis that runs on a seeded schedule: `kill -9` and
   restart, partitions and delays through a TCP proxy between nodes, a full disk or a failing
   `fsync`, clock skew through an injected clock. Same seed, same schedule.
@@ -77,7 +82,7 @@ that found my stale-read bug, and the fix".
 
 - [ ] `design_doc.md` written before the code: SLOs, estimates, API, data model, failure modes
 - [ ] One command starts the cluster, runs the load and the nemesis, runs the checker, writes the report
-- [ ] Checker passes on ≥ 100 seeded nemesis runs, and the negative control fails it
+- [ ] Checker passes on ≥ 100 seeded nemesis runs, and the negative control fails it (0 failures in $n$ runs only shows that the failure rate is below about $3/n$, with 95% confidence: 3% for 100 runs, 1.5% for 200)
 - [ ] Load test: p50/p99/p999, throughput and error rate at the target load for ≥ 10 minutes, plus the knee (the load at which p99 breaks the SLO)
 - [ ] Every failure mode in the design doc injected at least once; recovery time measured
 - [ ] `/metrics` endpoint in Prometheus text format and one SLO burn-rate alert rule ([`../observability/`](../observability/))
@@ -127,16 +132,20 @@ flowchart LR
   [`../caching/`](../caching/) (`policies.py`, `stampede.py`), [`../partitioning/`](../partitioning/)
   (`ids.py` for short codes), [`../networking/`](../networking/) (keep-alive, connection reuse).
   Interview twin: [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md).
-- **What you build:** `POST /links` (idempotency key), `GET /{code}` → 301/302, a store (SQLite
-  or `LogKV` from [`../storage_engines/`](../storage_engines/)), a cache with single-flight
-  refills, an open-loop load generator with Zipf link popularity, `/metrics`.
-- **The hard part:** p99 under load, not the mean. Find and explain your server's knee (threads
-  vs `asyncio`, connection handling, the GIL); a hot link expiring must not stampede the store.
+- **What you build:** `POST /links` (idempotency key), `GET /{code}` → 301/302, a store (`LogKV`
+  from [`../storage_engines/`](../storage_engines/); one process owns its files), a cache with
+  single-flight refills, an open-loop load generator with Zipf link popularity, `/metrics`.
+- **The hard part:** p99 under load, not the mean. Find and explain your server's knee (one thread
+  per connection vs an event loop, connection handling, lock contention); a hot link expiring must
+  not stampede the store.
 - **Acceptance tests:** p99 redirect latency within your SLO at the target load for 10 minutes;
   the measured knee within 20% of the M/M/c prediction from `queue_sim.py` using your measured
-  service time; 0 duplicate codes in 10 million creates across 4 processes; a retried create with
-  the same key returns the same code; flushing the cache at peak causes at most one store read per
-  hot key per refill.
+  service time (random arrivals, c workers: the queue explodes as arrival rate × service time
+  approaches c); 0 duplicate codes in 10 million creates across 4 processes ($n$ random codes of
+  $L$ characters out of 62 give about $n^2 / (2 \cdot 62^L)$ duplicates: 14 for $L = 7$, 0.004 for
+  $L = 9$; so take codes from a counter, or let the store refuse a code that is taken); a retried
+  create with the same key returns the same code; flushing the cache at peak causes at most one
+  store read per hot key per refill.
 
 ### Project 2: Raft-replicated key-value store
 
@@ -151,7 +160,7 @@ flowchart LR
   latency, a crash between append and acknowledge, a retried write whose first attempt
   committed, a stale leader that still believes it leads.
 - **Acceptance tests:** ≥ 200 seeded nemesis runs of 60 s each with 0 linearizability violations;
-  the negative control (`read_mode="local"`: leaders answer reads from local state) is caught by
+  the negative control (`ReadMode::Local`: leaders answer reads from local state) is caught by
   the checker; after a leader `kill -9`, writes resume within 2x the maximum election timeout; no
   acknowledged write lost after killing all nodes at once and restarting them; write p50/p99
   reported for 3 and 5 nodes, compared with `quorum_latency.py`.
@@ -207,7 +216,9 @@ flowchart LR
   or a sibling) after heal + one anti-entropy round; replicas converge (identical Merkle roots)
   within the anti-entropy interval; measured staleness vs time matches `pbs_consistency` for your
   latency distribution; anti-entropy bytes after 1% divergence are a small fraction of a full
-  copy; last-writer-wins on skewed clocks loses writes in the same runs (negative control).
+  copy (give the Merkle tree far more leaves than there are changed keys: 1,000 changed keys touch
+  62% of 1,024 leaves but under 1% of 131,072); last-writer-wins on skewed clocks loses writes in
+  the same runs (negative control).
 
 ### Project 6: Streaming ad-click aggregator
 
@@ -224,7 +235,8 @@ flowchart LR
   minute) counts equal the batch recomputation exactly; p99 freshness (event to visible count)
   within your SLO; clicks later than the allowed lateness land in the side output, never silently
   dropped; a non-transactional sink double-counts in the same runs (negative control); unique
-  users per ad from HLL within its standard error.
+  users per ad from HLL within 3 standard errors for at least 99% of the ads (even a correct sketch
+  stays within 1 standard error only about 70% of the time).
 
 ### Project 7: Observability stack
 
@@ -252,8 +264,8 @@ flowchart LR
   5 (or 2) from one region to three: what is per cell and what is global, the cell router,
   RPO/RTO per data type (`regions.py`), deploy blast radius (`cells.py`), the migration with CDC,
   verification and rollback (`migration.py`), cost (`cost_model.py`), two ADRs. Then one toy
-  experiment: two local "regions" 70 ms apart; measure failover loss against
-  `regions.failover_loss`.
+  experiment: two local "regions" 70 ms apart; measure failover loss against `failover_loss` from
+  [`../architecture/`](../architecture/).
 - **The hard part:** judgement, not code. Saying what you will not do, sequencing the migration
   so every step is reversible, and putting a number on every claim.
 - **Acceptance tests:** the doc passes

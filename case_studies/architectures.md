@@ -127,11 +127,12 @@ record. Storage replicas hold the WAL plus a B-tree of items.
    [`partitioning/hotkeys.py`](../partitioning/hotkeys.py), [`partitioning`](../partitioning/) section 14.
 5. **Constant-work metadata caching.** Routers originally cached a table's routing data on first
    use, with a hit rate of about 99.75%. The catch: a cold fleet (new routers, restarts) sent
-   *every* request to the metadata service, which therefore had to be sized for full DynamoDB
-   traffic. The new partition-map cache issues an asynchronous refresh to MemDS on every hit, so
-   MemDS sees constant load regardless of hit rate. *Rejected:* a cache that hides the work it
-   would take to run without it. Modules: [`reliability/metastable.py`](../reliability/metastable.py)
-   and the "cache as a modal dependency" case study in [`caching`](../caching/) section 13.
+   *every* request to the metadata service instead of 0.25% of them, 400 times the normal load, so
+   it had to be sized for full DynamoDB traffic. The new partition-map cache issues an asynchronous
+   refresh to MemDS on every hit, so MemDS sees constant load regardless of hit rate. *Rejected:* a
+   cache that hides the work it would take to run without it. Modules:
+   [`reliability/metastable.py`](../reliability/metastable.py) and the "cache as a modal dependency"
+   case study in [`caching`](../caching/) section 13.
 6. **Formal methods and continuous verification.** The replication protocol is specified in TLA+
    and model-checked when features change it; checksums guard log entries and S3 archives, and scrubbing
    verifies replicas against archived logs. Module:
@@ -202,9 +203,11 @@ table; transactions across groups run **two-phase commit with Paxos groups as pa
    wrong without bounded skew.
 2. **Commit wait.** The coordinator picks commit timestamp `s ≥ TT.now().latest` and does not
    release the commit until `TT.after(s)` is true, so any transaction that starts later in real
-   time gets a larger timestamp: **external consistency**. Cost: about 2ε per commit (roughly
-   8 ms at ε = 4 ms), usually overlapped with Paxos replication, which on cross-region groups
-   costs tens of milliseconds anyway. Module: [`consensus/linearizability.py`](../consensus/linearizability.py).
+   time gets a larger timestamp: **external consistency**. Cost: about 2ε per commit, because `s`
+   is the *latest* edge of the interval and the wait ends when the *earliest* edge has passed `s`,
+   one interval width later. That is roughly 8 ms at ε = 4 ms, usually overlapped with Paxos
+   replication, which on cross-region groups costs tens of milliseconds anyway. Module:
+   [`consensus/linearizability.py`](../consensus/linearizability.py).
 3. **Two-phase commit over Paxos groups.** *Rejected:* "no cross-shard transactions"
    (Bigtable's answer). *Why:* the paper argues it is better for programmers to deal with
    performance problems from overusing transactions than to keep coding around their absence;
@@ -326,7 +329,8 @@ system*, Google Cloud blog, 2021
 
 **Scale.** Memcache (NSDI 2013): over a billion requests per second, trillions of items, serving
 over a billion users. TAO (USENIX ATC 2013): a billion reads and millions of writes per second on
-thousands of machines and many petabytes, with a 96.4% read hit rate.
+thousands of machines and many petabytes, with a 96.4% read hit rate (3.6% of a billion is still 36
+million misses per second).
 
 **Architecture.**
 
@@ -432,7 +436,7 @@ flowchart LR
 3. **The partition is the unit of order, parallelism and ownership.** Order holds only within a
    partition; a consumer group assigns each partition to one consumer. Module:
    [`messaging/consumer_group.py`](../messaging/consumer_group.py) (`sticky_assign`,
-   `per_key_order_ok`).
+   `per_key_order_violations`).
 4. **Replication with in-sync replicas (added in 0.8, 2013).** The leader tracks which followers
    are caught up; with `acks=all` and `min.insync.replicas=2`, an acknowledged write survives one
    failure. Allowing an out-of-sync replica to become leader ("unclean" election) trades data loss
@@ -513,7 +517,9 @@ flowchart LR
    [`storage_engines/lsm.py`](../storage_engines/lsm.py).
 5. **Aggregate many workloads so their bursts cancel.** Spreading each customer's data over very
    many drives turns one customer's burst into a little load on many spindles ("heat
-   management"). Module: [`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py).
+   management"). With $n$ independent customers the mean load grows like $n$ but its random swings
+   only like $\sqrt{n}$, so 100 customers together are 10 times smoother than one. Module:
+   [`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py).
 
 **What went wrong / how it evolved.** On 28 February 2017 a mistyped command in a playbook removed
 more servers than intended from the us-east-1 index and placement subsystems; restarting them took
@@ -708,7 +714,8 @@ flowchart LR
    [`search_geo/driver_index.py`](../search_geo/driver_index.py).
 2. **Geographic cells as the shard key and the unit of the marketplace.** Supply and demand are
    indexed by cell, first with Google's S2 cells and later with H3, Uber's open-sourced hexagonal
-   grid (2018), in which every neighbouring cell is the same distance away. Module:
+   grid (2018), in which every neighbouring cell is the same distance away (a square cell has 4
+   neighbours at distance 1 and 4 more at 1.41, across its corners). Module:
    [`search_geo`](../search_geo/) section 16 (H3 case study).
 3. **Build on MySQL rather than adopt a new database.** Schemaless (2014-2016) stored trips as
    append-only, versioned cells on sharded MySQL; Docstore added tables and per-partition strict
@@ -1036,9 +1043,9 @@ tracking and validating money movement*, Stripe, 2024. *How Stripe's document da
 ## 14. Figma multiplayer: one authoritative process per document, Postgres scaled in place
 
 **Scale.** Figma's database traffic grew about 3x a year; the database stack grew almost 100x from
-2020 to 2024, going from a single Postgres instance on AWS's largest instance type to a dozen
-vertical partitions and then horizontally sharded tables. Multiplayer checkpoints each open file
-every 30-60 s and journals changes about every 0.5 s.
+2020 to 2024 (four years at 3x are $3^4 = 81$ times), going from a single Postgres instance on AWS's
+largest instance type to a dozen vertical partitions and then horizontally sharded tables.
+Multiplayer checkpoints each open file every 30-60 s and journals changes about every 0.5 s.
 
 **Architecture.**
 
@@ -1176,8 +1183,9 @@ streaming-computed), served to the UberEATS microservices.
    that you can name in any per-tenant or per-region modelling question.
 6. **Monitor predictions against outcomes, not only service health.** The platform logs (and can
    hold back) a percentage of predictions, joins them later to observed labels, and publishes
-   accuracy metrics (R², RMSE and others for regressions) to the time-series monitoring system with
-   threshold alerts. Module: [`observability`](../observability/) sections 11–12.
+   accuracy metrics to the time-series monitoring system with threshold alerts (for regressions:
+   RMSE, the typical size of an error; R², the share of the variation that the model explains; and
+   others). Module: [`observability`](../observability/) sections 11–12.
 
 **What went wrong / how it evolved.** The 2017 roadmap already named the gaps: AutoML, model
 visualization, online learning and distributed deep learning. Uber's 2024 retrospective describes
@@ -1364,9 +1372,11 @@ $r$; a Parquet checkpoint summarizes the log so readers do not replay it from th
    `vacuum_during_write` in `lakehouse.py`.
 5. **Layout optimization decoupled from writers.** Streaming jobs commit many small objects at low
    latency; `OPTIMIZE` later compacts them (aiming at 1 GB objects by default) and can Z-order
-   records along several columns. In the paper's experiment, Z-ordering on four fields let queries
-   on any one field skip at least 43% of objects (54% on average, versus 25% for a single sort
-   order), and on a 500 TB network-traffic dataset multi-attribute queries skipped 93% of the data.
+   records along several columns: it interleaves the bits of their values, so each object covers
+   only a part of the range of every column. In the paper's experiment, Z-ordering on four fields
+   let queries on any one field skip at least 43% of objects (54% on average, versus 25% for a
+   single sort order: almost 100% for its first field and nothing for the other three), and on a
+   500 TB network-traffic dataset multi-attribute queries skipped 93% of the data.
    Module: `optimize`, `zorder_key` and `small_files` in `lakehouse.py`.
 6. **Exactly-once streaming through the log.** A streaming writer stores a `txn` action (`appId`,
    `version`) in the same commit as its data, so after a crash it knows which batches landed and

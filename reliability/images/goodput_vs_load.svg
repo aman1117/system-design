@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 722.45 347.6" width="963.27" height="463.47" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="43.74" y="23.48" width="671.26" height="286.46"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="722.45" height="347.6" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<path d="M75.16 246.04L118.62 196.07 162.08 146.1 205.54 96.13 227.27 71.14 248.99 46.15 270.72 46.15 292.45 46.15 357.64 46.15 466.29 46.15 574.93 46.15 683.58 46.15" fill="none" stroke="#000000" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="1.6 2.64"/>
+<path d="M75.16 247.2L118.62 199.65 162.08 147.26 205.54 97.63 227.27 71.14 248.99 46.4 270.72 288.85 292.45 296.01 357.64 296.01 466.29 296.01 574.93 296.01 683.58 296.01" fill="none" stroke="#d62728" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="75.16" cy="247.2" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="118.62" cy="199.65" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="162.08" cy="147.26" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="205.54" cy="97.63" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="227.27" cy="71.14" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="248.99" cy="46.4" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="270.72" cy="288.85" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="292.45" cy="296.01" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="357.64" cy="296.01" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="466.29" cy="296.01" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="574.93" cy="296.01" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<circle cx="683.58" cy="296.01" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<path d="M75.16 247.2L118.62 199.65 162.08 147.26 205.54 97.63 227.27 71.14 248.99 45.57 270.72 43.32 292.45 44.99 357.64 37.41 466.29 45.07 574.93 51.74 683.58 48.24" fill="none" stroke="#2ca02c" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="75.16" cy="247.2" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="118.62" cy="199.65" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="162.08" cy="147.26" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="205.54" cy="97.63" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="227.27" cy="71.14" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="248.99" cy="45.57" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="270.72" cy="43.32" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="292.45" cy="44.99" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="357.64" cy="37.41" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="466.29" cy="45.07" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="574.93" cy="51.74" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<circle cx="683.58" cy="48.24" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<path d="M75.16 247.2L118.62 199.65 162.08 147.26 205.54 97.63 227.27 71.06 248.99 47.15 270.72 45.16 292.45 44.16 357.64 47.24 466.29 51.65 574.93 51.98 683.58 53.15" fill="none" stroke="#9467bd" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="75.16" cy="247.2" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="118.62" cy="199.65" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="162.08" cy="147.26" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="205.54" cy="97.63" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="227.27" cy="71.06" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="248.99" cy="47.15" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="270.72" cy="45.16" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="292.45" cy="44.16" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="357.64" cy="47.24" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="466.29" cy="51.65" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="574.93" cy="51.98" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<circle cx="683.58" cy="53.15" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<path d="M248.99 24.48L248.99 308.94" fill="none" stroke="gray" stroke-width="0.8" stroke-linejoin="round"/>
+</g>
+<path d="M44.74 24.48L44.74 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M44.74 308.94L714 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M140.35 308.94L140.35 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="140.35" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">50</text>
+<path d="M248.99 308.94L248.99 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="248.99" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">100</text>
+<path d="M357.64 308.94L357.64 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="357.64" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">150</text>
+<path d="M466.29 308.94L466.29 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="466.29" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">200</text>
+<path d="M574.93 308.94L574.93 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="574.93" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">250</text>
+<path d="M683.58 308.94L683.58 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="683.58" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">300</text>
+<text x="379.37" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">offered load (new requests/s); capacity = 100 req/s, timeout 1 s</text>
+<path d="M44.74 296.01L41.24 296.01" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="298.71" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M44.74 246.04L41.24 246.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="248.74" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M44.74 196.07L41.24 196.07" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="198.77" font-size="10" fill="#1a1a1a" text-anchor="end">40</text>
+<path d="M44.74 146.1L41.24 146.1" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="148.8" font-size="10" fill="#1a1a1a" text-anchor="end">60</text>
+<path d="M44.74 96.13L41.24 96.13" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="98.83" font-size="10" fill="#1a1a1a" text-anchor="end">80</text>
+<path d="M44.74 46.15L41.24 46.15" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="48.85" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<text x="11.28" y="169.68" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 166.71)">goodput (replies within the timeout / s)</text>
+<text x="379.37" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Congestion collapse: past capacity, an unprotected server does only useless work</text>
+<rect x="455.98" y="137.26" width="252.02" height="58.9" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<path d="M461.21 147.04L481.16 147.04" fill="none" stroke="#000000" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="1.6 2.64"/>
+<text x="486.86" y="149.61" font-size="9.5" fill="#1a1a1a">ideal: min(offered, capacity)</text>
+<path d="M461.21 160.15L481.16 160.15" fill="none" stroke="#d62728" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="471.18" cy="160.15" r="3" fill="#d62728" stroke="#d62728" stroke-width="1"/>
+<text x="486.86" y="162.72" font-size="9.5" fill="#1a1a1a">FIFO (with or without client retries: almost identical)</text>
+<path d="M461.21 173.26L481.16 173.26" fill="none" stroke="#2ca02c" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="471.18" cy="173.26" r="3" fill="#2ca02c" stroke="#2ca02c" stroke-width="1"/>
+<text x="486.86" y="175.83" font-size="9.5" fill="#1a1a1a">deadline drop + admission control</text>
+<path d="M461.21 186.38L481.16 186.38" fill="none" stroke="#9467bd" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="471.18" cy="186.38" r="3" fill="#9467bd" stroke="#9467bd" stroke-width="1"/>
+<text x="486.86" y="188.94" font-size="9.5" fill="#1a1a1a">adaptive LIFO</text>
+</svg>

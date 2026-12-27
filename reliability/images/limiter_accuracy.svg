@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 938.45 347.6" width="1251.27" height="463.47" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="40.96" y="23.48" width="506.52" height="289.02"/></clipPath>
+<clipPath id="c1"><rect x="592.66" y="23.48" width="338.34" height="289.02"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="938.45" height="347.6" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<rect x="64.89" y="191.91" width="13.49" height="119.59" fill="#1f77b4"/>
+<rect x="132.34" y="191.91" width="13.49" height="119.59" fill="#1f77b4"/>
+<rect x="199.79" y="191.91" width="13.49" height="119.59" fill="#1f77b4"/>
+<rect x="267.24" y="190.71" width="13.49" height="120.79" fill="#1f77b4"/>
+<rect x="334.69" y="72.32" width="13.49" height="239.18" fill="#1f77b4"/>
+<rect x="402.14" y="191.91" width="13.49" height="119.59" fill="#1f77b4"/>
+<rect x="469.58" y="191.91" width="13.49" height="119.59" fill="#1f77b4"/>
+<rect x="78.38" y="73.51" width="13.49" height="237.99" fill="#ff7f0e"/>
+<rect x="145.83" y="73.51" width="13.49" height="237.99" fill="#ff7f0e"/>
+<rect x="213.28" y="73.51" width="13.49" height="237.99" fill="#ff7f0e"/>
+<rect x="280.73" y="72.32" width="13.49" height="239.18" fill="#ff7f0e"/>
+<rect x="348.18" y="72.32" width="13.49" height="239.18" fill="#ff7f0e"/>
+<rect x="415.63" y="191.91" width="13.49" height="119.59" fill="#ff7f0e"/>
+<rect x="483.07" y="73.51" width="13.49" height="237.99" fill="#ff7f0e"/>
+<rect x="91.87" y="97.43" width="13.49" height="214.07" fill="#2ca02c"/>
+<rect x="159.32" y="97.43" width="13.49" height="214.07" fill="#2ca02c"/>
+<rect x="226.77" y="97.43" width="13.49" height="214.07" fill="#2ca02c"/>
+<rect x="294.22" y="96.24" width="13.49" height="215.26" fill="#2ca02c"/>
+<rect x="361.67" y="129.72" width="13.49" height="181.78" fill="#2ca02c"/>
+<rect x="429.12" y="191.91" width="13.49" height="119.59" fill="#2ca02c"/>
+<rect x="496.56" y="184.73" width="13.49" height="126.77" fill="#2ca02c"/>
+<rect x="105.36" y="87.86" width="13.49" height="223.64" fill="#d62728"/>
+<rect x="172.81" y="87.86" width="13.49" height="223.64" fill="#d62728"/>
+<rect x="240.26" y="87.86" width="13.49" height="223.64" fill="#d62728"/>
+<rect x="307.71" y="87.86" width="13.49" height="223.64" fill="#d62728"/>
+<rect x="375.16" y="162.01" width="13.49" height="149.49" fill="#d62728"/>
+<rect x="442.61" y="191.91" width="13.49" height="119.59" fill="#d62728"/>
+<rect x="510.05" y="185.93" width="13.49" height="125.57" fill="#d62728"/>
+<path d="M41.96 191.91L546.48 191.91" fill="none" stroke="black" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="1.2 1.98"/>
+</g>
+<path d="M41.96 24.48L41.96 311.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M41.96 311.5L546.48 311.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M91.87 311.5L91.87 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="91.87" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">token</text>
+<text x="91.87" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">bucket</text>
+<path d="M159.32 311.5L159.32 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="159.32" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">leaky</text>
+<text x="159.32" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">meter</text>
+<path d="M226.77 311.5L226.77 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="226.77" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">gcra</text>
+<path d="M294.22 311.5L294.22 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="294.22" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">leaky</text>
+<text x="294.22" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">queue</text>
+<path d="M361.67 311.5L361.67 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="361.67" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">fixed</text>
+<text x="361.67" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">window</text>
+<path d="M429.12 311.5L429.12 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="429.12" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">sliding</text>
+<text x="429.12" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">log</text>
+<path d="M496.56 311.5L496.56 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="496.56" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">sliding</text>
+<text x="496.56" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">counter</text>
+<path d="M41.96 311.5L38.46 311.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="314.2" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M41.96 251.7L38.46 251.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="254.4" font-size="10" fill="#1a1a1a" text-anchor="end">0.5</text>
+<path d="M41.96 191.91L38.46 191.91" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="194.61" font-size="10" fill="#1a1a1a" text-anchor="end">1.0</text>
+<path d="M41.96 132.11L38.46 132.11" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="134.81" font-size="10" fill="#1a1a1a" text-anchor="end">1.5</text>
+<path d="M41.96 72.32L38.46 72.32" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="75.02" font-size="10" fill="#1a1a1a" text-anchor="end">2.0</text>
+<text x="11.28" y="170.96" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 167.99)">max admitted in any 1-s window / limit</text>
+<text x="294.22" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Same headline policy (100 req/s), different promises</text>
+<rect x="122.07" y="30.48" width="344.3" height="19.57" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="127.29" y="36.84" width="19.95" height="6.84" fill="#1f77b4"/>
+<text x="152.94" y="42.83" font-size="9.5" fill="#1a1a1a">boundary attack</text>
+<rect x="234.79" y="36.84" width="19.95" height="6.84" fill="#ff7f0e"/>
+<text x="260.44" y="42.83" font-size="9.5" fill="#1a1a1a">ramp attack</text>
+<rect x="324.31" y="36.84" width="19.95" height="6.84" fill="#2ca02c"/>
+<text x="349.96" y="42.83" font-size="9.5" fill="#1a1a1a">bursty</text>
+<rect x="390.08" y="36.84" width="19.95" height="6.84" fill="#d62728"/>
+<text x="415.73" y="42.83" font-size="9.5" fill="#1a1a1a">poisson 2x</text>
+<g clip-path="url(#c1)">
+<rect x="608.94" y="109.72" width="27.8" height="201.78" fill="#d62728"/>
+<rect x="655.27" y="109.72" width="27.8" height="201.78" fill="#d62728"/>
+<rect x="701.6" y="109.72" width="27.8" height="201.78" fill="#d62728"/>
+<rect x="747.93" y="108.04" width="27.8" height="203.46" fill="#d62728"/>
+<rect x="794.26" y="187.95" width="27.8" height="123.55" fill="#d62728"/>
+<rect x="840.59" y="311.5" width="27.8" height="0" fill="#d62728"/>
+<rect x="886.91" y="283.63" width="27.8" height="27.87" fill="#d62728"/>
+<rect x="608.94" y="105.69" width="27.8" height="4.03" fill="#1f77b4"/>
+<rect x="655.27" y="105.69" width="27.8" height="4.03" fill="#1f77b4"/>
+<rect x="701.6" y="105.69" width="27.8" height="4.03" fill="#1f77b4"/>
+<rect x="747.93" y="104.01" width="27.8" height="4.03" fill="#1f77b4"/>
+<rect x="794.26" y="89.24" width="27.8" height="98.71" fill="#1f77b4"/>
+<rect x="840.59" y="311.5" width="27.8" height="0" fill="#1f77b4"/>
+<rect x="886.91" y="265.84" width="27.8" height="17.79" fill="#1f77b4"/>
+</g>
+<path d="M593.66 24.48L593.66 311.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M593.66 311.5L930 311.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M622.84 311.5L622.84 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="622.84" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">token</text>
+<text x="622.84" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">bucket</text>
+<path d="M669.17 311.5L669.17 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="669.17" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">leaky</text>
+<text x="669.17" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">meter</text>
+<path d="M715.5 311.5L715.5 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="715.5" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">gcra</text>
+<path d="M761.83 311.5L761.83 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="761.83" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">leaky</text>
+<text x="761.83" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">queue</text>
+<path d="M808.16 311.5L808.16 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="808.16" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">fixed</text>
+<text x="808.16" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">window</text>
+<path d="M854.48 311.5L854.48 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="854.48" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">sliding</text>
+<text x="854.48" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">log</text>
+<path d="M900.81 311.5L900.81 315" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="900.81" y="325.5" font-size="10" fill="#1a1a1a" text-anchor="middle">sliding</text>
+<text x="900.81" y="337.5" font-size="10" fill="#1a1a1a" text-anchor="middle">counter</text>
+<path d="M593.66 311.5L590.16 311.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="587.16" y="314.2" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M593.66 256.3L590.16 256.3" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="587.16" y="259" font-size="10" fill="#1a1a1a" text-anchor="end">5</text>
+<path d="M593.66 201.11L590.16 201.11" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="587.16" y="203.81" font-size="10" fill="#1a1a1a" text-anchor="end">10</text>
+<path d="M593.66 145.91L590.16 145.91" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="587.16" y="148.61" font-size="10" fill="#1a1a1a" text-anchor="end">15</text>
+<path d="M593.66 90.72L590.16 90.72" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="587.16" y="93.42" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M593.66 35.52L590.16 35.52" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="587.16" y="38.22" font-size="10" fill="#1a1a1a" text-anchor="end">25</text>
+<text x="565.76" y="170.96" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 565.76 167.99)">% of requests (bursty trace)</text>
+<text x="761.83" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Disagreement with the exact sliding log</text>
+<rect x="761.7" y="30.48" width="162.3" height="32.68" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="766.93" y="36.84" width="19.95" height="6.84" fill="#d62728"/>
+<text x="792.58" y="42.83" font-size="9.5" fill="#1a1a1a">allowed, exact log would deny</text>
+<rect x="766.93" y="49.95" width="19.95" height="6.84" fill="#1f77b4"/>
+<text x="792.58" y="55.94" font-size="9.5" fill="#1a1a1a">denied, exact log would allow</text>
+</svg>

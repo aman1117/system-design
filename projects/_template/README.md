@@ -11,8 +11,8 @@ replicated KV store that never loses an acknowledged write and serves linearizab
 
 ## 0. How to run
 
-Everything from the repo root, Python 3.9+, standard library only. Output (logs, histories,
-reports) goes to `projects/NN-name/out/`.
+Everything from the repo root, in C++20 with only the standard library and `common/`. Output (logs,
+histories, reports) goes to `projects/NN-name/out/`.
 
 | Command | What it does | Time |
 |---------|--------------|------|
@@ -64,7 +64,7 @@ Open-loop, seeded, after a warm-up. Hardware and OS:
 | | | | | | | |
 
 - The knee (load at which p99 crosses the SLO) and what bounds it (CPU, `fsync`, the network,
-  a lock, the GIL), with the evidence:
+  a lock, one busy thread), with the evidence:
 - Prediction vs measurement (e.g. `../../estimation/queue_sim.py` with your measured service
   time):
 
