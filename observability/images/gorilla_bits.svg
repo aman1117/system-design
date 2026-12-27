@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 1022.78 376.4" width="1363.71" height="501.87" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="43.74" y="23.48" width="520.03" height="315.26"/></clipPath>
+<clipPath id="c1"><rect x="655.64" y="23.48" width="347.36" height="315.26"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="1022.78" height="376.4" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<rect x="68.29" y="333.01" width="78.49" height="4.73" fill="#7f7f7f"/>
+<rect x="166.4" y="333.01" width="78.49" height="4.73" fill="#7f7f7f"/>
+<rect x="264.51" y="333.02" width="78.49" height="4.72" fill="#7f7f7f"/>
+<rect x="362.62" y="333.01" width="78.49" height="4.73" fill="#7f7f7f"/>
+<rect x="460.74" y="333.03" width="78.49" height="4.71" fill="#7f7f7f"/>
+<rect x="68.29" y="330.78" width="78.49" height="2.23" fill="#1f77b4"/>
+<rect x="166.4" y="285.8" width="78.49" height="47.2" fill="#1f77b4"/>
+<rect x="264.51" y="325.09" width="78.49" height="7.94" fill="#1f77b4"/>
+<rect x="362.62" y="211.44" width="78.49" height="121.57" fill="#1f77b4"/>
+<rect x="460.74" y="203.26" width="78.49" height="129.77" fill="#1f77b4"/>
+<path d="M44.74 51.33L562.77 51.33" fill="none" stroke="#1a1a1a" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="1.8 2.97"/>
+<path d="M44.74 313.22L562.77 313.22" fill="none" stroke="#2ca02c" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6.66 2.88"/>
+</g>
+<path d="M44.74 24.48L44.74 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M44.74 337.74L562.77 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M107.53 337.74L107.53 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="107.53" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">constant</text>
+<text x="107.53" y="363.74" font-size="10" fill="#1a1a1a" text-anchor="middle">(up, limits)</text>
+<path d="M205.64 337.74L205.64 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="205.64" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">counter</text>
+<text x="205.64" y="363.74" font-size="10" fill="#1a1a1a" text-anchor="middle">(requests_total)</text>
+<path d="M303.76 337.74L303.76 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="303.76" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">integer gauge</text>
+<text x="303.76" y="363.74" font-size="10" fill="#1a1a1a" text-anchor="middle">(connections)</text>
+<path d="M401.87 337.74L401.87 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="401.87" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">gauge 1 decimal</text>
+<text x="401.87" y="363.74" font-size="10" fill="#1a1a1a" text-anchor="middle">(cpu %)</text>
+<path d="M499.98 337.74L499.98 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="499.98" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">random float64</text>
+<text x="499.98" y="363.74" font-size="10" fill="#1a1a1a" text-anchor="middle">(worst case)</text>
+<path d="M44.74 337.74L41.24 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="340.44" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M44.74 292.99L41.24 292.99" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="295.69" font-size="10" fill="#1a1a1a" text-anchor="end">20</text>
+<path d="M44.74 248.24L41.24 248.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="250.94" font-size="10" fill="#1a1a1a" text-anchor="end">40</text>
+<path d="M44.74 203.49L41.24 203.49" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="206.19" font-size="10" fill="#1a1a1a" text-anchor="end">60</text>
+<path d="M44.74 158.73L41.24 158.73" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="161.43" font-size="10" fill="#1a1a1a" text-anchor="end">80</text>
+<path d="M44.74 113.98L41.24 113.98" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="116.68" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<path d="M44.74 69.23L41.24 69.23" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="71.93" font-size="10" fill="#1a1a1a" text-anchor="end">120</text>
+<path d="M44.74 24.48L41.24 24.48" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="27.18" font-size="10" fill="#1a1a1a" text-anchor="end">140</text>
+<text x="11.28" y="184.08" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 181.11)">bits per point</text>
+<text x="107.53" y="293.52" font-size="10" fill="#1a1a1a" text-anchor="middle">3.1 bits</text>
+<text x="107.53" y="305.52" font-size="10" fill="#1a1a1a" text-anchor="middle">41x smaller</text>
+<text x="205.64" y="266.11" font-size="10" fill="#1a1a1a" text-anchor="middle">23.2 bits</text>
+<text x="205.64" y="278.11" font-size="10" fill="#1a1a1a" text-anchor="middle">5.5x smaller</text>
+<text x="303.76" y="293.52" font-size="10" fill="#1a1a1a" text-anchor="middle">5.7 bits</text>
+<text x="303.76" y="305.52" font-size="10" fill="#1a1a1a" text-anchor="middle">23x smaller</text>
+<text x="401.87" y="191.75" font-size="10" fill="#1a1a1a" text-anchor="middle">56.4 bits</text>
+<text x="401.87" y="203.75" font-size="10" fill="#1a1a1a" text-anchor="middle">2.3x smaller</text>
+<text x="499.98" y="183.57" font-size="10" fill="#1a1a1a" text-anchor="middle">60.1 bits</text>
+<text x="499.98" y="195.57" font-size="10" fill="#1a1a1a" text-anchor="middle">2.1x smaller</text>
+<text x="303.76" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Gorilla encoding, 720 points at a 60 s scrape (3% jitter)</text>
+<rect x="49.92" y="55.81" width="296.38" height="58.9" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="55.15" y="62.17" width="19.95" height="6.84" fill="#7f7f7f"/>
+<text x="80.8" y="68.16" font-size="9.5" fill="#1a1a1a">timestamp (+ block header)</text>
+<rect x="55.15" y="75.28" width="19.95" height="6.84" fill="#1f77b4"/>
+<text x="80.8" y="81.27" font-size="9.5" fill="#1a1a1a">value</text>
+<path d="M55.15 91.81L75.1 91.81" fill="none" stroke="#1a1a1a" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="1.8 2.97"/>
+<text x="80.8" y="94.38" font-size="9.5" fill="#1a1a1a">raw: 64-bit time + 64-bit float = 128 bits</text>
+<path d="M55.15 104.92L75.1 104.92" fill="none" stroke="#2ca02c" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6.66 2.88"/>
+<text x="80.8" y="107.49" font-size="9.5" fill="#1a1a1a">Gorilla paper, Facebook's production mix: 1.37 bytes = 11 bits</text>
+<g clip-path="url(#c1)">
+<rect x="656.64" y="99.12" width="345.36" height="36.71" fill="#2ca02c"/>
+<rect x="656.64" y="148.07" width="0" height="36.71" fill="#2ca02c"/>
+<rect x="656.64" y="197.02" width="205.58" height="36.71" fill="#2ca02c"/>
+<rect x="656.64" y="245.96" width="5.76" height="36.71" fill="#2ca02c"/>
+<rect x="656.64" y="294.91" width="0" height="36.71" fill="#2ca02c"/>
+<rect x="1002" y="99.12" width="0" height="36.71" fill="#1f77b4"/>
+<rect x="656.64" y="148.07" width="290.12" height="36.71" fill="#1f77b4"/>
+<rect x="862.22" y="197.02" width="135.93" height="36.71" fill="#1f77b4"/>
+<rect x="662.41" y="245.96" width="337.19" height="36.71" fill="#1f77b4"/>
+<rect x="656.64" y="294.91" width="343.43" height="36.71" fill="#1f77b4"/>
+<rect x="1002" y="99.12" width="0" height="36.71" fill="#ff7f0e"/>
+<rect x="946.76" y="148.07" width="55.24" height="36.71" fill="#ff7f0e"/>
+<rect x="998.16" y="197.02" width="3.84" height="36.71" fill="#ff7f0e"/>
+<rect x="999.6" y="245.96" width="2.4" height="36.71" fill="#ff7f0e"/>
+<rect x="1000.08" y="294.91" width="1.92" height="36.71" fill="#ff7f0e"/>
+</g>
+<path d="M656.64 24.48L656.64 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M656.64 337.74L1002 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M656.64 337.74L656.64 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="656.64" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">0%</text>
+<path d="M725.72 337.74L725.72 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="725.72" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">20%</text>
+<path d="M794.79 337.74L794.79 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="794.79" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">40%</text>
+<path d="M863.86 337.74L863.86 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="863.86" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">60%</text>
+<path d="M932.93 337.74L932.93 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="932.93" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">80%</text>
+<path d="M1002 337.74L1002 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="1002" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">100%</text>
+<text x="829.32" y="366.09" font-size="11" fill="#1a1a1a" text-anchor="middle">share of points</text>
+<path d="M656.64 117.48L653.14 117.48" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="650.14" y="114.18" font-size="10" fill="#1a1a1a" text-anchor="end">constant</text>
+<text x="650.14" y="126.18" font-size="10" fill="#1a1a1a" text-anchor="end">(up, limits)</text>
+<path d="M656.64 166.43L653.14 166.43" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="650.14" y="163.13" font-size="10" fill="#1a1a1a" text-anchor="end">counter</text>
+<text x="650.14" y="175.13" font-size="10" fill="#1a1a1a" text-anchor="end">(requests_total)</text>
+<path d="M656.64 215.37L653.14 215.37" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="650.14" y="212.07" font-size="10" fill="#1a1a1a" text-anchor="end">integer gauge</text>
+<text x="650.14" y="224.07" font-size="10" fill="#1a1a1a" text-anchor="end">(connections)</text>
+<path d="M656.64 264.32L653.14 264.32" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="650.14" y="261.02" font-size="10" fill="#1a1a1a" text-anchor="end">gauge 1 decimal</text>
+<text x="650.14" y="273.02" font-size="10" fill="#1a1a1a" text-anchor="end">(cpu %)</text>
+<path d="M656.64 313.27L653.14 313.27" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="650.14" y="309.97" font-size="10" fill="#1a1a1a" text-anchor="end">random float64</text>
+<text x="650.14" y="321.97" font-size="10" fill="#1a1a1a" text-anchor="end">(worst case)</text>
+<text x="829.32" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Which XOR code each value took</text>
+<rect x="738.31" y="30.48" width="182.03" height="45.79" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="743.53" y="36.84" width="19.95" height="6.84" fill="#2ca02c"/>
+<text x="769.18" y="42.83" font-size="9.5" fill="#1a1a1a">'0': same value (1 bit)</text>
+<rect x="743.53" y="49.95" width="19.95" height="6.84" fill="#1f77b4"/>
+<text x="769.18" y="55.94" font-size="9.5" fill="#1a1a1a">'10': reuse the previous window</text>
+<rect x="743.53" y="63.06" width="19.95" height="6.84" fill="#ff7f0e"/>
+<text x="769.18" y="69.05" font-size="9.5" fill="#1a1a1a">'11': new window (+13 bits header)</text>
+</svg>

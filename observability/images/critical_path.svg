@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 1010.45 376.4" width="1347.27" height="501.87" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="137.1" y="23.48" width="460.36" height="315.26"/></clipPath>
+<clipPath id="c1"><rect x="695.43" y="23.48" width="307.57" height="315.26"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="1010.45" height="376.4" fill="#ffffff"/>
+<g clip-path="url(#c0)">
+<rect x="138.1" y="38.72" width="433.43" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="566.36" y="43.8" width="5.17" height="13.08" fill="#d62728"/>
+<rect x="138.1" y="43.8" width="13.91" height="13.08" fill="#d62728"/>
+<rect x="152.01" y="67.78" width="25.14" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="152.01" y="72.86" width="25.14" height="13.08" fill="#d62728"/>
+<rect x="177.15" y="96.84" width="302.52" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="177.15" y="101.92" width="302.52" height="13.08" fill="#d62728"/>
+<rect x="177.15" y="125.9" width="86.07" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="177.15" y="154.96" width="61.72" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="184.71" y="184.02" width="6.5" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="191.21" y="213.08" width="39.77" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="193.2" y="242.13" width="64.34" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="479.67" y="271.19" width="86.69" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="561.46" y="276.28" width="4.9" height="13.08" fill="#d62728"/>
+<rect x="479.67" y="276.28" width="45.65" height="13.08" fill="#d62728"/>
+<rect x="525.32" y="300.25" width="36.13" height="23.25" fill="#c6dbef" stroke="#1f77b4" stroke-width="1"/>
+<rect x="525.32" y="305.34" width="36.13" height="13.08" fill="#d62728"/>
+</g>
+<path d="M138.1 24.48L138.1 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M138.1 337.74L596.46 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M138.1 337.74L138.1 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="138.1" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">0</text>
+<path d="M208.62 337.74L208.62 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.62" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">10</text>
+<path d="M279.13 337.74L279.13 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="279.13" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">20</text>
+<path d="M349.65 337.74L349.65 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="349.65" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">30</text>
+<path d="M420.17 337.74L420.17 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="420.17" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">40</text>
+<path d="M490.68 337.74L490.68 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="490.68" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">50</text>
+<path d="M561.2 337.74L561.2 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="561.2" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">60</text>
+<text x="367.28" y="366.09" font-size="11" fill="#1a1a1a" text-anchor="middle">time since the request arrived (ms)</text>
+<path d="M138.1 50.34L134.6 50.34" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="53.04" font-size="10" fill="#1a1a1a" text-anchor="end">* frontend.GET /checkout</text>
+<path d="M138.1 79.4L134.6 79.4" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="82.1" font-size="10" fill="#1a1a1a" text-anchor="end">* auth.verify_token</text>
+<path d="M138.1 108.46L134.6 108.46" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="111.16" font-size="10" fill="#1a1a1a" text-anchor="end">* recommendations.for_user</text>
+<path d="M138.1 137.52L134.6 137.52" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="140.22" font-size="10" fill="#1a1a1a" text-anchor="end">catalog.get_items</text>
+<path d="M138.1 166.58L134.6 166.58" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="169.28" font-size="10" fill="#1a1a1a" text-anchor="end">cart.get_cart</text>
+<path d="M138.1 195.64L134.6 195.64" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="198.34" font-size="10" fill="#1a1a1a" text-anchor="end">redis.GET cart</text>
+<path d="M138.1 224.7L134.6 224.7" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="227.4" font-size="10" fill="#1a1a1a" text-anchor="end">postgres.select_cart</text>
+<path d="M138.1 253.76L134.6 253.76" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="256.46" font-size="10" fill="#1a1a1a" text-anchor="end">postgres.select_items</text>
+<path d="M138.1 282.82L134.6 282.82" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="285.52" font-size="10" fill="#1a1a1a" text-anchor="end">* pricing.quote</text>
+<path d="M138.1 311.88L134.6 311.88" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="131.6" y="314.58" font-size="10" fill="#1a1a1a" text-anchor="end">* postgres.select_prices</text>
+<text x="367.28" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">One checkout trace (61.5 ms): the critical path in red</text>
+<g clip-path="url(#c1)">
+<rect x="696.43" y="38.72" width="254.64" height="27.56" fill="#d62728"/>
+<rect x="696.43" y="75.47" width="75.89" height="27.56" fill="#d62728"/>
+<rect x="696.43" y="112.21" width="41.78" height="27.56" fill="#d62728"/>
+<rect x="696.43" y="148.96" width="30.61" height="27.56" fill="#d62728"/>
+<rect x="696.43" y="185.7" width="25.54" height="27.56" fill="#d62728"/>
+<rect x="696.43" y="222.45" width="4.02" height="27.56" fill="#d62728"/>
+<rect x="696.43" y="259.2" width="0.64" height="27.56" fill="#d62728"/>
+<rect x="696.43" y="295.94" width="0.36" height="27.56" fill="#d62728"/>
+</g>
+<path d="M696.43 24.48L696.43 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M696.43 337.74L1002 337.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M696.43 337.74L696.43 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="696.43" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">0%</text>
+<path d="M783.13 337.74L783.13 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="783.13" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">20%</text>
+<path d="M869.83 337.74L869.83 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="869.83" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">40%</text>
+<path d="M956.52 337.74L956.52 341.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="956.52" y="351.74" font-size="10" fill="#1a1a1a" text-anchor="middle">60%</text>
+<text x="849.21" y="366.09" font-size="11" fill="#1a1a1a" text-anchor="middle">share of the end-to-end latency spent on the critical path</text>
+<path d="M696.43 52.5L692.93 52.5" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="55.2" font-size="10" fill="#1a1a1a" text-anchor="end">recommendations</text>
+<path d="M696.43 89.24L692.93 89.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="91.94" font-size="10" fill="#1a1a1a" text-anchor="end">postgres</text>
+<path d="M696.43 125.99L692.93 125.99" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="128.69" font-size="10" fill="#1a1a1a" text-anchor="end">pricing</text>
+<path d="M696.43 162.74L692.93 162.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="165.44" font-size="10" fill="#1a1a1a" text-anchor="end">auth</text>
+<path d="M696.43 199.48L692.93 199.48" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="202.18" font-size="10" fill="#1a1a1a" text-anchor="end">frontend</text>
+<path d="M696.43 236.23L692.93 236.23" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="238.93" font-size="10" fill="#1a1a1a" text-anchor="end">catalog</text>
+<path d="M696.43 272.98L692.93 272.98" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="275.68" font-size="10" fill="#1a1a1a" text-anchor="end">cart</text>
+<path d="M696.43 309.72L692.93 309.72" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="689.93" y="312.42" font-size="10" fill="#1a1a1a" text-anchor="end">redis</text>
+<text x="955.41" y="55.2" font-size="10" fill="#1a1a1a">59%</text>
+<text x="776.66" y="91.94" font-size="10" fill="#1a1a1a">18%</text>
+<text x="742.54" y="128.69" font-size="10" fill="#1a1a1a">10%</text>
+<text x="731.38" y="165.44" font-size="10" fill="#1a1a1a">7%</text>
+<text x="726.3" y="202.18" font-size="10" fill="#1a1a1a">6%</text>
+<text x="704.78" y="238.93" font-size="10" fill="#1a1a1a">1%</text>
+<text x="701.41" y="275.68" font-size="10" fill="#1a1a1a">0%</text>
+<text x="701.13" y="312.42" font-size="10" fill="#1a1a1a">0%</text>
+<text x="849.21" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">4,000 traces: where the time goes</text>
+</svg>

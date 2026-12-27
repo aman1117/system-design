@@ -1744,7 +1744,8 @@ Answer each one out loud in under two minutes, then open the answer.
 4. **Bounded-load consistent hashing.** Implement Mirrokni, Thorup and Zadimoghaddam's
    "consistent hashing with bounded loads": a key walks clockwise past nodes already at
    $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$. Measure max/mean and keys moved on resize for
-   ε = 0.25 and 1 vnode; add a check that max/mean ≤ 1 + ε.
+   ε = 0.25 and 1 vnode; add a check that no node holds more than the cap. (The cap is rounded up,
+   so max/mean can exceed 1 + ε by up to 1/mean.)
    Success criteria (reference: nodes `n0` ... `n9`, then `n10` joins; keys `key0` ... `key9999`
    placed in that order; tokens `h64(node + "#vn0")`): max/mean exactly 1.25 at ε = 0.25 (plain
    ring with 1 vnode: 2.98); keys moved on the resize 21.9% at ε = 0.25 and 3.8% at ε = 1, against
