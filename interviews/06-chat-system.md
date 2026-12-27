@@ -336,11 +336,13 @@ with chance $(1 - p/S)^g$, so it gets a copy with chance one minus that. Adding 
 gateways gives the average number of copies, $E[\text{copies}]$ (`ws_fanout.hpp`):
 
 ```math
-E[\text{copies}] = S\left(1 - \left(1 - \tfrac{p}{S}\right)^{g}\right) \approx \min(p\,g,\ S)
+E[\text{copies}] = S\left(1 - \left(1 - \tfrac{p}{S}\right)^{g}\right) \le \min(p\,g,\ S)
 ```
 
 With $S = 330$ and $p = 0.3$: a 1:1 chat ($g = 1$) costs ~0.3 copies, a 100-member group ($g = 99$)
-~30, a 100,000-member channel ~330 (every gateway). **Choice:** registry + direct RPC for
+~28, a 1,000-member group ~197, a 100,000-member channel ~330 (every gateway). The simple limit on the
+right is a good estimate at both ends, but not in the middle: for 1,000 members it says 300, because it
+ignores that several members often share a gateway. **Choice:** registry + direct RPC for
 conversations under ~1,000 members; conversation topics with gateway subscriptions above that, with
 per-gateway batching every ~100–200 ms for huge channels (Discord's Manifold groups sends per
 destination node, the same idea; see the [`networking`](../networking/) case study).
