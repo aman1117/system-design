@@ -384,7 +384,7 @@ avoids it). The hash input is a
 shared table of test vectors in CI. It must also be uniform: in the module, 100,000 users in 100
 one-percent bins give a chi-square of 109.1, while a character-sum "hash"
 scores over 3 million. (Each bin adds (users − 1,000)² ÷ 1,000. An even hash scores about 99, one less
-than the number of bins, and passes 148.3 only once in 1,000 runs.) Changing the function reassigns every
+than the number of bins, and passes 148.2 only once in 1,000 runs.) Changing the function reassigns every
 user of every running rollout and
 experiment.
 

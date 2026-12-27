@@ -807,7 +807,7 @@ take (count − expected)² / expected, and add these up. With 40 users in 4 bin
 - counts 25, 5, 5, 5 give (225 + 25 + 25 + 25) / 10 = 30, a broken hash.
 
 A fair hash gives about "number of bins − 1" (the *degrees of freedom*, df: once 99 of 100 counts are
-known, the last one is fixed). With 100 bins that is 99, and a fair hash goes above 148.3, the
+known, the last one is fixed). With 100 bins that is 99, and a fair hash goes above 148.2, the
 *critical value*, only once in 1,000 tries ($p = 0.001$). Our 100,000 users in 100 one-percent bins give
 109.1: uniform. A "hash" that sums the characters scores 3,168,479.
 
