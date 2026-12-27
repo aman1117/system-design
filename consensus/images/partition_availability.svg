@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 800.95 333.2" width="1067.93" height="444.27" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="43.74" y="23.48" width="743.26" height="272.06"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="800.95" height="333.2" fill="#ffffff"/>
+<path d="M44.74 24.48L44.74 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M127.1 24.48L127.1 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M209.46 24.48L209.46 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M291.83 24.48L291.83 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M374.19 24.48L374.19 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M456.55 24.48L456.55 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M538.91 24.48L538.91 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M621.28 24.48L621.28 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M703.64 24.48L703.64 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M786 24.48L786 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 294.54L786 294.54" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 259.01L786 259.01" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 223.47L786 223.47" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 187.94L786 187.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 152.4L786 152.4" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 116.87L786 116.87" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 81.33L786 81.33" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M44.74 45.8L786 45.8" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="209.46" y="24.48" width="329.45" height="270.06" fill="#e4e4e4"/>
+<path d="M44.74 294.54L61.21 294.54 61.21 294.54 77.68 294.54 77.68 152.4 94.16 152.4 94.16 109.76 110.63 109.76 110.63 109.76 127.1 109.76 127.1 109.76 143.57 109.76 143.57 109.76 160.05 109.76 160.05 109.76 176.52 109.76 176.52 109.76 192.99 109.76 192.99 109.76 209.46 109.76 209.46 294.54 225.94 294.54 225.94 294.54 242.41 294.54 242.41 195.04 258.88 195.04 258.88 109.76 275.35 109.76 275.35 109.76 291.83 109.76 291.83 123.98 308.3 123.98 308.3 123.98 324.77 123.98 324.77 123.98 341.24 123.98 341.24 123.98 357.72 123.98 357.72 123.98 374.19 123.98 374.19 95.55 390.66 95.55 390.66 138.19 407.13 138.19 407.13 138.19 423.61 138.19 423.61 138.19 440.08 138.19 440.08 123.98 456.55 123.98 456.55 138.19 473.02 138.19 473.02 109.76 489.5 109.76 489.5 109.76 505.97 109.76 505.97 138.19 522.44 138.19 522.44 109.76 538.91 109.76 538.91 123.98 555.39 123.98 555.39 123.98 571.86 123.98 571.86 109.76 588.33 109.76 588.33 95.55 604.8 95.55 604.8 95.55 621.28 95.55 621.28 95.55 637.75 95.55 637.75 123.98 654.22 123.98 654.22 109.76 670.69 109.76 670.69 95.55 687.17 95.55 687.17 95.55 703.64 95.55 703.64 109.76 720.11 109.76 720.11 81.33 736.58 81.33 736.58 109.76 753.06 109.76 753.06 109.76 769.53 109.76 769.53 109.76 786 109.76 786 109.76" fill="none" stroke="#1f77b4" stroke-width="2" stroke-linejoin="round"/>
+<path d="M44.74 294.54L61.21 294.54 61.21 294.54 77.68 294.54 77.68 138.19 94.16 138.19 94.16 109.76 110.63 109.76 110.63 95.55 127.1 95.55 127.1 95.55 143.57 95.55 143.57 109.76 160.05 109.76 160.05 81.33 176.52 81.33 176.52 109.76 192.99 109.76 192.99 109.76 209.46 109.76 209.46 294.54 225.94 294.54 225.94 294.54 242.41 294.54 242.41 294.54 258.88 294.54 258.88 294.54 275.35 294.54 275.35 294.54 291.83 294.54 291.83 294.54 308.3 294.54 308.3 294.54 324.77 294.54 324.77 294.54 341.24 294.54 341.24 294.54 357.72 294.54 357.72 294.54 374.19 294.54 374.19 294.54 390.66 294.54 390.66 294.54 407.13 294.54 407.13 294.54 423.61 294.54 423.61 294.54 440.08 294.54 440.08 294.54 456.55 294.54 456.55 294.54 473.02 294.54 473.02 294.54 489.5 294.54 489.5 294.54 505.97 294.54 505.97 294.54 522.44 294.54 522.44 294.54 538.91 294.54 538.91 251.9 555.39 251.9 555.39 109.76 571.86 109.76 571.86 81.33 588.33 81.33 588.33 95.55 604.8 95.55 604.8 123.98 621.28 123.98 621.28 109.76 637.75 109.76 637.75 109.76 654.22 109.76 654.22 109.76 670.69 109.76 670.69 95.55 687.17 95.55 687.17 109.76 703.64 109.76 703.64 81.33 720.11 81.33 720.11 109.76 736.58 109.76 736.58 95.55 753.06 95.55 753.06 138.19 769.53 138.19 769.53 109.76 786 109.76 786 109.76" fill="none" stroke="#ff7f0e" stroke-width="2" stroke-linejoin="round"/>
+<path d="M242.33 24.48L242.33 294.54" fill="none" stroke="#2ca02c" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4.44 1.92"/>
+</g>
+<path d="M44.74 24.48L44.74 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M44.74 294.54L786 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M44.74 294.54L44.74 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="44.74" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">0</text>
+<path d="M127.1 294.54L127.1 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="127.1" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">0.5</text>
+<path d="M209.46 294.54L209.46 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="209.46" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">1.0</text>
+<path d="M291.83 294.54L291.83 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="291.83" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">1.5</text>
+<path d="M374.19 294.54L374.19 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="374.19" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">2.0</text>
+<path d="M456.55 294.54L456.55 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="456.55" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">2.5</text>
+<path d="M538.91 294.54L538.91 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="538.91" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">3.0</text>
+<path d="M621.28 294.54L621.28 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="621.28" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">3.5</text>
+<path d="M703.64 294.54L703.64 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="703.64" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">4.0</text>
+<path d="M786 294.54L786 298.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="786" y="308.54" font-size="10" fill="#1a1a1a" text-anchor="middle">4.5</text>
+<text x="415.37" y="322.89" font-size="11" fill="#1a1a1a" text-anchor="middle">time (s)</text>
+<path d="M44.74 294.54L41.24 294.54" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="297.24" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M44.74 259.01L41.24 259.01" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="261.71" font-size="10" fill="#1a1a1a" text-anchor="end">25</text>
+<path d="M44.74 223.47L41.24 223.47" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="226.17" font-size="10" fill="#1a1a1a" text-anchor="end">50</text>
+<path d="M44.74 187.94L41.24 187.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="190.64" font-size="10" fill="#1a1a1a" text-anchor="end">75</text>
+<path d="M44.74 152.4L41.24 152.4" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="155.1" font-size="10" fill="#1a1a1a" text-anchor="end">100</text>
+<path d="M44.74 116.87L41.24 116.87" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="119.57" font-size="10" fill="#1a1a1a" text-anchor="end">125</text>
+<path d="M44.74 81.33L41.24 81.33" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="84.03" font-size="10" fill="#1a1a1a" text-anchor="end">150</text>
+<path d="M44.74 45.8L41.24 45.8" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="38.24" y="48.5" font-size="10" fill="#1a1a1a" text-anchor="end">175</text>
+<text x="11.28" y="162.48" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 159.51)">successful writes per second</text>
+<text x="248.92" y="247.01" font-size="10" fill="#2ca02c">new leader S4: term 3,</text>
+<text x="248.92" y="259.01" font-size="10" fill="#2ca02c">200 ms after the cut</text>
+<text x="415.37" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">A partition: the majority side keeps working; the minority side stops</text>
+<rect x="185.29" y="30.48" width="460.15" height="19.57" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="190.52" y="36.84" width="19.95" height="6.84" fill="#e4e4e4"/>
+<text x="216.17" y="42.83" font-size="9.5" fill="#1a1a1a">partition</text>
+<path d="M264.21 40.27L284.16 40.27" fill="none" stroke="#1f77b4" stroke-width="2" stroke-linejoin="round"/>
+<text x="289.86" y="42.83" font-size="9.5" fill="#1a1a1a">clients on the majority side (S3, S4, S5)</text>
+<path d="M470.43 40.27L490.38 40.27" fill="none" stroke="#ff7f0e" stroke-width="2" stroke-linejoin="round"/>
+<text x="496.08" y="42.83" font-size="9.5" fill="#1a1a1a">clients with the old leader (S1, S2)</text>
+</svg>

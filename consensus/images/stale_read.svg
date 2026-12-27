@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 866.45 304.4" width="1155.27" height="405.87" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="48.18" y="23.48" width="810.82" height="243.26"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="866.45" height="304.4" fill="#ffffff"/>
+<path d="M152.08 24.48L152.08 265.74" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M278.88 24.48L278.88 265.74" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M405.68 24.48L405.68 265.74" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M532.49 24.48L532.49 265.74" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M659.29 24.48L659.29 265.74" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M786.1 24.48L786.1 265.74" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="49.18" y="221.38" width="117.43" height="10.9" fill="#1f77b4"/>
+<rect x="185.11" y="221.38" width="672.89" height="10.9" fill="#1f77b4"/>
+<rect x="188.66" y="143.55" width="669.34" height="10.9" fill="#8c8c8c"/>
+<rect x="587.17" y="65.73" width="20.46" height="10.9" fill="#8c8c8c"/>
+<rect x="619.8" y="65.73" width="86.03" height="10.9" fill="#d62728"/>
+<rect x="711.08" y="65.73" width="13.48" height="10.9" fill="#8c8c8c"/>
+</g>
+<path d="M49.18 24.48L49.18 265.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M49.18 265.74L858 265.74" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M152.08 265.74L152.08 269.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="152.08" y="279.74" font-size="10" fill="#1a1a1a" text-anchor="middle">700</text>
+<path d="M278.88 265.74L278.88 269.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="278.88" y="279.74" font-size="10" fill="#1a1a1a" text-anchor="middle">800</text>
+<path d="M405.68 265.74L405.68 269.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="405.68" y="279.74" font-size="10" fill="#1a1a1a" text-anchor="middle">900</text>
+<path d="M532.49 265.74L532.49 269.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="532.49" y="279.74" font-size="10" fill="#1a1a1a" text-anchor="middle">1000</text>
+<path d="M659.29 265.74L659.29 269.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="659.29" y="279.74" font-size="10" fill="#1a1a1a" text-anchor="middle">1100</text>
+<path d="M786.1 265.74L786.1 269.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="786.1" y="279.74" font-size="10" fill="#1a1a1a" text-anchor="middle">1200</text>
+<text x="453.59" y="294.09" font-size="11" fill="#1a1a1a" text-anchor="middle">simulated time (ms): each bar is one operation, invocation to response</text>
+<path d="M49.18 226.83L45.68 226.83" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="42.68" y="229.53" font-size="10" fill="#1a1a1a" text-anchor="end">client c1</text>
+<path d="M49.18 149L45.68 149" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="42.68" y="151.7" font-size="10" fill="#1a1a1a" text-anchor="end">client c2</text>
+<path d="M49.18 71.18L45.68 71.18" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="42.68" y="73.88" font-size="10" fill="#1a1a1a" text-anchor="end">client c3</text>
+<text x="107.9" y="213.6" font-size="10.5" fill="#1a1a1a" text-anchor="middle">put 4</text>
+<text x="521.56" y="213.6" font-size="10.5" fill="#1a1a1a" text-anchor="middle">put 6</text>
+<text x="523.33" y="135.77" font-size="10.5" fill="#1a1a1a" text-anchor="middle">cas 4 → 7: False</text>
+<text x="597.4" y="57.95" font-size="10.5" fill="#1a1a1a" text-anchor="middle">get → 6</text>
+<text x="662.82" y="57.95" font-size="10.5" fill="#d62728" text-anchor="middle">get → 4</text>
+<text x="717.82" y="57.95" font-size="10.5" fill="#1a1a1a" text-anchor="middle">get → 4</text>
+<text x="453.59" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Reads served from a leader's local state (seed 15): the red read cannot be placed anywhere</text>
+</svg>

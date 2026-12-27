@@ -4,7 +4,7 @@ This folder builds agreement from scratch: a faithful **Raft** (elections, repli
 snapshots, client sessions, ReadIndex and lease reads) on a simulated network that delays,
 drops, duplicates and reorders messages, partitions links and crashes servers; a
 **linearizability checker**; a **lease lock with fencing tokens**; and **two-phase commit** with
-crashes and recovery. The check fuzzes Raft over 300 seeds of partitions and crashes, proves every
+crashes and recovery. The check fuzzes Raft over 300 seeds of partitions and crashes, tests every
 safety property of the paper, then removes one rule at a time and catches each bug. No etcd, no
 ZooKeeper client, no library: you see every line.
 
@@ -28,34 +28,33 @@ rule prevents which failure, what it costs in milliseconds, and when you need no
 
 | File | What it teaches |
 |------|-----------------|
-| `raft.py` | Raft's Figure 2 rule by rule in `RaftNode`: elections with the **election restriction** (`_log_up_to_date`), `AppendEntries` with conflict truncation and back-up hints, `_advance_commit` with the **current-term rule**, `InstallSnapshot`, a `KVStore` with client sessions, four read paths (`log`, `readindex`, `lease`, unsafe `local`). Plus `Sim`, a faulty `Network`, retrying `Client`s, `Cluster`, `SafetyMonitor`, `fuzz_run`, `figure8_scenario`, `forgotten_vote_scenario`. |
-| `linearizability.py` | Wing & Gong / Knossos-style checker (`check_key`: DFS with memoization on (linearized set, value), per-key decomposition, unanswered ops optional), a brute-force oracle, random histories, five classic anomalies. |
-| `lock.py` | `LockService` (lease + monotonically increasing fencing token), `Storage` fencing nothing / writes / every access, pausing `Worker`s, `simulate` (lost updates), `gc_pause_story` (Kleppmann's scenario). |
-| `two_pc.py` | 2PC: `Coordinator` (forced commit record, presumed abort, recovery, scripted crash points), `Participant` (forced prepare, blocking, cooperative termination), `run_transaction`, `blocking_demo`, two classic bugs as flags. |
-| `quorum_latency.py` | Commit latency = RTT to the majority-th closest replica: closed form vs `raft.py`, five replica placements over approximate inter-region RTTs. |
-| `experiments.py` | The measurements behind figures and tables: elections vs timeout spread, commit latency vs cluster size, throughput vs batching, a partition, a stale read. |
-| `consensus_check.py` | 24 checks in ~9 s: Raft safety and liveness over 300 fuzzed runs, linearizable client histories, four Raft negative controls, checker vs brute force, fencing, 2PC atomicity, blocking and two bugs, latency formula vs simulation. |
-| `raft_visual.py` | Five servers, message by message: election, committed write, partition stranding the leader, new leader, heal and log repair. |
-| `make_figures.py` → `images/` | The nine figures, from the simulations (~30 s). |
+| `raft.hpp`, `raft.cpp` | Raft's Figure 2 rule by rule in `RaftNode`: elections with the **election restriction** (`_log_up_to_date`), `AppendEntries` with conflict truncation and back-up hints, `_advance_commit` with the **current-term rule**, `InstallSnapshot`, a `KVStore` with client sessions, four read paths (`Log`, `ReadIndex`, `Lease`, unsafe `Local`). Plus `Sim`, a faulty `Network`, retrying `Client`s, `Cluster`, `SafetyMonitor`, `fuzz_run`, `figure8_scenario`, `forgotten_vote_scenario`. The program runs a cluster under faults and prints statistics. |
+| `linearizability.hpp`, `linearizability.cpp` | Wing & Gong / Knossos-style checker (`check_key`: DFS with memoization on (placed operations, value), per-key decomposition, unanswered ops optional), a brute-force oracle, random histories, five classic anomalies. |
+| `lock.hpp`, `lock.cpp` | `LockService` (lease + monotonically increasing fencing token), `Storage` fencing nothing / writes / every access, pausing `Worker`s, `simulate` (lost updates), `gc_pause_story` (Kleppmann's scenario). |
+| `two_pc.hpp`, `two_pc.cpp` | 2PC: `Coordinator` (forced commit record, presumed abort, recovery, scripted crash points), `Participant` (forced prepare, blocking, cooperative termination), `run_transaction`, `blocking_demo`, two classic bugs as options. |
+| `quorum_latency.hpp`, `quorum_latency.cpp` | Commit latency = RTT to the majority-th closest replica: closed form vs `raft.hpp`, five replica placements over approximate inter-region RTTs. |
+| `experiments.hpp`, `experiments.cpp` | The measurements behind figures and tables: elections vs timeout spread, commit latency vs cluster size, throughput vs batching, a partition, a stale read. |
+| `consensus_check.cpp` | 25 checks in under a second: Raft safety and liveness over 300 fuzzed runs, linearizable client histories, four Raft negative controls, checker vs brute force, fencing, 2PC atomicity, blocking and two bugs, latency formula vs simulation. |
+| `raft_visual.cpp` | Five servers, message by message: election, committed write, partition stranding the leader, new leader, heal and log repair. |
+| `make_figures.cpp` → `images/` | The nine figures, from the simulations. |
 
 ### Suggested order
 
-1. Read sections 1–2. Run `python consensus/raft_visual.py` (Enter through five steps; < 1 s
-   with `--no-pause`) and keep the output open for sections 5–7.
-2. Read section 3; run `python consensus/linearizability.py` (~1 s).
-3. Read sections 4–7 with `raft.py` open (`start_election`, `_on_request_vote`,
-   `_on_append_entries`, `_advance_commit`). Run `python consensus/raft.py` (~0.5 s).
-4. Run `python consensus/consensus_check.py` (~9 s): safety over 300 seeds, and each rule's
-   negative control failing on cue.
-5. Read sections 8–10; run `python consensus/quorum_latency.py` (< 1 s) and
-   `python consensus/experiments.py` (~13 s).
-6. Read sections 11–13; run `python consensus/lock.py` (~1 s).
-7. Read sections 14–15; run `python consensus/two_pc.py` (~3 s).
+1. Read sections 1–2. Run `./run consensus/raft_visual` (Enter through five steps, or
+   `--no-pause`) and keep the output open for sections 5–7.
+2. Read section 3; run `./run consensus/linearizability`.
+3. Read sections 4–7 with `raft.hpp` open (`start_election`, `_on_request_vote`,
+   `_on_append_entries`, `_advance_commit`). Run `./run consensus/raft`.
+4. Run `./run consensus/consensus_check`: safety over 300 seeds, and each rule's negative control
+   failing on cue.
+5. Read sections 8–10; run `./run consensus/quorum_latency` and `./run consensus/experiments`.
+6. Read sections 11–13; run `./run consensus/lock`.
+7. Read sections 14–15; run `./run consensus/two_pc`.
 8. Read the case studies, the lens and the tips; answer the questions out loud; do the exercises.
 
-Redraw pictures with `python consensus/make_figures.py` (~30 s, needs matplotlib and numpy);
-everything else is standard library. Run from the repo root. Time is simulated (ms), so every
-run prints the same numbers.
+Redraw the pictures with `./run consensus/make_figures`. Run everything from the repo root. `./run`
+compiles a program the first time; after that every program here finishes within two seconds. Time
+is simulated (ms), so every run prints the same numbers.
 
 ---
 
@@ -96,10 +95,13 @@ flowchart LR
 
 **Failure model.** Raft, Paxos and Zab assume **crash-recovery, non-Byzantine** faults: servers
 stop, restart with their disk, or are slow; the network delays, drops, duplicates and reorders;
-nobody lies. They tolerate $f$ failures with $2f + 1$ servers. Byzantine tolerance needs $3f + 1$
-and far more messages; it is for mutually distrusting parties, rarely inside one company.
-Cloudflare's 2020 incident (section 16) shows that "nobody lies" includes "everyone sees the same
-network", and that can break.
+nobody lies. They tolerate $f$ failures with $2f + 1$ servers: with $f = 1$, 2 of 3 servers survive,
+and 2 is still a majority. Byzantine tolerance (servers may lie) needs $3f + 1$: you can wait for
+only $n - f$ answers, because $f$ servers may stay silent, and $f$ of those answers may be lies. The
+honest answers must outnumber the lies, so $n - 2f > f$, that is $n > 3f$. It also costs far more
+messages; it is for mutually distrusting parties, rarely inside one company. Cloudflare's 2020
+incident (section 16) shows that "nobody lies" includes "everyone sees the same network", and that
+can break.
 
 **When not to use it.** Every write pays a majority round trip and progress needs a live
 majority. Commutative data (CRDTs), single-writer data and idempotent work usually do not need
@@ -125,14 +127,14 @@ flowchart BT
     LIN --> SS
 ```
 
-**Linearizability** (Herlihy & Wing, 1990) is a recency guarantee: once a write returns, every
-read that *starts* later sees it, whichever replica answers. It is **local**: a history is
-linearizable iff each object's sub-history is, so you reason per key (serializability does not
-compose). And it behaves like one copy, which is what locks, leadership and uniqueness checks
-need: anything weaker lets two clients both "win". **Sequential** consistency allows a read to
-miss a write that finished earlier in real time (you write, phone a friend, they read the old
-value); **serializable** lets a transaction that started after T1 committed be ordered before it.
-**Strict serializability** forbids both.
+**Linearizability** (Herlihy & Wing, 1990) is a recency guarantee: once a write returns, every read
+that *starts* later sees it, whichever replica answers. It is **local**: a history is linearizable
+if and only if each object's sub-history is, so you reason per key (serializability does not
+compose). And it behaves like one copy, which is what locks, leadership and uniqueness checks need:
+anything weaker lets two clients both "win". **Sequential** consistency allows a read to miss a
+write that finished earlier in real time (you write, phone a friend, they read the old value);
+**serializable** lets a transaction that started after T1 committed be ordered before it. **Strict
+serializability** forbids both.
 
 **The price.** Attiya & Welch (1994) showed linearizable reads and writes cannot both be fast:
 some operations wait on the order of the network delay. Section 10 puts numbers on it.
@@ -153,36 +155,41 @@ injecting faults, record each operation as `[invoke, response]` with its result,
 operation that may go next (no other pending operation *finished* before it *started*), apply it to
 a sequential register, recurse, backtrack on a wrong result:
 
-```python
-# linearizability.py, check_key
-def search(done: int, state) -> bool:
-    if done & required == required:
-        return True
-    if (done, state) in seen:
-        return False
-    seen.add((done, state))
-    horizon = min(resp[i] for i in range(len(ops)) if not done >> i & 1)
-    for i, o in enumerate(ops):
-        if o.invoke > horizon:
-            break                  # someone else finished before this op started
-        if done >> i & 1:
-            continue
-        ok, nxt = step(state, o)
-        if ok and search(done | 1 << i, nxt):
-            return True
-    return False
+```cpp
+// linearizability.hpp, check_key (abridged)
+const std::function<bool(const Value&)> search = [&](const Value& state) {
+    if (left == 0) return true;                            // every answered operation has its place
+    if (!seen.insert({done, state}).second) return false;  // been here before: the same future
+    const double limit = detail::horizon(ops, done);       // the earliest response among those not done
+    for (std::size_t i = 0; i < ops.size(); ++i) {
+        if (ops[i].invoke > limit) break;  // someone else finished before this operation started
+        if (done[i]) continue;
+        const auto [fits, next] = step(state, ops[i]);
+        if (!fits) continue;
+        const int answered = ops[i].response.has_value();
+        done[i] = true, left -= answered;
+        if (search(next)) return true;
+        done[i] = false, left += answered;  // backtrack
+    }
+    return false;
+};
 ```
 
-- **Memoization** on (linearized set, value): different orders reaching the same set and value
+`done[i]` says that operation `i` already has its place, `left` counts the answered operations that
+still need one, and `state` is what the register holds now.
+
+- **Memoization** on (placed operations, value): different orders reaching the same set and value
   have the same future. The 14,462 client operations run through Raft in the check needed at most
-  **130** states for any key.
+  **130** states per run (both keys together).
 - **Per key** (P-compositionality, Horn & Kroening 2015), since linearizability is local.
 - **Indeterminate ops.** A timed-out write may or may not have happened: its response time is
   $+\infty$, so it can be placed anywhere after its invocation or nowhere. Treating a timeout as
   "failed" is the classic bug in checkers and in retry logic.
 
-The general problem is NP-complete (Gibbons & Korach, 1997). The check validates the checker
-against the definition: `brute_force` tries every subset of unanswered ops and every real-time
+The general problem is NP-complete (Gibbons & Korach, 1997): no known algorithm is fast on every
+history, because $n$ overlapping operations can have up to $n!$ orders ($10!$ is 3.6 million). Real
+histories overlap little, so the search stays small. The check validates the checker against the
+definition: `brute_force` tries every subset of unanswered ops and every real-time
 respecting order; on 1,500 random histories (925 linearizable, 575 not) they agree **1500/1500**,
 and the five classic anomalies are rejected with the op that cannot be placed:
 
@@ -191,13 +198,13 @@ rejected  two CAS from the same value both succeed
     key x: no valid next operation among: C cas(x, 0->2) = True [2, 5]
 ```
 
-![A non-linearizable history from unsafe leader reads](images/stale_read.png)
+![A non-linearizable history from unsafe leader reads](images/stale_read.svg)
 
-**What to look at:** a history from the fuzz with the unsafe `read_mode="local"` (a leader answers
-reads from its own state without checking it is still leader). Client c3 reads **6** at about
-1,045–1,060 ms, then its next read (1,069–1,137 ms) returns **4**. Instrumenting the run shows why:
-S3, leader of term 3 since 938 ms, answered the first read; its reply to the next request did not
-arrive in time, c3 retried on S1, the term-2 leader still cut off by a partition and unaware it was
+**What to look at:** a history from the fuzz with the unsafe `ReadMode::Local` (a leader answers
+reads from its own state without checking it is still leader). Client c3 reads **6** at
+1,043–1,059 ms, then its next read (1,069–1,137 ms) returns **4**. Instrumenting the run shows why:
+S3, leader of term 3 since 938 ms, answered the first read; its reply to the next request was
+lost, c3 retried on S1, the term-2 leader still cut off by a partition and unaware it was
 replaced, and S1 answered from stale state. No choice of points explains "6 then 4" for
 non-overlapping reads. With log, ReadIndex or lease reads the 300-seed fuzz has no violation.
 
@@ -214,11 +221,11 @@ requests (CP: Raft's minority side) or serve possibly stale data and reconcile (
 available: the majority side keeps working. **PACELC** (Abadi, 2012) adds the normal case: *else*,
 trade latency against consistency. Raft is PC/EC: a majority round trip on every write.
 
-![Throughput on each side of a partition](images/partition_availability.png)
+![Throughput on each side of a partition](images/partition_availability.svg)
 
-**What to look at:** `experiments.partition_timeline`, 5 servers, 4 clients writing flat out. At
-1.0 s the leader S1 and one follower are cut off with two clients. The minority side drops to
-**0** writes/s for the whole partition: S1 still thinks it leads and appends, but can never reach
+**What to look at:** `partition_timeline` (`experiments.hpp`), 5 servers, 4 clients writing flat
+out. At 1.0 s the leader S1 and one follower are cut off with two clients. The minority side drops
+to **0** writes/s for the whole partition: S1 still thinks it leads and appends, but can never reach
 3 of 5. The majority side stalls only for an election timeout: S4 wins **term 3, 200 ms after the
 cut**, then runs at about 120 writes/s (130 before). After the heal S1 sees term 3, steps down, and
 its clients follow the redirect. CP in practice: unavailable for a minority, never inconsistent.
@@ -230,14 +237,29 @@ synchrony, Dwork, Lynch & Stockmeyer 1988), with randomization to break symmetry
 in section 5: with identical timeouts, 139 of 200 elections had no leader after 10 s, and nothing
 wrong was ever decided.
 
-**Quorums.** A majority of $n$ is $\lfloor n/2 \rfloor + 1$; any two majorities intersect, and that
+**Quorums.** A majority of $n$ is $\lfloor n/2 \rfloor + 1$ (half, rounded down, plus one). Any two
+majorities share a server: in a cluster of 5, two groups of 3 would need $3 + 3 = 6$ servers. That
 fact carries every safety proof here. $n = 3$ tolerates 1 failure, $n = 5$ tolerates 2; even sizes
-add a server without adding tolerance (4 still tolerates 1, with a bigger quorum). If each server
-is independently down 1% of the time, 3 servers lose quorum with probability
-$3 \cdot 0.01^2 \cdot 0.99 + 0.01^3 \approx 3.0 \times 10^{-4}$ (about 2.6 h/year) and 5 servers with
-$\binom{5}{3} 0.01^3 0.99^2 + \dots \approx 9.9 \times 10^{-6}$ (about 5 min/year). Correlated
-failures (a rack, a zone, a bad deploy) dominate in reality, so placement across failure domains
-matters more than $n$.
+add a server without adding tolerance (4 still tolerates 1, with a bigger quorum).
+
+How often is a quorum lost? Say each server is down 1% of the time, independently. Three servers
+lose their quorum when two or three are down. There are 3 ways to pick the two that are down; each
+has probability 0.01 × 0.01 × 0.99 (the third is up). All three are down with probability $0.01^3$:
+
+```math
+3 \times 0.01^2 \times 0.99 + 0.01^3 \approx 3.0 \times 10^{-4}
+```
+
+A year has 8,760 hours, so that is about 2.6 hours per year. Five servers lose it when three, four
+or five are down. $\binom{5}{3} = 10$ is the number of ways to pick 3 servers out of 5, and
+$\binom{5}{4} = 5$ the number of ways to pick 4:
+
+```math
+\binom{5}{3} \times 0.01^3 \times 0.99^2 + \binom{5}{4} \times 0.01^4 \times 0.99 + 0.01^5 \approx 9.9 \times 10^{-6}
+```
+
+That is about 5 minutes per year. Correlated failures (a rack, a zone, a bad deploy) dominate in
+reality, so placement across failure domains matters more than $n$.
 
 **When not to use it.** Majorities are not the only safe quorums: Flexible Paxos (Howard et al.,
 2016) shows only election and replication quorums must intersect. Most systems keep plain
@@ -265,23 +287,22 @@ stateDiagram-v2
     Leader --> Follower: sees a higher term
 ```
 
-```python
-# raft.py, RaftNode
-def start_election(self) -> None:
-    self.state = CANDIDATE
-    self.current_term += 1
-    self.voted_for = self.id
-    self.votes = {self.id}
-    self._reset_election_timer()
-    msg = RequestVote(self.current_term, self.id, self.last_index(), self.last_term())
-    for p in self.peers:
-        self.net.send(self.id, p, msg)
-# _on_request_vote grants iff: same term, not yet voted for someone else, _log_up_to_date(m)
+```cpp
+// raft.hpp, RaftNode (abridged)
+void start_election() {
+    state = State::Candidate;
+    ++current_term;
+    voted_for = id;
+    votes_ = {id};
+    _reset_election_timer();
+    for (const std::string& p : peers) net.send(id, p, RequestVote{current_term, id, last_index(), last_term()});
+}
+// _on_request_vote grants iff: same term, not yet voted for someone else, _log_up_to_date(m)
 ```
 
 One vote per server per term plus quorum intersection gives **Election Safety** (at most one
 leader per term); `_log_up_to_date` is the election restriction of section 7. Step 1 of
-`raft_visual.py` (timeouts 150–300 ms, one-way delays 2–8 ms):
+`raft_visual.cpp` (timeouts 150–300 ms, one-way delays 2–8 ms):
 
 ```
 t=  186.6 ms     S5 → S3    RequestVote(term 1, last log 0@t0)
@@ -290,41 +311,49 @@ t=  192.0 ms     S1 → S5    vote GRANTED (term 1)       <- 3 of 5: S5 is leade
 t=  196.3 ms     S5 → S4    AppendEntries(term 1, prev 0@t0, [no-op], commit 0)
 ```
 
-**Why randomize.** Candidates that start together split the vote, time out together and split
-again: FLP's livelock. `experiments.election_trial` crashes a steady leader and times the new
-election (200 trials per row, 5 servers, one-way delay 1–5 ms):
+**Why randomize.** Candidates that start together split the vote, time out together and split again:
+FLP's livelock. `election_trial` (`experiments.hpp`) crashes a steady leader and times the new
+election (200 trials per row, 5 servers, one-way delay 1–5 ms). A trial without a leader after 10 s
+counts as "> 10 s"; leaving such trials out would make the worst setting look good:
 
 | Election timeout (ms) | Median down time | p99 | Mean terms | > 1 term needed | No leader after 10 s |
 |---|---|---|---|---|---|
-| 150–150 | 446 ms (of the 61 that finished) | 7,765 | 47.8 | 88% | **139 / 200** |
-| 150–151 | 1,782 ms | 9,902 | 24.5 | 90% | 27 |
-| 150–155 | 300 ms | 2,250 | 3.3 | 71% | 0 |
-| 150–175 | 144 ms | 455 | 1.15 | 12% | 0 |
-| 150–300 | 159 ms | 425 | 1.03 | 3% | 0 |
-| 12–24 | 23 ms | 91 | 1.56 | 38% | 0 |
+| 150–150 | > 10 s (446 ms for the 61 that finished) | > 10 s | 47.8 | 88% | **139 / 200** |
+| 150–151 | 2,384 ms (1,782 ms for the 173 that finished) | > 10 s | 24.5 | 90% | 27 |
+| 150–155 | 300 ms | 2,250 ms | 3.3 | 71% | 0 |
+| 150–175 | 144 ms | 455 ms | 1.15 | 12% | 0 |
+| 150–300 | 159 ms | 425 ms | 1.03 | 3% | 0 |
+| 12–24 | 23 ms | 91 ms | 1.56 | 38% | 0 |
 
-![Election time vs timeout randomization](images/election_cdf.png)
+"Mean terms" and "> 1 term needed" are linked. Say every term fails with the same probability $p$,
+whatever happened before. Term 1 always runs, term 2 runs with probability $p$, term 3 with
+probability $p^2$, and so on, so the mean number of terms is $1 + p + p^2 + \dots = 1/(1 - p)$. For
+$p = 0.71$ that gives 3.4 (measured: 3.3), for $p = 0.38$ it gives 1.6 (measured: 1.56). The first
+two rows need far more terms than this rule says (47.8, not 8.3): with almost no randomness every
+round repeats the timing of the last one, so an election that failed once keeps failing.
+
+![Election time vs timeout randomization](images/election_cdf.svg)
 
 **What to look at:** left, a fixed 150 ms minimum with growing spread. No spread (blue): most trials
-never elect a leader within 10 s; 1 ms is still terrible; 5 ms brings the median to 300 ms; from
-25 ms on almost every election finishes in one round just after 150 ms. The Raft paper's Figure 16
-(extended version; "time to detect and replace a crashed leader") has the same shape on real
-servers: with 150–150 ms elections "consistently took longer than 10 seconds", 5 ms of spread gave a
-median of 287 ms (here: 300 ms), and 50 ms of spread a worst case of 513 ms over 1,000 trials.
-Right: shrinking the whole range speeds failover (12–24 ms: median 23 ms) until the timeout nears
-the round trip and split votes return (38% need another term
-at 12–24 ms, 3% at 150–300 ms).
+never elect a leader within 10 s; 1 ms is still terrible; 5 ms brings the median to 300 ms; from 25
+ms on almost every election finishes in one round, about 150 ms after the crash. The Raft paper's
+Figure 16 (extended version; "time to detect and replace a crashed leader") has the same shape on
+real servers: with 150–150 ms elections "consistently took longer than 10 seconds", 5 ms of spread
+gave a median of 287 ms (here: 300 ms), and 50 ms of spread a worst case of 513 ms over 1,000
+trials. Right: shrinking the whole range speeds failover (12–24 ms: median 23 ms) until the timeout
+nears the round trip and split votes return (38% need another term at 12–24 ms, 3% at 150–300 ms).
 
-![Split votes vs timeout spread](images/split_votes.png)
+![Split votes vs timeout spread](images/split_votes.svg)
 
 **What to look at:** elections needing more than one term fall from about 90% with 0–2 ms of spread
-to **37% at 10 ms, 12% at 25 ms, 2–3% at 100–150 ms**; with no spread an election takes about 48
-terms. Make the spread several one-way delays, so the first candidate's RequestVotes land before
-anyone else times out.
+to **37% at 10 ms, 12% at 25 ms, 2–3% at 100–150 ms**; with no spread an election uses about 48
+terms on average (unfinished ones are counted up to the 10 s limit). Make the spread several one-way
+delays, so the first candidate's RequestVotes land before anyone else times out.
 
-**Timing rule** (paper): broadcast time ≪ election timeout ≪ MTBF. With RPC + fsync at 0.5–20 ms
-and server MTBF in months, timeouts are hundreds of ms to seconds; etcd defaults to a 100 ms
-heartbeat and a 1,000 ms election timeout, raised across regions.
+**Timing rule** (paper): broadcast time ≪ election timeout ≪ MTBF, where ≪ means "much smaller" (at
+least about ten times) and MTBF is the mean time between failures of a server. With RPC + fsync at
+0.5–20 ms and server MTBF in months, timeouts are hundreds of ms to seconds; etcd defaults to a 100
+ms heartbeat and a 1,000 ms election timeout, raised across regions.
 
 **Trade-offs.** Short timeouts mean faster failover but more spurious elections. **PreVote** (a
 candidate first asks "would you vote for me?" without raising its term, so a returning partitioned
@@ -340,26 +369,28 @@ lease row in an existing database (section 13) is simpler than an election.
 duplicates and reorders, and decide when an entry is safe to apply and acknowledge.
 
 **AppendEntries** carries entries plus the index and term just before them (`prev_index`,
-`prev_term`); a follower accepts only if its entry there matches. By induction this gives **Log
-Matching**: same index and term implies identical logs up to that index. On a mismatch the leader
-backs `next_index` up; the follower's `hint` skips a whole conflicting term per round trip.
+`prev_term`); a follower accepts only if its entry there matches. This gives **Log Matching**: same
+index and term implies identical logs up to that index. The proof is by induction. A leader creates
+one entry per index and term, so the entries themselves are equal. Empty logs match; and if two logs
+match up to entry $i$, and entry $i + 1$ is accepted only when entry $i$ matches, then they match up
+to entry $i + 1$ too. On a mismatch the leader backs `next_index` up; the follower's `hint` skips a
+whole conflicting term per round trip.
 
-```python
-# raft.py, RaftNode._on_append_entries (after the term and consistency checks)
-index = m.prev_index
-for e in m.entries:
-    index += 1
-    if index <= self.snap_index:
-        continue   # already compacted into the snapshot (and so committed)
-    if index <= self.last_index():
-        if self.term_at(index) == e.term:
-            continue
-        self.monitor.on_truncate(self, index)
-        del self.log[index - self.snap_index - 1:]
-    self.log.append(e)
-last_new = m.prev_index + len(m.entries)
-if m.leader_commit > self.commit_index:
-    self._set_commit(min(m.leader_commit, last_new))
+```cpp
+// raft.hpp, RaftNode::_on_append_entries (after the term and consistency checks)
+i64 index = m.prev_index;
+for (const Entry& e : m.entries) {
+    ++index;
+    if (index <= snap_index) continue;  // already compacted into the snapshot (and so committed)
+    if (index <= last_index()) {
+        if (term_at(index) == e.term) continue;
+        monitor_.on_truncate(*this, index);
+        log.erase(log.begin() + (index - snap_index - 1), log.end());
+    }
+    log.push_back(e);
+}
+const i64 last_new = m.prev_index + std::ssize(m.entries);
+if (m.leader_commit > commit_index) _set_commit(std::min(m.leader_commit, last_new));
 ```
 
 The `continue` on matching entries is essential: truncating unconditionally lets a delayed
@@ -387,7 +418,7 @@ sequenceDiagram
     L->>A: next heartbeat carries commit 2, followers apply
 ```
 
-From `raft_visual.py` step 2: the client's request reaches S5 at 216.5 ms, S2 acks at 220.8, S3
+From `raft_visual.cpp` step 2: the client's request reaches S5 at 216.5 ms, S2 acks at 220.8, S3
 at **224.1 ms (3 of 5: committed)**, and the client has its answer at 231.4 ms. The write waited
 for the *second-fastest* follower, not all four. S4 and S1 got the entry 6 ms late because a
 heartbeat to them was in flight and this implementation keeps one RPC outstanding per follower;
@@ -405,32 +436,41 @@ answering. Two rules guarantee it; the check removes each.
 **Rule 1, the election restriction.** Vote only for a candidate whose log is at least as
 up-to-date: last term first, then length.
 
-```python
-# raft.py (abridged: the real one can switch the rule off for the negative control)
-def _log_up_to_date(self, m: RequestVote) -> bool:
-    return (m.last_log_term, m.last_log_index) >= (self.last_term(), self.last_index())
+```cpp
+// raft.hpp, RaftNode (abridged: the real one can switch the rule off for the negative control)
+bool _log_up_to_date(const RequestVote& m) const {
+    return std::pair(m.last_log_term, m.last_log_index) >= std::pair(last_term(), last_index());
+}
 ```
 
-**Leader Completeness**, sketched: a committed entry sits on a majority $M$; a winner needs a
-majority $V$; $M \cap V \ne \emptyset$, and that voter only votes for a log at least as
-up-to-date, which (with rule 2) contains the entry. So entries never flow from followers to
-leaders. Without the rule, **51 of 100** fuzz runs break safety, e.g. `Leader Completeness: S1
-(term 4) lacks committed index 2`.
+(Pairs are compared by their first number, and by the second only on a tie.)
+
+**Leader Completeness**, sketched: a committed entry sits on a majority $M$; a winner needs votes
+from a majority $V$; $M \cap V \ne \emptyset$ (some server is in both groups, section 4). That voter
+has the entry, and it votes only for a log at least as up-to-date as its own, which (with rule 2)
+contains the entry too; question 9 has the full argument. So entries never flow from followers to
+leaders. Without the rule, **51 of 100** fuzz runs break safety, e.g.
+`Leader Completeness: S1 (term 4) lacks committed index 2`.
 
 **Rule 2, count replicas only for current-term entries.** A new leader may find an *older-term*
 entry on a majority and still must not call it committed:
 
-```python
-# raft.py
-def _advance_commit(self) -> None:
-    matches = sorted([self.persisted] + list(self.match_index.values()), reverse=True)
-    n = matches[self.majority - 1]   # the highest index stored on a majority
-    if n <= self.commit_index:
-        return
-    if self.cfg.commit_only_current_term and self.term_at(n) != self.current_term:
-        return   # Figure 8: never commit an older term's entry by counting replicas
-    self._set_commit(n)
+```cpp
+// raft.hpp, RaftNode
+void _advance_commit() {
+    std::vector<i64> matches = {persisted_};
+    for (const auto& [p, f] : followers) matches.push_back(f.match_index);
+    std::sort(matches.rbegin(), matches.rend());  // largest first
+    const i64 n = matches[majority - 1];          // the highest index stored on a majority
+    if (n <= commit_index) return;
+    if (cfg.commit_only_current_term && term_at(n) != current_term)
+        return;  // Figure 8: never commit an older term's entry by counting replicas
+    _set_commit(n);
+}
 ```
+
+Example: five servers store the log up to index 9, 7, 7, 4 and 2. The third largest number is 7, so
+three servers (a majority) store entry 7, and only one stores entry 8.
 
 `figure8_scenario` scripts the paper's Figure 8 on five servers: (1) S1 leads and replicates X at
 index 2 to S2 only; (2) S1 crashes, S5 wins with S3 and S4 and appends Y at index 2 locally, then
@@ -456,6 +496,12 @@ snapshots installed, 1,290 terms, 13,056 committed entries, zero violations** of
 Log Matching, Leader Completeness and State Machine Safety. All 300 runs converge to identical
 state machines, and after healing a leader commits within **477 ms** in the worst run.
 
+Zero violations in 300 runs is evidence, not proof. If a run broke safety with probability $p$, then
+300 clean runs in a row would have probability $(1 - p)^{300}$; at $p = 0.01$ that is only 4.9%. So
+with 95% confidence $p$ is below 1%. This is the *rule of three*: 0 failures in $N$ runs means
+$p < 3/N$. More runs buy more certainty: `./run consensus/consensus_check --seeds 30000` (about 10
+s) is clean too, which pushes $p$ below 0.01%.
+
 **When not to use it.** A fuzzer finds what its fault model expresses. Production teams add model
 checking (TLA+ specs exist for Raft and most commercial protocols) and long Jepsen-style runs for
 what fuzzing misses: membership changes, disk corruption, clock jumps.
@@ -472,11 +518,11 @@ critical path; real systems batch them (section 10) and never turn them off.
 could run twice. Raft's sessions (dissertation section 6.3): clients number requests and the state
 machine keeps the last number and result per client:
 
-```python
-# raft.py, KVStore.apply
-last = self.sessions.get(client)
-if last is not None and seq <= last[0]:
-    return last[1] if seq == last[0] else None   # duplicate: answer from the session
+```cpp
+// raft.hpp, KVStore::apply
+const auto last = sessions.find(command->client);
+if (last != sessions.end() && command->seq <= last->second.seq)  // duplicate: answer from the session
+    return command->seq == last->second.seq ? last->second.result : Value{};
 ```
 
 Sessions are replicated state (they survive fail-over and go into snapshots) and must expire on
@@ -492,9 +538,11 @@ machine from the snapshot and replay the log; the fuzz installs 207 snapshots.
 growing {1,2,3} to {1..5}, servers 1–2 on the old config (majority 2 of 3) and 3–5 on the new
 (3 of 5) could elect two leaders in one term. **Joint consensus** (paper section 6) uses a
 transitional config needing majorities of both. **Single-server changes** (dissertation) add or
-remove one server at a time, so old and new majorities always overlap; a subtle bug in the original
-description surfaced in 2015 (fix: a new leader commits an entry of its term before changing
-membership). Production adds **learners / non-voters** that catch up before they vote.
+remove one server at a time, so old and new majorities always overlap: from 3 to 4 servers they are
+2 and 3, and $2 + 3 = 5 > 4$, so they share a server. (From 3 to 5 at once they are 2 and 3 as well,
+and 5 servers have room for both.) A subtle bug in the original description surfaced in 2015 (fix: a
+new leader commits an entry of its term before changing membership). Production adds **learners /
+non-voters** that catch up before they vote.
 
 **When not to use it.** Snapshots and membership are where most Raft implementations had bugs. Use
 a mature library (etcd's raft, hashicorp/raft, Apache Ratis) unless building one is the product.
@@ -512,29 +560,25 @@ the checker in **7 of 100** fuzz runs.
 | Follower ReadIndex | follower gets the read index from the leader, waits to apply it | one RTT | none | etcd followers, TiKV |
 | Stale | any replica | none | staleness is fine | etcd serializable reads, CockroachDB follower reads |
 
-```python
-# raft.py, RaftNode._read (abridged)
-if not self._committed_in_term():
-    self.net.send(self.id, src, ClientReply(m.seq, False, None, self.id))   # retry shortly
-    return
-if mode == "lease" and self._lease_valid():
-    self.net.send(self.id, src, ClientReply(m.seq, True, self.kv.data.get(key), self.id))
-    return
-self.pending_reads.append((self.commit_index, self.round + 1, src, m))   # ReadIndex
-self.broadcast()
+```cpp
+// raft.hpp, RaftNode::_read (abridged)
+if (!_committed_in_term()) return net.send(id, src, ClientReply{c.seq, false, {}, id});  // retry shortly
+if (cfg.read_mode == ReadMode::Lease && _lease_valid()) return answer();
+pending_reads_.push_back({commit_index, round_ + 1, src, c});  // ReadIndex
+_broadcast();
 ```
 
-`_committed_in_term` matters: a new leader does not know the commit index until its no-op commits.
-A **lease** starts when the leader *sent* a heartbeat a majority then acked, and lasts 0.9 × the
+`_committed_in_term` matters: a new leader does not know the commit index until its no-op commits. A
+**lease** starts when the leader *sent* a heartbeat a majority then acked, and lasts 0.9 × the
 minimum election timeout. It only means something if nobody else can be elected meanwhile, so in
 lease mode servers ignore RequestVote within a minimum election timeout of hearing from a leader,
 and a restarted server waits that long before voting (`_on_request_vote`, `restart`). Leases need
-bounded *drift*, not synchronized clocks: 200 ppm over 1,000 ms is 0.2 ms. The dangerous
-direction is a leader clock running **slow** (or followers' running fast): the leader's lease then
-outlives the followers' refusal window, so the 0.9 factor tolerates a relative rate difference of
-up to $1/0.9 \approx 1.11$. A paused VM or a
-clock *jump* breaks them, which is why etcd keeps ReadIndex as its default. In the fuzz, a third
-of the seeds use ReadIndex and a third leases: zero violations.
+bounded *drift*, not synchronized clocks: 200 ppm over 1,000 ms is 0.2 ms. The dangerous direction
+is a leader clock running **slow** (or followers' running fast): the leader's lease then outlives
+the followers' refusal window. The factor 0.9 is the safety margin: the followers' clocks may run up
+to $1/0.9 \approx 1.11$ times as fast as the leader's (11% fast, or the leader 10% slow). A paused
+VM or a clock *jump* breaks leases, which is why etcd keeps ReadIndex as its default. In the fuzz, a
+third of the seeds use ReadIndex and a third leases: zero violations.
 
 **Beyond the leader.** *Quorum leases* (Moraru, Andersen & Kaminsky, SoCC 2014) give read leases
 on an object to a chosen subset of replicas, so a reader near any of them reads locally; the price
@@ -547,82 +591,114 @@ from followers or caches and keep linearizable reads for uniqueness checks and "
 
 ## 10. The cost of consensus: latency, throughput, geography
 
-**Latency.** The leader sends to all followers in parallel and needs $m - 1$ acks
-($m = \lfloor n/2 \rfloor + 1$, the leader counts itself), each after that follower's fsync:
+**Latency.** The leader writes an entry to its own disk and sends it to all followers in parallel.
+The write commits when $m = \lfloor n/2 \rfloor + 1$ of the $n$ servers have it on disk. Say 5
+servers, so $m = 3$. The leader's disk needs 2 ms, and the followers answer after 8, 11, 14 and 30
+ms. In order: 2, 8, **11**, 14, 30. The third is 11 ms, and that is the commit latency; the 30 ms
+follower never matters. In general the leader $L$ is ready after its fsync, and follower $f$ after a
+round trip plus its own fsync:
 
 ```math
-\text{commit latency} = \max\Big(\text{fsync}_{\text{leader}},\ (m-1)\text{-th smallest of } \{\text{RTT}(\text{leader}, f) + \text{fsync}_f\}\Big)
+\text{commit latency} = m\text{-th smallest of } \{\text{fsync}_L\} \cup \{\text{RTT}(L, f) + \text{fsync}_f \text{ for every follower } f\}
 ```
 
-```python
-# quorum_latency.py
-def commit_latency(leader, replicas, fsync=0.0):
-    majority = len(replicas) // 2 + 1
-    times = sorted([fsync] + [rtt(leader, r) + fsync for r in replicas[1:]])
-    return times[majority - 1]
+($\cup$ puts the two lists together.) If all disks are equally fast, the leader is the first of the
+$m$, so the commit waits for the $(m-1)$-th fastest follower. If the leader's disk is the slow one,
+the commit does not wait for it: the followers can be a majority on their own.
+
+```cpp
+// quorum_latency.hpp: replicas[0] is the leader, the rest are its followers
+inline double commit_latency(const Names& replicas, double fsync = 0, std::optional<double> leader_fsync = {}) {
+    std::vector<double> ready = {leader_fsync.value_or(fsync)};  // when each server has the entry on disk
+    for (std::size_t i = 1; i < replicas.size(); ++i) ready.push_back(rtt(replicas[0], replicas[i]) + fsync);
+    std::sort(ready.begin(), ready.end());
+    const std::size_t majority = replicas.size() / 2 + 1;
+    return ready[majority - 1];
+}
 ```
 
-The check runs one write through `raft.py` for every placement and leader (38 cases, fsync 0 and
-2 ms) and matches this formula to within $1.8 \times 10^{-13}$ ms. Clients pay one more hop to
-reach the leader.
+The check runs one write through `raft.hpp` for every placement and leader (38 cases, fsync 0 and 2
+ms) and matches this formula to within $1.8 \times 10^{-13}$ ms. It also matches in 19 more cases
+where the leader's fsync takes 500 ms. Clients pay one more round trip to reach the leader.
 
-**Cluster size.** With random link delays the commit waits for an *order statistic* of follower
-round trips. `experiments.commit_latencies` (lognormal delays, median RTT about 10 ms, 300 writes)
-vs waiting for *all* followers under the same delays:
+**Cluster size.** With random link delays the commit waits for the $k$-th fastest of several random
+times; statisticians call that an *order statistic*. `commit_latencies` (`experiments.hpp`) draws
+*lognormal* delays: their logarithm follows a bell curve, so they are never negative and sometimes
+much longer than usual. The median RTT is about 10 ms. The table compares Raft with waiting for
+*all* followers under the same delays:
 
-| Servers | Raft p50 | Raft p99 | Wait-for-all p50 | Wait-for-all p99 |
-|---|---|---|---|---|
-| 3 | 9.94 ms | 18.85 ms | 12.90 ms | 27.44 ms |
-| 5 | 11.52 ms | 19.34 ms | 15.34 ms | 29.80 ms |
-| 9 | 12.15 ms | 16.85 ms | 17.57 ms | 32.22 ms |
+| Servers | Raft p50 | Raft p99 | Raft p50, spaced writes | Raft p99, spaced writes | Wait-for-all p50 | Wait-for-all p99 |
+|---|---|---|---|---|---|---|
+| 3 | 9.94 ms | 18.85 ms | 8.79 ms | 17.18 ms | 12.90 ms | 27.44 ms |
+| 5 | 11.52 ms | 19.34 ms | 9.63 ms | 15.41 ms | 15.34 ms | 29.80 ms |
+| 9 | 12.15 ms | 16.85 ms | 10.06 ms | 14.47 ms | 17.57 ms | 32.22 ms |
 
-![Commit latency vs cluster size](images/commit_latency.png)
+The first two columns come from 300 writes sent back to back. They include a small queue: the leader
+keeps one RPC in flight per follower, so a follower that is still busy with the last write gets the
+next one late. The "spaced" columns (3,000 writes, 100 ms apart) have no queue: they are the pure
+order statistic, like wait-for-all.
+
+![Commit latency vs cluster size](images/commit_latency.svg)
 
 **What to look at:** the majority's median creeps up (9.9 → 12.2 ms from 3 to 9 servers: the 1st of
-2 replies, then the 4th of 8) while its **p99 drops** (18.9 → 16.8 ms): one slow replica cannot
-hold back a majority. Waiting for everyone is worse and its tail grows (27.4 → 32.2 ms). Majority
-quorums are a tail-latency tool, like hedged requests in [`../estimation/`](../estimation/). What
-grows with size is the leader's fan-out.
+2 replies, then the 4th of 8) while its **p99 drops** (18.9 → 16.8 ms, and 17.2 → 14.5 ms with
+spaced writes): one slow replica cannot hold back a majority. The p99 of 300 writes is the third
+slowest of them, so it moves by about 1 ms from seed to seed: that is why the blue dashed line first
+goes up; the 3,000 spaced writes fall at every step. Waiting for everyone is worse and its tail
+grows (27.4 → 32.2 ms). Majority quorums are a tail-latency tool, like hedged requests in
+[`../estimation/`](../estimation/). What grows with size is the leader's fan-out.
 
 **Throughput and batching.** With one RPC in flight per follower, the leader commits one entry per
 RTT + fsync. Batching $B$ entries per RPC and per fsync multiplies that by $B$ until the leader's
 uplink saturates (it sends each entry $n - 1$ times):
 
 ```math
-\text{throughput} \approx \min\left(\frac{B}{\text{RTT} + \text{fsync}},\ \frac{\text{uplink bandwidth}}{\text{entry size} \times (n-1)}\right)
+\text{throughput} \le \min\left(\frac{B}{\text{RTT} + \text{fsync}},\ \frac{\text{uplink bandwidth}}{\text{entry size} \times (n-1)}\right)
 ```
 
-![Throughput vs batch size](images/throughput_batch.png)
+![Throughput vs batch size](images/throughput_batch.svg)
 
-**What to look at:** `experiments.drain_throughput` with RTT 0.5 ms, fsync 1 ms, 100-byte entries
-and a 1 Gb/s (125,000 bytes/ms) leader uplink. Batch 1 gives $1/1.5\text{ ms} = 666$ commits/s at
-any size. Every 4× in batch is 4× in throughput (16: 10,432/s; 256: 143,755/s) until the uplink
-cap, $125{,}000/(100 \times 2) = 625$k/s for 3 servers and $125{,}000/(100 \times 6) \approx
-208$k/s for 7: at batch 4,096 the simulation measures 626,226/s and 211,985/s. Real systems batch
-adaptively (group commit: whatever queued during the last fsync goes in the next), so batching
-costs no latency at low load; pipelining removes the RTT term; neither moves the bandwidth cap.
-Past it you shard into more groups.
+**What to look at:** `drain_throughput` (`experiments.hpp`) with RTT 0.5 ms, fsync 1 ms, 100-byte
+entries and a 1 Gb/s (125,000 bytes/ms) leader uplink. Batch 1 gives one commit per 1.5 ms, that is
+667 per second, at any size (the run measures 666). Then throughput grows almost as fast as the
+batch: from batch 16 to 256 (16×) it goes from 10,432/s to 143,755/s (13.8×). The uplink sets the
+cap: $125{,}000/(100 \times 2) = 625$ entries per ms (625k/s) for 3 servers, and
+$125{,}000/(100 \times 6) \approx 208$ per ms (208k/s) for 7. The formula is an upper bound. It is
+close when one limit is far below the other. Near the batch size where they meet it is too high,
+because a batch needs both times: first it is sent, then it travels and is forced to disk. At batch
+1,024 with 3 servers the formula says 625,000/s and the run gives 427,520/s. At batch 4,096 the
+simulation measures 626,226/s and 211,985/s, a little *above* the cap, because the clock stops when
+a majority has the last batch, before all copies are sent; with a 4× longer backlog it is 625,237/s
+and 209,211/s.
+
+Real systems batch adaptively (group commit: whatever queued during the last fsync goes in the
+next), so batching costs no latency at low load; pipelining removes the RTT term; neither moves the
+bandwidth cap. Past it you shard into more groups.
 
 **Geography.** Light in fiber covers about 200 km/ms: about 1 ms of RTT per 100 km of path, plus
-detours. `quorum_latency.py` uses illustrative round numbers (zones 1 ms, US east–central 25,
+detours. `quorum_latency.hpp` uses illustrative round numbers (zones 1 ms, US east–central 25,
 east–west 65, US east–Europe 80, US east–Tokyo 160, Europe–Tokyo 220 ms) plus 0.5 ms fsync:
 
 | Placement | Best leader | Commit, best leader | Commit, worst leader | Farthest client |
 |---|---|---|---|---|
-| 3 zones, 1 region | us-east | 1.5 ms | 1.5 ms | 2.7 ms |
+| 3 zones, 1 region | us-east-b | 1.5 ms | 1.5 ms | 2.5 ms |
 | 5: 3 zones + 2 regions | us-east-b | 1.5 ms | 81.5 ms | 82.5 ms |
 | 3 US regions | us-central | 25.5 ms | 40.5 ms | 65.5 ms |
-| 3 continents | eu-west | 80.5 ms | 160.5 ms | 300.5 ms |
+| 3 continents | us-east | 80.5 ms | 160.5 ms | 240.5 ms |
 | 5 regions, global | us-central | 40.5 ms | 130.5 ms | 170.5 ms |
 
-![Cross-region commit latency](images/geo_latency.png)
+When two leaders commit equally fast, the table shows the one that is closer to its farthest client.
+On three continents Europe also commits in 80.5 ms, but then the client in Tokyo waits
+$80.5 + 220 = 300.5$ ms instead of $80.5 + 160 = 240.5$ ms.
+
+![Cross-region commit latency](images/geo_latency.svg)
 
 **What to look at:** (1) leader placement matters as much as replica placement: on three continents
-Europe or US east (80 ms from each other) commits in 80.5 ms, Tokyo in 160.5 ms, so systems pin leaders near writers
-(CockroachDB lease preferences, Spanner's default leader region). (2) Five global regions beat three
-continents (40.5 vs 80.5 ms): the leader needs only its two nearest. (3) "3 zones + 2 regions"
-commits in 1.5 ms because the majority is local, but then losing that region loses the majority:
-**you trade region survival for latency**, and no placement gives both.
+Europe or US east (80 ms from each other) commits in 80.5 ms, Tokyo in 160.5 ms, so systems pin
+leaders near writers (CockroachDB lease preferences, Spanner's default leader region). (2) Five
+global regions beat three continents (40.5 vs 80.5 ms): the leader needs only its two nearest. (3)
+"3 zones + 2 regions" commits in 1.5 ms because the majority is local, but then losing that region
+loses the majority: **you trade region survival for latency**, and no placement gives both.
 
 **When not to use it.** A global quorum on every write is the wrong default when one region owns the
 data. Partition by home region (regional quorums) and keep a global group for the small global state.
@@ -682,7 +758,7 @@ dependency without isolation: Roblox's 73-hour outage (section 16) centred on on
 
 **The problem.** A distributed lock must expire, so it is a **lease** (Gray & Cheriton, SOSP 1989).
 But a holder can stop longer than its lease without knowing (GC, VM migration, a long fsync) and
-then act while someone else holds the lock. `lock.py` scripts Kleppmann's scenario (2016):
+then act while someone else holds the lock. `lock.hpp` scripts Kleppmann's scenario (2016):
 
 ```
 t=   0 ms  client1 acquires the lock: token 33, lease until t=1000
@@ -693,19 +769,18 @@ t=1510 ms  client1 wakes up, still 'holds' the lock, writes 1 with token 33: ACC
            final counter = 1, acknowledged increments = 2 -> one acknowledged update LOST
 ```
 
-Checking the lease before writing does not help: `Worker.check_lease` does, and the pause lands
+Checking the lease before writing does not help: `Worker::check_lease` does, and the pause lands
 between the check and the write. **Fencing tokens**: each grant carries an increasing number (etcd
 revision, ZooKeeper zxid, Chubby sequencer) and the *resource* rejects anything older than the
 highest it has seen:
 
-```python
-# lock.py, Storage
-def _admit(self, token: int) -> bool:
-    if token < self.max_token:
-        self.rejected += 1
-        return False
-    self.max_token = token
-    return True
+```cpp
+// lock.hpp, Storage
+bool admit(i64 token) {
+    if (token < max_token) return false;  // a newer holder has been here: this one is stale
+    max_token = token;
+    return true;
+}
 ```
 
 ```mermaid
@@ -728,12 +803,12 @@ sequenceDiagram
 
 **Fence every access.** If only writes are checked, a stale holder can read, sleep and write
 *before* the new holder's first write raises the bar; the new holder then writes a value computed
-from a stale read (`gc_pause_story("writes", new_holder_pauses=True)`). The check (4 workers, lease
+from a stale read (`gc_pause_story(Fencing::Writes, true)`). The check (4 workers, lease
 1,000 ms, 10% of steps followed by a pause up to 1,500 ms, 6 seeds × 40 s): **lease only loses 66 of
 1,018** acknowledged increments, **fencing writes only loses 4 of 990**, **fencing every access
 loses 0 of 1,014** (75 stale operations rejected).
 
-![Lost updates vs pause length](images/fencing.png)
+![Lost updates vs pause length](images/fencing.svg)
 
 **What to look at:** below about 500 ms of pause nothing is lost (a pause hurts only if it outlasts
 the *remaining* lease). Past the 1,000 ms lease, lease-only climbs to about **200 lost per 1,000**
@@ -798,7 +873,7 @@ crash after_first_send     cooperative=True   -> ['commit', 'commit', 'commit'],
 **Cooperative termination** (ask the other participants) helps only if one already knows the
 outcome or has not voted; when all are prepared and uninformed, locks stay held for the outage.
 
-![2PC lock-hold time](images/two_pc_lock_hold.png)
+![2PC lock-hold time](images/two_pc_lock_hold.svg)
 
 **What to look at:** about 60% of transactions finish in ~10 ms (the crash came before anyone
 prepared or after everyone heard). The rest hold locks until the coordinator returns: p99
@@ -814,13 +889,14 @@ Paxos Commit, 2006, is the general form); CockroachDB does it over Raft ranges w
 commits* to save a round trip.
 
 **TrueTime and commit wait.** Spanner's `TT.now()` returns $[\text{earliest}, \text{latest}]$
-containing true time (GPS and atomic clocks; the paper reports uncertainty $\varepsilon$ typically
-between about 1 and 7 ms). A transaction takes timestamp $s \ge$ `TT.now().latest` and **waits until
-`TT.now().earliest` $> s$** before acknowledging, so any later transaction gets a larger timestamp:
-timestamp order equals real-time order (external consistency), for about $2\varepsilon$ per
-commit (overlapped with the Paxos round trips, so the visible cost is often smaller). CockroachDB
-instead uses hybrid logical clocks, a maximum clock offset and read restarts
-(case study in section 16).
+containing true time (GPS and atomic clocks). The uncertainty $\varepsilon$ is half the width of
+this interval; the paper reports about 1 to 7 ms. A transaction takes timestamp $s \ge$
+`TT.now().latest` and **waits until `TT.now().earliest` $> s$** before acknowledging, so any later
+transaction gets a larger timestamp: timestamp order equals real-time order (external consistency).
+The price is about $2\varepsilon$ per commit: $s$ is the right end of an interval that is
+$2\varepsilon$ wide, and the left end has to move past it. (The wait overlaps with the Paxos round
+trips, so the visible cost is often smaller.) CockroachDB instead uses hybrid logical clocks, a
+maximum clock offset and read restarts (case study in section 16).
 
 **Calvin** (Thomson et al., SIGMOD 2012): agree on the *order of transaction inputs* first, then
 every replica executes deterministically, so no 2PC vote is needed; transactions must declare
@@ -865,7 +941,7 @@ desired state in etcd while containers run without it.
   trusted to implement Paxos.
 - **What they did:** a file-like API with advisory locks, sessions with KeepAlives, master-
   invalidated client caches, and **sequencers** (lock name, mode, generation number) that resource
-  servers can check: fencing tokens (section 13, `lock.py`). The paper reports that its most
+  servers can check: fencing tokens (section 13, `lock.hpp`). The paper reports that its most
   popular use turned out to be as a name service.
 - **Trade-off / what it cost:** coarse-grained only (locks held for hours); a cell outage hits every
   dependent.
@@ -1000,9 +1076,9 @@ desired state in etcd while containers run without it.
 - **How it ages.** A coordination cluster sized for 50 services meets 500 in three years; plan the
   split before the leader's fsync latency is everyone's p99.
 - **Cost at scale.** Consensus on the data path multiplies storage and cross-zone traffic by the
-  replication factor; 1 GB/s replicated to 2 remote replicas is
-  $1 \times 2 \times 2.6\text{M s} \approx 5.2$ PB/month of transfer, roughly \$50–100k per month at
-  \$0.01–0.02/GB.
+  replication factor. A month has 30 × 86,400 s = 2.6 million seconds, so 1 GB/s replicated to 2
+  remote replicas is $1 \times 2 \times 2.6 = 5.2$ million GB (5.2 PB) of transfer per month,
+  roughly \$50–100k at \$0.01–0.02/GB.
 - **Migration.** Move ownership first: leases from the new store, the resource accepting the higher
   of two fencing epochs, then retire the old store.
 - **Build vs buy.** Your own Raft is a multi-year commitment (membership, snapshots, disk faults,
@@ -1165,7 +1241,7 @@ Answer each one out loud in under two minutes, then open the answer.
     already committed. The previous leader may have committed and acknowledged index $k$, while
     the new leader's `commitIndex` is still below $k$ and it has not applied it, so a local read
     misses an acknowledged write. Lease reads need both conditions: a valid lease **and** a
-    committed entry of the current term. In `raft.py` the `_committed_in_term()` guard runs
+    committed entry of the current term. In `raft.hpp` the `_committed_in_term()` guard runs
     before the lease check in `_read`; exercise 3 removes it.
 
     </details>
@@ -1201,16 +1277,18 @@ Answer each one out loud in under two minutes, then open the answer.
     holds; needs bounded drift and voters that refuse elections during the lease. Plain local reads
     are unsafe (7/100 fuzz runs here).
 
-    **Follow-up:** Your lease is 0.9 × the minimum election timeout (a 10% drift margin). Which
-    clock drifting in which direction breaks it, and which read mode fails? — The lease is timed
-    on the leader's clock, the vote refusal on the followers' clocks; it is safe while
-    $0.9\,E / r_{\text{leader}} \le E / r_{\text{follower}}$ (rates relative to real time), i.e.
-    $r_{\text{follower}} / r_{\text{leader}} \le 1.11$. A leader clock running **slow** (say 20%
-    slow: its lease lasts $0.9/0.8 = 1.125\,E$ of real time) or follower clocks running **fast**
-    lets followers elect a successor that commits writes while the old leader still serves lease
-    reads: stale data. A leader clock running fast only ends the lease early (more ReadIndex
-    fallbacks). ReadIndex and log reads use no clocks and stay correct, which is why leases are
-    the optimization, not the default.
+    **Follow-up:** Your lease is 0.9 × the minimum election timeout $E$. Which clock drifting in
+    which direction breaks it, and which read mode fails? — The lease is timed on the leader's
+    clock, the vote refusal on the followers' clocks. A clock with rate $r$ (1 = perfect) needs
+    $E / r$ of real time to count $E$, so the lease is safe while
+    $0.9 E / r_{\text{leader}} \le E / r_{\text{follower}}$, that is
+    $r_{\text{follower}} / r_{\text{leader}} \le 1/0.9 \approx 1.11$: followers up to 11% fast, or a
+    leader up to 10% slow. A leader clock running **slow** (say 20% slow: its lease lasts
+    $0.9/0.8 = 1.125$ times $E$ of real time) or follower clocks running **fast** lets followers
+    elect a successor that commits writes while the old leader still serves lease reads: stale data.
+    A leader clock running fast only ends the lease early (more ReadIndex fallbacks). ReadIndex and
+    log reads use no clocks and stay correct, which is why leases are the optimization, not the
+    default.
 
     </details>
 14. [Staff] Estimate commit latency for replicas in us-east (leader), us-west and Europe (RTTs 65 and
@@ -1230,8 +1308,9 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     The commit waits for an order statistic (4th of 8), not the slowest, and a middle order
-    statistic of many has a tighter tail. Measured: p99 18.85 ms (3) vs 16.85 ms (9); waiting for
-    all grows to 32.2 ms. The leader's fan-out still grows.
+    statistic of many has a tighter tail. Measured: p99 18.85 ms (3) vs 16.85 ms (9), or 17.2 vs
+    14.5 ms when no follower is still busy with the last write; waiting for all grows to 32.2 ms.
+    The leader's fan-out still grows.
 
     **Follow-up:** So why not run 9 voters everywhere? — The leader sends every entry 8 times,
     so the bandwidth cap per group drops 4× against 3 voters, and elections and membership
@@ -1242,9 +1321,10 @@ Answer each one out loud in under two minutes, then open the answer.
 16. [Staff] Your control plane's API p99 doubled after moving etcd to network disks. Why, and what now?
     <details><summary>Answer</summary>
 
-    Every write waits for the leader's and the majority-th follower's fsync (in parallel), so commit
-    ≈ RTT + fsync, and network disks have slower, spikier fsync. Move the WAL to local SSD; watch
-    `etcd_disk_wal_fsync_duration_seconds`, backend commit duration and leader changes.
+    A write commits when a majority of servers has it on disk. All of them moved to slow disks, so
+    no fast majority is left: commit ≈ RTT + fsync, and network disks have slower, spikier fsync.
+    Move the WAL to local SSD; watch `etcd_disk_wal_fsync_duration_seconds`, backend commit duration
+    and leader changes.
 
     **Follow-up:** Local SSD is not an option (managed Kubernetes on network volumes). What
     else? — Put the WAL on its own provisioned-IOPS volume, raise the heartbeat and election
@@ -1383,8 +1463,8 @@ Answer each one out loud in under two minutes, then open the answer.
 ## 20. Exercises
 
 1. **Break the up-to-date check.** In `_log_up_to_date`, compare only log lengths. Predict which
-   check fails, run `consensus_check.py`, and explain why a longer log of older terms is not more
-   up-to-date.
+   check fails, run `./run consensus/consensus_check`, and explain why a longer log of older terms
+   is not more up-to-date.
    <details><summary>Observed</summary>
 
    Four lines fail: "Leader Completeness" (49 violations), "State Machine Safety" (157
@@ -1395,26 +1475,26 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 2. **Break AppendEntries idempotence.** In `_on_append_entries`, truncate at `m.prev_index + 1`
-   unconditionally (before the loop: `del self.log[max(0, m.prev_index - self.snap_index):]`).
-   Which property fails? Then try it with `duplicate=0.0, long_delay=0.0` in `fuzz_run` and
+   unconditionally: before the loop, add
+   `log.erase(log.begin() + std::max<i64>(0, m.prev_index - snap_index), log.end());`.
+   Which property fails? Then try it with `.duplicate = 0, .long_delay = 0` in `fuzz_run` and
    explain the difference.
    <details><summary>Observed</summary>
 
-   Four lines fail: "Leader Completeness" (280 violations), "State Machine Safety" (608
-   violations, 10,130 entries committed), "replicas converge ..." (169/300 runs) and "client
-   histories through Raft are linearizable" (11 violations, 130 operations never answered). A
-   delayed or duplicated AppendEntries for an older prefix now cuts off entries the follower
-   already acknowledged, some of them committed. With
-   `duplicate=0.0, long_delay=0.0` the same four lines fail, but far less (17, 56, 252/300 and
-   1): the uniform 1–12 ms delays still reorder a heartbeat behind a newer AppendEntries, so
-   removing duplicates and stragglers only makes the bug rarer. Idempotence must not depend on
-   the network's manners.
+   Four lines fail: "Leader Completeness" (280 violations), "State Machine Safety" (608 violations,
+   10,130 entries committed), "replicas converge ..." (169/300 runs) and "client histories through
+   Raft are linearizable" (11 violations, 130 operations never answered). A delayed or duplicated
+   AppendEntries for an older prefix now cuts off entries the follower already acknowledged, some of
+   them committed. With `.duplicate = 0, .long_delay = 0` the same four lines fail, but far less
+   (17, 56, 252/300 and 1): the uniform 1–12 ms delays still reorder a heartbeat behind a newer
+   AppendEntries, so removing duplicates and stragglers only makes the bug rarer. Idempotence must
+   not depend on the network's manners.
 
    </details>
-3. **Break the read guard.** Remove the `_committed_in_term()` guard (the four lines starting
-   `if not self._committed_in_term():`) in `_read`. Predict which line fails, and in which read
-   mode. Then print `check_history(r["history"]).explanation` for every failing fuzz seed (loop
-   over `fuzz_config` and `fuzz_run` as `check_raft_fuzz` does) and explain one history.
+3. **Break the read guard.** Remove the `_committed_in_term()` guard (the line starting with
+   `if (!_committed_in_term())`) in `_read`. Predict which line fails, and in which read mode. Then
+   print `check_history(r.history).explanation` for every failing fuzz seed (loop over `fuzz_config`
+   and `fuzz_run` as `check_raft_fuzz` does) and explain one history.
    <details><summary>Observed</summary>
 
    Only "client histories through Raft are linearizable" fails (3 violations; 14,453 ops). All
@@ -1448,28 +1528,31 @@ Answer each one out loud in under two minutes, then open the answer.
    that leader, so you see at least one leader change, and one every few hundred ms while the
    old leader keeps winning; with PreVote and CheckQuorum, 0 term bumps and 0 leader changes for
    the whole cut. Report both over 100 seeds with a 10 s cut.
-7. **Leases under drift.** Give each node a clock running at $1 \pm \delta$; find the smallest safe
-   `lease_fraction` as $\delta$ grows and show the checker catching a too-small margin.
-   Success criteria (reference): with the leader at $1 - \delta$ and followers at $1 + \delta$,
-   the lease is safe iff `lease_fraction` $\le (1-\delta)/(1+\delta)$: 0.905 at $\delta$ = 0.05,
-   0.818 at 0.1, 0.667 at 0.2. Your fuzz shows 0 violations at the bound and at least one
-   linearizability violation well above it (e.g. 1.0 at $\delta$ = 0.2); if 300 random seeds
-   find none, script the worst case (slowest leader, fastest followers, partition at once).
-8. **Paxos Commit.** Replace the 2PC coordinator with a 3-node Raft group from `raft.py` and redraw
-   `two_pc_lock_hold.png`.
+7. **Leases under drift.** Give each node a clock running at $1 \pm \delta$; find the largest safe
+   `lease_fraction` for each $\delta$ and show the checker catching a larger one.
+   Success criteria (reference): let $E$ be the minimum election timeout and $x$ the
+   `lease_fraction`. A leader at $1 - \delta$ holds its lease for $x E / (1 - \delta)$ of real time;
+   followers at $1 + \delta$ refuse to vote for only $E / (1 + \delta)$. The first must not be
+   longer than the second, so the lease is safe if and only if $x \le (1-\delta)/(1+\delta)$: 0.905
+   at $\delta = 0.05$, 0.818 at 0.1, 0.667 at 0.2. Your fuzz shows 0 violations at the bound and at
+   least one linearizability violation well above it (e.g. 1.0 at $\delta$ = 0.2); if 300 random
+   seeds find none, script the worst case (slowest leader, fastest followers, partition at once).
+8. **Paxos Commit.** Replace the 2PC coordinator with a 3-node Raft group from `raft.hpp` and redraw
+   `two_pc_lock_hold.svg`.
    Success criteria (reference: with the 2PC coordinator down 1,000 ms, prepared participants
    hold locks 1,008 ms, check section 7): after the coordinator group's leader crashes, locks are
    held for about one election (150–300 ms timeouts plus a commit), median under 400 ms, with 0
    mixed outcomes over 1,500 transactions.
-9. **Faster checking.** Measure `states_explored` on 2,000-op histories from `random_history`, add one
-   optimization (Lowe's just-in-time linearization, or pruning impossible reads), and keep 100%
-   agreement with `brute_force`.
-   Success criteria (reference, measured here): 2,000-op linearizable histories with 5
-   processes take ~2,670 states and ~1 s each (with the recursion limit raised); at the default
-   limit (1,000 frames) the recursive `search` raises RecursionError on them, so first make the
-   search iterative.
-   The state count is already ~1.3 per op; most of the time goes to the O(n) horizon scan at
-   each state. Target ≥ 5× less time on those histories with 1500/1500 agreement.
+9. **Faster checking.** Measure `states_explored` and the time on long histories from
+   `random_history`, add one optimization (Lowe's just-in-time linearization, or pruning impossible
+   reads), and keep 100% agreement with `brute_force`.
+   Success criteria (reference, measured here, linearizable histories with 5 processes): 2,000 ops
+   take ~2,670 states and about 5 ms; 20,000 ops take ~26,900 states and about 0.7 s: 10 times the
+   ops, more than 100 times the time. The state count is already ~1.3 per op; the time goes to the
+   $O(n)$ work at every state (the horizon scan, and the loop over operations that already have
+   their place). `search` also uses one stack frame per op, so a long enough history overflows the
+   stack: first make the search iterative. Target ≥ 5× less time on the 20,000-op histories with
+   1500/1500 agreement.
 10. **Design.** With the [`../principal/`](../principal/) template, write a one-page design for a
     cron scheduler (thousands of jobs, exactly one runner per tick, survive a zone loss) that uses
     consensus only for leadership and fencing; compare with
@@ -1486,13 +1569,13 @@ Answer each one out loud in under two minutes, then open the answer.
     - Names what consensus is *not* used for (job payloads, history) and where those live.
     - States the blast radius if the coordination cluster is down and the fallback behaviour.
 11. **Design.** A multi-region inventory must never oversell, but most reads may be stale. Choose
-    placement, leaders and read paths per data type, estimate write p50 with `quorum_latency.py`,
+    placement, leaders and read paths per data type, estimate write p50 with `quorum_latency.hpp`,
     and say where you refuse writes during a partition.
 
     Success criteria:
-    - Write p50 per region from `quorum_latency.py` for your placement. Reference (fsync 0.5 ms):
+    - Write p50 per region from `quorum_latency.hpp` for your placement. Reference (fsync 0.5 ms):
       3 US regions 25.5 ms with the leader in us-central, 3 continents 80.5 ms, 5 regions
-      40.5 ms; a client in the farthest region adds its round trip to the leader (65.5, 300.5
+      40.5 ms; a client in the farthest region adds its round trip to the leader (65.5, 240.5
       and 170.5 ms in the "farthest client" column).
     - Names the trade-off per data type (stock counts linearizable, catalog and prices stale-ok).
     - Says which side refuses writes in a partition and what the user sees there.

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 794.45 347.6" width="1059.27" height="463.47" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="147.4" y="23.48" width="639.6" height="286.46"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="794.45" height="347.6" fill="#ffffff"/>
+<path d="M148.4 24.48L148.4 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M258.33 24.48L258.33 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M368.26 24.48L368.26 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M478.19 24.48L478.19 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M588.12 24.48L588.12 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M698.06 24.48L698.06 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<rect x="148.4" y="37.41" width="3.3" height="14.52" fill="#1f77b4"/>
+<rect x="148.4" y="91.17" width="3.3" height="14.52" fill="#1f77b4"/>
+<rect x="148.4" y="144.94" width="56.06" height="14.52" fill="#1f77b4"/>
+<rect x="148.4" y="198.7" width="176.99" height="14.52" fill="#1f77b4"/>
+<rect x="148.4" y="252.46" width="89.04" height="14.52" fill="#1f77b4"/>
+<rect x="148.4" y="51.93" width="3.3" height="14.52" fill="#ff7f0e"/>
+<rect x="148.4" y="105.69" width="179.19" height="14.52" fill="#ff7f0e"/>
+<rect x="148.4" y="159.45" width="89.04" height="14.52" fill="#ff7f0e"/>
+<rect x="148.4" y="213.21" width="352.88" height="14.52" fill="#ff7f0e"/>
+<rect x="148.4" y="266.98" width="286.92" height="14.52" fill="#ff7f0e"/>
+<rect x="148.4" y="66.44" width="5.5" height="14.52" fill="#2ca02c"/>
+<rect x="148.4" y="120.21" width="181.39" height="14.52" fill="#2ca02c"/>
+<rect x="148.4" y="173.97" width="144.01" height="14.52" fill="#2ca02c"/>
+<rect x="148.4" y="227.73" width="528.77" height="14.52" fill="#2ca02c"/>
+<rect x="148.4" y="281.49" width="374.86" height="14.52" fill="#2ca02c"/>
+</g>
+<path d="M148.4 24.48L148.4 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M148.4 308.94L786 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M148.4 308.94L148.4 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="148.4" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">0</text>
+<path d="M258.33 308.94L258.33 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="258.33" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">50</text>
+<path d="M368.26 308.94L368.26 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="368.26" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">100</text>
+<path d="M478.19 308.94L478.19 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="478.19" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">150</text>
+<path d="M588.12 308.94L588.12 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="588.12" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">200</text>
+<path d="M698.06 308.94L698.06 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="698.06" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">250</text>
+<text x="467.2" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">latency (ms), from approximate inter-region RTTs + 0.5 ms fsync</text>
+<path d="M148.4 59.18L144.9 59.18" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="141.9" y="61.88" font-size="10" fill="#1a1a1a" text-anchor="end">3 zones, 1 region</text>
+<path d="M148.4 112.95L144.9 112.95" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="141.9" y="115.65" font-size="10" fill="#1a1a1a" text-anchor="end">5 replicas: 3 zones + 2 regions</text>
+<path d="M148.4 166.71L144.9 166.71" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="141.9" y="169.41" font-size="10" fill="#1a1a1a" text-anchor="end">3 US regions</text>
+<path d="M148.4 220.47L144.9 220.47" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="141.9" y="223.17" font-size="10" fill="#1a1a1a" text-anchor="end">3 continents</text>
+<path d="M148.4 274.24L144.9 274.24" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="141.9" y="276.94" font-size="10" fill="#1a1a1a" text-anchor="end">5 regions, global</text>
+<text x="157.19" y="47.23" font-size="9.5" fill="#1a1a1a">1.5 ms (leader us-east-b)</text>
+<text x="157.19" y="101" font-size="9.5" fill="#1a1a1a">1.5 ms (leader us-east-b)</text>
+<text x="209.96" y="154.76" font-size="9.5" fill="#1a1a1a">25.5 ms (leader us-central)</text>
+<text x="330.89" y="208.52" font-size="9.5" fill="#1a1a1a">80.5 ms (leader us-east)</text>
+<text x="242.94" y="262.28" font-size="9.5" fill="#1a1a1a">40.5 ms (leader us-central)</text>
+<text x="157.19" y="61.75" font-size="9.5" fill="#1a1a1a">1.5 ms</text>
+<text x="333.08" y="115.51" font-size="9.5" fill="#1a1a1a">81.5 ms</text>
+<text x="242.94" y="169.28" font-size="9.5" fill="#1a1a1a">40.5 ms</text>
+<text x="506.78" y="223.04" font-size="9.5" fill="#1a1a1a">160.5 ms</text>
+<text x="440.82" y="276.8" font-size="9.5" fill="#1a1a1a">130.5 ms</text>
+<text x="159.39" y="76.27" font-size="9.5" fill="#1a1a1a">2.5 ms</text>
+<text x="335.28" y="130.03" font-size="9.5" fill="#1a1a1a">82.5 ms</text>
+<text x="297.91" y="183.79" font-size="9.5" fill="#1a1a1a">65.5 ms</text>
+<text x="682.66" y="237.55" font-size="9.5" fill="#1a1a1a">240.5 ms</text>
+<text x="528.76" y="291.32" font-size="9.5" fill="#1a1a1a">170.5 ms</text>
+<text x="467.2" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Where the replicas live sets the price of every write</text>
+<rect x="556.99" y="30.48" width="223.01" height="45.79" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<rect x="562.21" y="36.84" width="19.95" height="6.84" fill="#1f77b4"/>
+<text x="587.86" y="42.83" font-size="9.5" fill="#1a1a1a">commit, best leader placement</text>
+<rect x="562.21" y="49.95" width="19.95" height="6.84" fill="#ff7f0e"/>
+<text x="587.86" y="55.94" font-size="9.5" fill="#1a1a1a">commit, worst leader placement</text>
+<rect x="562.21" y="63.06" width="19.95" height="6.84" fill="#2ca02c"/>
+<text x="587.86" y="69.05" font-size="9.5" fill="#1a1a1a">write seen by the farthest client (best leader)</text>
+</svg>
