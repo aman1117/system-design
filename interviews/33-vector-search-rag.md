@@ -509,10 +509,11 @@ at embedding-similarity drops; plus a **contextual header** (document title and 
 prepended to the chunk text before embedding and BM25 indexing). The companion repo's ablation
 ([`../blob_storage/chunking.hpp`](https://github.../blob_storage/chunking.hpp),
 [`rag/retrieval_eval.hpp`](https://github.com/aman1117/ml/blob/main/rag/retrieval_eval.hpp))
-found the spread between chunkers (0.06–0.12 recall@5) smaller than one confidence interval on
-57 questions. **Choice:** structure-aware chunks with contextual headers, because they are cheap,
-stable under edits (chunk ids survive) and keep citations aligned to sections; spend the effort on
-the eval set, not on chunker tuning. The chunker version is part of the index identity.
+found the spread between chunkers (0.04–0.13 recall@5) no wider than one confidence interval on
+57 questions; a paired test even favoured crude fixed-size chunks for two of five retrievers, and none
+of the clever ones. **Choice:** structure-aware chunks with contextual headers, not because they score
+higher, but because they are cheap, stable under edits (chunk ids survive) and keep citations aligned to
+sections; spend the effort on the eval set, not on chunker tuning. The chunker version is part of the index identity.
 
 **Embedding service.** Two GPU pools: a query pool with a ~3 ms batching window and a reserved
 share, and a bulk pool that sorts chunks by length to minimize padding and runs batches of
@@ -558,8 +559,8 @@ purge for any segment holding a tombstone older than 21 days.
 Dense retrieval matches meaning ("refund fails after migration" ≈ "ledger cutover broke
 reversals"); BM25 matches exact rare tokens (`RF-409`, a customer name, a function name) that an
 embedding blurs. The companion repo is a sobering example: on its 57 questions, BM25 reaches
-recall@5 0.78, its small dense model 0.62, hybrid 0.78 and hybrid + rerank 0.82, with confidence
-intervals about ±0.1 wide (1.96 × √(0.78 × 0.22 / 57) = 0.11). You need both retrievers and you need
+recall@5 0.75, its small dense model 0.60, hybrid 0.72 and hybrid + rerank 0.77, with confidence
+intervals about ±0.1 wide (1.96 × √(0.75 × 0.25 / 57) = 0.11). You need both retrievers and you need
 an eval set to know whether either helps.
 
 | Option | How it works | Pros | Cons | When |
