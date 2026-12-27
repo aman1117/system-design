@@ -5,11 +5,11 @@ words, best first?"* and *"what is near this point?"*. Neither can be answered b
 of an ordinary database at scale, and both are answered by the same trick: **build an index
 whose keys are the thing you query by** (terms, prefixes, cells of the planet), precompute
 as much as possible at write time, and pay with write amplification, staleness and memory.
-You build every piece with the standard library: an inverted index with compression, BM25
+You build every piece yourself in plain C++20: an inverted index with compression, BM25
 and WAND, Lucene-style segments, a sharded cluster with scatter-gather, replication and
 facets, HNSW and IVF vector search with filters, a typeahead trie,
 geohash, a quadtree, Hilbert curves and a moving-driver grid. No Lucene, no Elasticsearch, no
-PostGIS, no FAISS: you see every line, and `search_check.py` and `vector_check.py` prove every
+PostGIS, no FAISS: you see every line, and `search_check.cpp` and `vector_check.cpp` prove every
 fast path against brute force.
 
 > **Prerequisite:** [`../storage_engines/`](../storage_engines/) (immutable segments and
@@ -27,47 +27,51 @@ fast path against brute force.
 
 ## Files
 
+Each topic is a header with all the code and a small program that runs it and prints the numbers
+quoted below (`./run search_geo/inverted_index`, for example).
+
 | File | What it teaches |
 |------|-----------------|
-| `inverted_index.py` | The analyzer (`tokenize`: lowercase, split, stop words, a tiny stemmer); `InvertedIndex` with positions; `varint_encode`/`encode_postings` (delta + LEB128 varint) and `block_packed_bytes` (128-doc frame-of-reference bit packing, Lucene's idea); `intersect_linear`, `intersect_skips`, `intersect_gallop`; `boolean(must, should, must_not)`; `phrase()`; BM25 (`bm25_term`), `top_k` with a size-k min-heap and `top_k_wand` (WAND early termination); `Segment`, `merge_segments`, `SegmentedIndex` (buffer → `refresh()` → immutable segments, tombstone deletes, a merge policy); a Zipf corpus generator. |
-| `distributed_search.py` | `Cluster`: document-partitioned shards with hash or custom (topic) routing, `global_stats` (the "DFS" round trip), scatter-gather and `merge_top_k`; local vs global IDF; `simulate_fanout` (tail latency of waiting for the slowest shard, with and without hedged requests); `term_partition_cost`. |
-| `aggregations.py` | `DocValues` (per-field ordinals for facets and sorting), `facet_counts`; `terms_aggregation` (per-shard top `shard_size`, merge, `doc_count_error_upper_bound`) vs `exact_terms`; `catalog` (topic-routed shards). |
-| `vector_search.py` | `brute_force_knn`, `recall_at_k`; `HNSW` after Malkov & Yashunin (layer draw, greedy descent, `search_layer`, neighbour heuristic, $M$, $M_{max0}$, `ef_construction`); `IVF`; `post_filter`, `pre_filter`, filter-in-traversal; `filtered_comparison`. |
-| `trie.py` | `TopKTrie`: every node caches the top-k completions below it, updated bottom-up from the children's caches on any count change; `suggest_uncached` (the naive subtree walk, with nodes visited); `PrefixHashTable` (prefix → top-k, one GET per keystroke); a Zipf query log. |
-| `geohash.py` | `encode`/`encode_trace` (bit interleaving), `decode`/`bbox`, `cell_size_m` (the precision table), `neighbor`/`neighbors` with antimeridian wrap, `cover_circle` (every cell intersecting a circle), `choose_precision` + `nearby_3x3`, `GeohashIndex` (points under 12-char keys in a sorted array, a prefix = a key range), `haversine_m`. |
-| `quadtree.py` | `QuadTree`: insert with split on overflow, remove, `range_rect`, `range_circle`, best-first `knn` with a priority queue; `clustered_points` (a city with downtowns and suburbs). |
-| `space_curves.py` | `z_index` (Morton/Z-order: what geohash is) vs `hilbert_index`/`hilbert_xy` (what S2 uses); `ranges_for_rect` (key-range seeks per query); `max_jump` (locality). |
-| `driver_index.py` | `GridIndex` for moving points: O(1) `update` that only touches cell sets on a cell change, `radius`, ring-search `knn`; `simulate` (drivers moving every 4 s) and `p_cross_formula` (the closed form for cell-change churn). |
-| `search_check.py` | 36 checks: every index vs a brute-force scan, formula or invariant, plus six negative controls (local IDF, `shard_size = size`, a stale trie cache, a single-cell geo search, Z-order jumps, deleted docs skewing scores). ~9 s measured on a busy shared machine (faster when idle). |
-| `vector_check.py` | 15 checks of HNSW, IVF and filtered search against exact k-NN (layer distribution, degree caps, no self-loops with `extend_candidates`, recall vs `ef`, heuristic, `nprobe = nlist`, filters), negative controls: self-loops when a shrink does not exclude the node, one-way links, post-filtering. ~8 s. |
-| `geo_visual.py` | Step-by-step terminal walkthrough: the Eiffel Tower's coordinates become `u09tun` bit by bit, then a 500 m "near me" query over the 3x3 cells, and what a single-cell search misses. |
-| `make_figures.py` → `images/` | Draws every figure in this README from the code above (~75 s). |
+| `inverted_index.hpp`, `inverted_index.cpp` | The analyzer (`tokenize`: lowercase, split, stop words, a tiny stemmer); `InvertedIndex` with positions; `varint_encode`/`encode_postings` (delta + LEB128 varint) and `block_packed_bytes` (128-doc frame-of-reference bit packing, Lucene's idea); `intersect_linear`, `intersect_skips`, `intersect_gallop`; `boolean(must, should, must_not)`; `phrase()`; BM25 (`bm25_term`), `top_k` with a size-k min-heap (`TopK`) and `top_k_wand` (WAND early termination); `Segment`, `merge_segments`, `SegmentedIndex` (buffer → `refresh()` → immutable segments, tombstone deletes, a merge policy); a Zipf corpus generator. |
+| `distributed_search.hpp`, `distributed_search.cpp` | `Cluster`: document-partitioned shards with hash or custom (topic) routing, `global_stats` (the "DFS" round trip), scatter-gather and `merge_top_k`; local vs global IDF; `simulate_fanout` (tail latency of waiting for the slowest shard, with and without hedged requests); `term_partition_cost`. |
+| `aggregations.hpp`, `aggregations.cpp` | `DocValues` (per-field ordinals for facets and sorting), `facet_counts`; `terms_aggregation` (per-shard top `shard_size`, merge, `doc_count_error_upper_bound`) vs `exact_terms`; `catalog` (topic-routed shards). |
+| `vector_search.hpp`, `vector_search.cpp` | `brute_force_knn`, `recall_at_k`; `HNSW` after Malkov & Yashunin (layer draw, greedy descent, `search_layer`, neighbour heuristic, $M$, $M_{max0}$, `ef_construction`); `IVF`; `post_filter`, `pre_filter`, filter-in-traversal; `filtered_comparison`. |
+| `trie.hpp`, `trie.cpp` | `TopKTrie`: every node caches the top-k completions below it, updated bottom-up from the children's caches on any count change; `suggest_uncached` (the naive subtree walk, with nodes visited); `PrefixHashTable` (prefix → top-k, one GET per keystroke); a Zipf query log. |
+| `geohash.hpp`, `geohash.cpp` | `encode`/`encode_trace` (bit interleaving), `decode`/`bbox`, `cell_size_m` (the precision table), `neighbor`/`neighbors` with antimeridian wrap, `cover_circle` (every cell intersecting a circle), `choose_precision` + `nearby_3x3`, `GeohashIndex` (points under 12-char keys in a sorted array, a prefix = a key range), `haversine_m`. |
+| `quadtree.hpp`, `quadtree.cpp` | `QuadTree`: insert with split on overflow, remove, `range_rect`, `range_circle`, best-first `knn` with a priority queue; `clustered_points` (a city with downtowns and suburbs). |
+| `space_curves.hpp`, `space_curves.cpp` | `z_index` (Morton/Z-order: what geohash is) vs `hilbert_index`/`hilbert_xy` (what S2 uses); `ranges_for_rect` (key-range seeks per query); `max_jump` (locality). |
+| `driver_index.hpp`, `driver_index.cpp` | `GridIndex` for moving points: O(1) `update` that only touches cell sets on a cell change, `radius`, ring-search `knn`; `simulate` (drivers moving every 4 s) and `p_cross_formula` (the closed form for cell-change churn). |
+| `search_check.cpp` | 36 checks: every index vs a brute-force scan, formula or invariant, plus six negative controls (local IDF, `shard_size = size`, a stale trie cache, a single-cell geo search, Z-order jumps, deleted docs skewing scores). ~1 s. |
+| `vector_check.cpp` | 15 checks of HNSW, IVF and filtered search against exact k-NN (layer distribution, degree caps, no self-loops with `extend_candidates`, recall vs `ef`, heuristic, `nprobe = nlist`, filters), negative controls: self-loops when a shrink does not exclude the node, one-way links, post-filtering. Under 1 s. |
+| `geo_visual.cpp` | Step-by-step terminal walkthrough: the Eiffel Tower's coordinates become `u09tun` bit by bit, then a 500 m "near me" query over the 3x3 cells, and what a single-cell search misses. |
+| `make_figures.cpp` → `images/` | Draws every figure in this README from the code above (~5 s). |
 
 ### Suggested order
 
 1. Read sections 1–2 (why a database `LIKE` cannot do search; the analyzer).
-2. Run `python search_geo/inverted_index.py` (~10 s): a tiny index of 14 sentences, then a
+2. Run `./run search_geo/inverted_index`: a tiny index of 14 sentences, then a
    20,000-document corpus. Read sections 3–5 with its output next to you; read
-   `inverted_index.py` from `varint_encode` down to `top_k_wand`.
-3. Read section 6 and the `SegmentedIndex` class (numbers: step 5 of the same script).
-4. Read section 7 and run `python search_geo/distributed_search.py` (~10 s): global vs local
+   `inverted_index.hpp` from `varint_encode` down to `top_k_wand`.
+3. Read section 6 and the `SegmentedIndex` class (numbers: step 5 of the same program).
+4. Read section 7 and run `./run search_geo/distributed_search`: global vs local
    IDF, the fan-out tail, term partitioning. Then sections 7.1–7.2 with
-   `python search_geo/aggregations.py` (~3 s): doc values and the `shard_size` error.
-5. Read section 8: multi-stage ranking, then run `python search_geo/vector_search.py` (~20 s)
+   `./run search_geo/aggregations`: doc values and the `shard_size` error.
+5. Read section 8: multi-stage ranking, then run `./run search_geo/vector_search`
    and read sections 8.2–8.5 with its output and `HNSW` open; finish with the indexing
    pipeline (8.6).
-6. Read section 9 and run `python search_geo/trie.py` (~2 s).
-7. Run `python search_geo/search_check.py` and `python search_geo/vector_check.py`:
+6. Read section 9 and run `./run search_geo/trie`.
+7. Run `./run search_geo/search_check` and `./run search_geo/vector_check`:
    everything so far, checked against brute force.
-8. Read sections 10–11, then run `python search_geo/geo_visual.py` and press Enter through the
-   five steps. Run `python search_geo/geohash.py` for the precision table.
-9. Read sections 12–13 with `python search_geo/quadtree.py` and
-   `python search_geo/space_curves.py` (~1 s each).
-10. Read sections 14–15 and run `python search_geo/driver_index.py` (~2 s).
+8. Read sections 10–11, then run `./run search_geo/geo_visual` and press Enter through the
+   five steps. Run `./run search_geo/geohash` for the precision table.
+9. Read sections 12–13 with `./run search_geo/quadtree` and
+   `./run search_geo/space_curves`.
+10. Read sections 14–15 and run `./run search_geo/driver_index`.
 11. Read the case studies and the principal-level lens (sections 16–18), then answer the
     interview questions out loud and do the exercises.
 
-Redraw the pictures with `python search_geo/make_figures.py`. Run everything from the repo
+Every program takes a second or two (`./run` builds it first if needed). Redraw the pictures with
+`./run search_geo/make_figures`. Run everything from the repo
 root; corpora are generated (Zipf pseudo-words) or embedded, nothing is downloaded.
 
 ---
@@ -90,10 +94,10 @@ inverted:  "serv"  -> [(0, [6]), (1, [4]), (3, [4]), (12, [3, 7])]     doc ids +
            "load"  -> [(0, [0]), (2, [7]), (12, [0])]
 ```
 
-(These are real postings: `python search_geo/inverted_index.py` prints them for the 14 sample
+(These are real postings: `./run search_geo/inverted_index` prints them for the 14 sample
 sentences in `SAMPLE_DOCS`.) A query now reads only the postings of its 3–4 terms. A term
-that appears in 0.1% of 100M documents has a 100,000-entry postings list: at ~1 byte per
-entry after compression (section 3) that is 100 KB, read in well under a millisecond from
+that appears in 0.1% of 100M documents has a 100,000-entry postings list: at ~2 bytes per
+entry after compression (section 3) that is 200 KB, read in well under a millisecond from
 RAM. **The query cost now scales with the size of the answer, not with the size of the
 corpus.** Everything else in sections 2–8 refines this: smaller postings, faster
 intersections, better ranking, cheaper updates, and many machines.
@@ -121,21 +125,31 @@ transactionally consistent; a search cluster is a second copy with its own failu
 ## 2. Text analysis: tokenize, normalize, stem
 
 **The problem.** "Servers", "server" and "SERVER" must match; "the" must not match everything;
-"C++" must survive (our toy analyzer fails that one). The index can only match what the analyzer produced: the analyzer *is*
-your recall. It is a chain applied identically at index time and query time:
+"C++" must survive (our toy analyzer fails that one). The index can only match what the analyzer
+produced: the analyzer *is* your **recall** (the share of the right documents that are found;
+**precision** is the share of the found documents that are right). It is a chain applied
+identically at index time and query time:
 
-```python
-# inverted_index.py
-def tokenize(text: str) -> List[str]:
-    words = re.findall(r"[a-z0-9]+", text.lower())
-    return [stem(w) for w in words if w not in STOP_WORDS]
+```cpp
+// inverted_index.hpp, tokenize
+Tokens out;
+std::string word;
+for (const char c : lower(text) + " ") {  // the extra space ends the last word
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+        word += c;
+        continue;
+    }
+    if (!word.empty() && !STOP_WORDS.contains(word)) out.push_back(stem(word));
+    word.clear();
+}
+return out;
 ```
 
-`tokenize('The servers are checking health')` → `['serv', 'check', 'health']`. Our `stem` is a
-ten-suffix stripper you can read (it turns "across" into "acros": stemmers are crude); production engines use Porter/Snowball stemmers or
-lemmatizers per language, ICU segmentation for scripts without spaces (Chinese, Japanese,
-Thai), ASCII folding (`café` → `cafe`), synonyms, and per-field analyzers (never stem an
-`email` field).
+`tokenize("The servers are checking health")` → `['serv', 'check', 'health']`. Our `stem` is a
+ten-suffix stripper you can read (it turns "across" into "acros": stemmers are crude); production
+engines use Porter/Snowball stemmers or lemmatizers per language, ICU segmentation for scripts
+without spaces (Chinese, Japanese, Thai), ASCII folding (`café` → `cafe`), synonyms, and per-field
+analyzers (never stem an `email` field).
 
 | Choice | Gains | Costs | Use when |
 |---|---|---|---|
@@ -151,22 +165,26 @@ Thai), ASCII folding (`café` → `cafe`), synonyms, and per-field analyzers (ne
 ## 3. Postings and compression: delta + varint, bit packing
 
 **The problem.** Postings are the bulk of the index. 20,000 synthetic documents with a Zipf
-vocabulary (`synthetic_corpus` in `inverted_index.py`: 1,350,276 tokens, 5,000 terms,
+vocabulary (`synthetic_corpus` in `inverted_index.hpp`: 1,350,276 tokens, 5,000 terms,
 1,002,364 postings) take 4.01 MB as 32-bit doc ids and **13.44 MB** with term frequencies and
 positions. Scale that to a web index and the postings no longer fit in RAM, and every query
 becomes disk-bound.
 
-**The mechanism.** Postings are sorted, so store **gaps** (deltas) instead of ids: a term in
-half the documents has gaps around 2. Then store each gap in as few bytes as it needs with a
-**varint** (LEB128: 7 data bits per byte, the high bit says "more bytes follow"):
+**The mechanism.** Postings are sorted, so store **gaps** (deltas) instead of ids. A term that is in
+a fraction $q$ of the documents has an average gap of $1/q$: in half of them, gaps around 2. Then
+store each gap in as few bytes as it needs with a **varint** (LEB128: 7 data bits per byte, the high
+bit says "more bytes follow"). For example, 300 is `10 0101100` in binary and becomes the two bytes
+`AC 02`: the low 7 bits with the high bit set, then the rest.
 
-```python
-# inverted_index.py
-def varint_encode(n: int, out: bytearray) -> None:
-    while n >= 0x80:
-        out.append((n & 0x7F) | 0x80)
-        n >>= 7
-    out.append(n)
+```cpp
+// inverted_index.hpp
+void varint_encode(u64 n, Bytes& out) {
+    while (n >= 0x80) {
+        out.push_back(static_cast<u8>((n & 0x7F) | 0x80));
+        n >>= 7;
+    }
+    out.push_back(static_cast<u8>(n));
+}
 ```
 
 Varint has a floor: a gap of 1 still costs 8 bits. **Frame-of-reference bit packing** removes
@@ -175,13 +193,15 @@ $b$ bits each (`block_packed_bytes`). This is the idea behind Lucene's postings 
 of 128 packed integers since Lucene 4.1) and PForDelta, which additionally stores the few
 outliers of a block as exceptions so one huge gap does not inflate the width of all 128.
 
-Measured on the 20,000-document corpus (`python search_geo/inverted_index.py`):
+Measured on the 20,000-document corpus (`./run search_geo/inverted_index`):
 
 | Encoding | Doc ids only | ids + tf + positions |
 |---|---|---|
 | raw 32-bit integers | 4.01 MB (32 bits/posting) | 13.44 MB |
 | delta + varint | 1.19 MB (**3.37x**, 9.5 bits/posting) | 3.57 MB (**3.76x**) |
 | delta + 128-block bit packing | 0.92 MB (**4.35x**) | — |
+
+The **document frequency** of a term, **df**, is the number of documents that contain it:
 
 | Term (rank by df) | df | varint bits/id | bit-packed bits/id |
 |---|---|---|---|
@@ -190,16 +210,24 @@ Measured on the 20,000-document corpus (`python search_geo/inverted_index.py`):
 | rank 100 | 1,455 | 8.00 | 6.63 |
 | rank 1,000 | 148 | 11.35 | 9.84 |
 
-![Postings compression](images/postings_compression.png)
+![Postings compression](images/postings_compression.svg)
 
-**What to look at:** left, each dot is one term. The black line at 32 bits is what you pay
-without compression. Varint (blue) bottoms out at exactly 8 bits for every term with
-df above ~500: its one-byte floor. Bit packing (orange) keeps falling to under 2 bits for the
-most common term, and hugs the dashed line, the **entropy of random gaps**
-$H(q)/q$ with $q = df/N$, the best any coder can do if documents containing the term are
-spread at random: for $q = 0.5$ it is 2 bits, for $q = 0.001$ about 11.4 bits
-($\log_2(1/q) + \log_2 e$). Right, whole-index totals: compression shrinks the index 3.4–4.4x,
-which is the difference between "fits in RAM" and "doesn't".
+**What to look at:** left, each dot is one term. The black line at 32 bits is what you pay without
+compression. Varint (blue) flattens out at 8 bits for terms with df above ~1,000: its one-byte
+floor. Bit packing (orange) keeps falling, to under 2 bits for the most common term. The dashed
+line is the **entropy of random gaps**, $H(q)/q$ with $q = df/N$ ($N$ = number of documents): the
+fewest bits any coder can average if the documents containing the term are spread at random. Right,
+whole-index totals: compression shrinks the index 3.4–4.4x, which is the difference between "fits
+in RAM" and "doesn't".
+
+Where the dashed line comes from: $H(q) = -q \log_2 q - (1-q) \log_2 (1-q)$ is the cost in bits of
+one yes/no answer to "does this document contain the term?". It is 1 bit for a fair coin
+($q = 0.5$) and close to 0 when the answer is almost always the same. Each posting pays for $1/q$
+such answers, one per document since the previous posting. For $q = 0.5$ that is 2 bits. For
+$q = 0.001$ it is about 11.4 bits: $\log_2(1/q) = 10$ to write the gap, plus $\log_2 e = 1.4$,
+because for small $q$ the second half of $H(q)$ is about $q \log_2 e$. For common terms bit packing
+stays 1.3 to 1.7 bits above the line (1.75 instead of 0.08 bits at rank 1, 9.84 instead of 8.52 at
+rank 1,000), because every block pays the width of its largest gap for all 128.
 
 **Beyond bytes, decoding speed is query latency:** Google's "group varint" (one length tag
 per four integers, Jeff Dean's WSDM 2009 keynote) and SIMD bit-unpacking (Lemire & Boytsov,
@@ -212,14 +240,23 @@ write-heavy structures (the in-memory buffer of section 6) stay simple and uncom
 "wireless" is in 148 documents and "headphones" in 9,918, a two-pointer merge walks both
 lists: ~10,000 steps to find 84 matches. Most of that walking is wasted on the long list.
 
-**The mechanism.** Three intersection algorithms, all in `inverted_index.py`, all checked
-equal to Python's set intersection over 300 random pairs:
+**The mechanism.** Three intersection algorithms, all in `inverted_index.hpp`, all checked
+against `std::set_intersection` on 300 random pairs ($m$ and $n$ are the lengths of the short and the
+long list):
 
 | Algorithm | How | Steps, rare (148) AND common (9,918) | Best when |
 |---|---|---|---|
 | `intersect_linear` | two pointers, advance the smaller | 9,977 | lists of similar length |
 | `intersect_skips` | every $\sqrt{n}$ entries a skip pointer; jump whole blocks that end below the target | 5,763 | on-disk postings read block by block |
-| `intersect_gallop` | for each id of the short list, exponential then binary search in the long one: $O(m \log(n/m))$ | **1,347** | very different lengths (the common case) |
+| `intersect_gallop` | for each id of the short list, exponential then binary search in the long one: $O(m \log(n/m))$ | **1,714** | very different lengths (the common case) |
+
+- **Why $\sqrt{n}$?** With a skip pointer every $s$ entries, reaching one target takes at most $n/s$
+  jumps and then $s$ single steps. The sum $n/s + s$ is smallest at $s = \sqrt{n}$: for $n = 9{,}918$
+  about 100 + 100 instead of 9,918.
+- **Why $m \log(n/m)$?** Each search starts where the last one ended, so each of the 148 ids has only
+  about 9,918 / 148 = 67 entries to look through. Doubling the stride (1, 2, 4, ..., 64) passes the id
+  in about 6 steps, and halving that window finds its place in about 6 more. 12 steps for each of 148
+  ids is about 1,800, close to the 1,714 measured.
 
 Two rules make real engines fast: **intersect the rarest lists first** (`boolean()` sorts the
 `must` lists by length) and **skip, don't scan** (Lucene's multi-level skip data makes
@@ -233,12 +270,19 @@ every document").
 **Phrase queries** need positions. `"load balancer"` = documents containing both terms, where
 some position $p$ of `load` has $p+1$ in the positions of `balanc`:
 
-```python
-# inverted_index.py, InvertedIndex.phrase
-for doc in self.boolean(must=terms):
-    pos_sets = [set(self._positions_of(t, doc)) for t in terms]
-    if any(all(p + i in pos_sets[i] for i in range(1, len(terms))) for p in pos_sets[0]):
-        out.append(doc)
+```cpp
+// inverted_index.hpp, InvertedIndex::phrase
+for (const int doc : boolean(terms)) {
+    const auto follows = [&](int start) {  // is term i at position start + i, for every i?
+        for (std::size_t i = 1; i < terms.size(); ++i) {
+            const std::vector<int>& at = *positions_in(terms[i], doc);
+            if (!std::binary_search(at.begin(), at.end(), start + static_cast<int>(i))) return false;
+        }
+        return true;
+    };
+    const std::vector<int>& starts = *positions_in(terms[0], doc);
+    if (std::any_of(starts.begin(), starts.end(), follows)) out.push_back(doc);
+}
 ```
 
 On the sample documents, `phrase 'load balancer'` → `[0, 12]` and `phrase 'balancer load'` →
@@ -254,11 +298,18 @@ fields never phrase-queried (ids, tags); Elasticsearch sets this per field.
 at ten. You need a score that puts the right ten first, and an algorithm that finds those ten
 without fully scoring millions.
 
-**TF-IDF** (tf x $\log(N/df)$) has two flaws visible in the figure below: repeating a word 20
-times scores 20x (spam wins), and long documents match more just by being long.
+**TF-IDF** scores each query term as tf x idf. The **term frequency** tf is how often the term
+occurs in the document. The **inverse document frequency** idf $= \log(N/df)$ is large for a term
+that few of the $N$ documents contain. It has two flaws visible in the figure below: repeating a
+word 20 times scores 20x (spam wins), and long documents match more just by being long.
 
-**BM25** (Robertson et al., the default in Lucene since 6.0 and in Elasticsearch since 5.0)
-fixes both:
+**BM25** (Robertson et al., the default in Lucene since 6.0 and in Elasticsearch since 5.0) fixes
+both: the tf part levels off, and a long document needs more occurrences for the same points.
+Numbers first, for a term that 2 of 14 documents contain, in a document of average length, with the
+usual settings $k_1 = 1.2$ and $b = 0.75$. The idf is $\ln(1 + 12.5/2.5) = 1.79$. The tf part is
+$2.2 \cdot tf / (tf + 1.2)$: 1 for one occurrence, 1.38 for two, 2.08 for twenty. So the term adds
+1.79, 2.46 or 3.72 points, and twenty repetitions are worth twice as much as one, not 20 times. In
+general:
 
 ```math
 \text{score}(q, d) = \sum_{t \in q} \text{idf}(t) \cdot \frac{tf_{t,d} \cdot (k_1 + 1)}{tf_{t,d} + k_1 \cdot \left(1 - b + b \cdot \frac{|d|}{\text{avgdl}}\right)}
@@ -266,11 +317,17 @@ fixes both:
 \text{idf}(t) = \ln\left(1 + \frac{N - df_t + 0.5}{df_t + 0.5}\right)
 ```
 
-```python
-# inverted_index.py
-def bm25_term(tf, df, dl, avgdl, n_docs, k1=K1, b=B):
-    norm = k1 * (1.0 - b + b * dl / avgdl)
-    return bm25_idf(df, n_docs) * tf * (k1 + 1.0) / (tf + norm)
+Here $tf_{t,d}$ is how often term $t$ occurs in document $d$, $\lvert d \rvert$ the length of $d$
+in terms (`dl` in the code), avgdl the average length, $N$ the number of documents and $df_t$ how
+many of them contain $t$. In the idf, the two 0.5 keep the fraction finite when df is 0, and the 1
+keeps the idf positive even for a term that every document contains.
+
+```cpp
+// inverted_index.hpp
+double bm25_term(int tf, int df, int dl, double avgdl, int n_docs, double k1 = K1, double b = B) {
+    const double norm = k1 * (1.0 - b + b * dl / avgdl);
+    return bm25_idf(df, n_docs) * tf * (k1 + 1.0) / (tf + norm);
+}
 ```
 
 **Worked example** (the 14 sample documents, query `inverted index search` → terms
@@ -282,43 +339,50 @@ an inverted index of every term") has 7 terms, each query term once:
 - idf(invert) = idf(search) $= \ln(1 + 12.5/2.5) = \ln 6 = 1.792$ (df = 2);
   idf(index) $= \ln(1 + 11.5/3.5) = 1.455$ (df = 3)
 - score $= 1.016 \cdot (1.792 + 1.455 + 1.792) = 5.121$, which is exactly what
-  `small.top_k(q, 3)` prints: `[(4, 5.121), (5, 3.3), (13, 1.723)]`.
+  `./run search_geo/inverted_index` prints for this query: `[(4, 5.121), (5, 3.3), (13, 1.723)]`.
 
-![BM25 shape](images/bm25_shape.png)
+![BM25 shape](images/bm25_shape.svg)
 
-**What to look at:** left, TF-IDF grows linearly with tf (20 repetitions = 20x the score)
-while BM25 saturates at $\text{idf} \cdot (k_1+1)$: with the default $k_1 = 1.2$ the 20th
-occurrence adds almost nothing, and most of the gain is in the first 2–3. $k_1$ is the
-"how much does repetition matter" knob. Right, the length norm at tf = 3: with $b = 0$ length
-is ignored; with the default $b = 0.75$ a document 5x longer than average scores 46% less
-than an average-length one (3.90 vs 7.24), and a very short one 24% more (8.96 at 0.1x). Short fields (titles) want small $b$; long bodies
-want large $b$.
+**What to look at:** left, TF-IDF grows linearly with tf (20 repetitions = 20x the score) while
+BM25 saturates at $\text{idf} \cdot (k_1+1)$ (dotted), because $tf/(tf + 1.2)$ goes 0.45, 0.63,
+..., 0.94 at tf = 1, 2, 20 and never passes 1. With the default $k_1 = 1.2$ the 20th occurrence
+adds almost nothing, and most of the gain is in the first 2–3. $k_1$ is the "how much does
+repetition matter" knob. Right, the length norm at tf = 3: with $b = 0$ length is ignored; with the
+default $b = 0.75$ a document 5x longer than average scores 46% less than an average-length one
+(3.90 vs 7.24), and a very short one 24% more (8.96 at 0.1x). Short fields (titles) want small $b$;
+long bodies want large $b$.
 
 **Top-k with a heap.** `top_k` accumulates scores term-at-a-time, then keeps the best $k$ in a
-size-$k$ min-heap: $O(M \log k)$ instead of sorting all $M$ matches. The key `(score, -doc)`
-breaks ties by doc id; that total order lets the check match a brute-force sort exactly and
-makes the distributed merge (section 7) reproducible.
+min-heap of size $k$ (`TopK`): $O(M \log k)$ instead of sorting all $M$ matches. The root of the
+heap is the worst of the best, the one a new hit has to beat. Equal scores are ordered by doc id
+(`Better`); that total order lets the check match a brute-force sort exactly and makes the
+distributed merge (section 7) reproducible.
 
 **WAND: don't score what cannot win.** Each term has an upper bound on its contribution
 (BM25 with the term's max tf and the shortest document containing it; Lucene stores such
 "impacts" per block of postings). Walk documents in id order with one cursor per term:
 
-```python
-# inverted_index.py, top_k_wand (one iteration)
-cursors.sort(key=lambda c: c[0][c[1]])              # by current doc id
-theta = heap[0][0] if len(heap) == k else -1.0       # the score to beat
-acc, pivot = 0.0, -1
-for i, c in enumerate(cursors):
-    acc += c[2]                                      # sum of upper bounds
-    if acc >= theta - 1e-9:
-        pivot = i
-        break
+```cpp
+// inverted_index.hpp, top_k_wand (one turn of the loop)
+std::stable_sort(cursors.begin(), cursors.end(),
+                 [](const Cursor& a, const Cursor& b) { return a.doc() < b.doc(); });
+const double theta = best.threshold();  // the score to beat
+double sum = 0;
+std::size_t pivot = 0;
+for (; pivot < cursors.size(); ++pivot) {
+    sum += cursors[pivot].bound;
+    if (sum >= theta - 1e-9) break;  // slack: sums in another order round differently
+}
 ```
 
-No document before the pivot document can beat $\theta$ (only the cursors before the pivot
-point at it, and their bounds sum below $\theta$), so those cursors jump straight to it.
+For example, take three cursors with bounds 2, 3 and 4, sorted by their current document, and
+$\theta = 4.5$. The first bound alone gives 2: too little. The first two give 2 + 3 = 5: enough, so
+the second cursor is the pivot. No document before the pivot document can beat $\theta$ (only the
+cursors before the pivot point at it, and their bounds sum below $\theta$), so those cursors jump
+straight to it.
+
 Measured: on 50 two-term queries (one common, one rarer term) over the 20,000-document corpus,
-WAND fully scored **13.4%** of the 341,553 matching documents (`inverted_index.py` step 4); on
+WAND fully scored **13.4%** of the 341,553 matching documents (`inverted_index.cpp` step 4); on
 the check's random 1–4 term queries, 57%. The more skewed the term weights, the more it
 skips. Lucene 8 (2019) shipped **block-max WAND** (Ding & Suel, 2011: an upper bound per
 block of 128 postings, not per term) and Elasticsearch 7 stopped counting all hits by
@@ -353,14 +417,15 @@ flowchart LR
   an fsync; Elasticsearch does it every second by default (`refresh_interval`). Durability
   comes from the translog, not the refresh.
 - **Deletes are tombstones** in a per-segment bitmap; an **update = delete + add**
-  (`SegmentedIndex.add`).
+  (`SegmentedIndex::add`).
 - **Merges** rewrite segments into one, dropping deleted docs (`merge_segments`); Lucene's
   default `TieredMergePolicy` merges similar sizes, like size-tiered compaction.
 
-Measured (`inverted_index.py` step 5): 3,000 adds with a refresh every 200 docs, then 300
-updates, end in **4 segments** after **4 merges that rewrote 3,240 documents** (write
-amplification > 1 even at this toy scale). Before the final merge, 240 tombstoned documents
-still sit inside segments and BM25 uses $N = 3{,}240$ instead of 3,000.
+Measured (`inverted_index.cpp` step 5): 3,000 adds with a refresh every 200 docs, then 300 updates,
+end in **4 segments** after **4 merges that rewrote 3,240 documents**. So each document was written
+$(3{,}300 + 3{,}240) / 3{,}300 = 2.0$ times: a write amplification of 2 even at this toy scale.
+Before the final merge, 240 tombstoned documents still sit inside segments and BM25 uses
+$N = 3{,}240$ instead of 3,000.
 
 **The scoring surprise.** Deleted documents stay in the postings until merged, so they still
 count in $df$ and $N$. In the check (1,500 random adds, updates and deletes, 82 tombstones in 3
@@ -394,23 +459,26 @@ touches 3 and ships ~1 KB of compressed postings (dfs 62, 4,481 and 907 → 990 
 **Scatter-gather and the top-k merge.** The coordinator sends the query to every shard; each
 returns its local top $k$; the coordinator merges:
 
-```python
-# distributed_search.py
-def merge_top_k(lists, k):
-    merged = heapq.merge(*lists, key=lambda h: (-h[1], h[0]))
-    return [h for _, h in zip(range(k), merged)]
+```cpp
+// distributed_search.hpp, merge_top_k: the heap holds the best unread hit of every shard
+while (!heads.empty() && std::ssize(out) < k) {
+    const Head best = heads.top();
+    heads.pop();
+    out.push_back(hit(best));
+    if (best.at + 1 < lists[best.list].size()) heads.push({best.list, best.at + 1});
+}
 ```
 
 Why $k$ per shard is enough: if a document is in the global top $k$, at most $k-1$ documents
 anywhere beat it, so at most $k-1$ on its own shard do: it is in its shard's top $k$. **Deep
-pagination breaks this economy:** page 1,000 (`from=10000, size=10`) makes every shard return
+pagination breaks this economy:** page 1,001 (`from=10000, size=10`) makes every shard return
 10,010 hits, and on 20 shards the coordinator sorts 200,200 to return 10. That is why
 Elasticsearch caps `from + size` at 10,000 by default (`index.max_result_window`) and offers
 `search_after` (a cursor: "the 10 after this sort key").
 
 **Global vs local IDF.** Each shard computes BM25 with its own $N$, avgdl and $df$, so
 scores from different shards are not comparable. Measured on 8 shards of an 8,000-document
-corpus (200 queries, `distributed_search.py`):
+corpus (200 queries, `./run search_geo/distributed_search`):
 
 | Routing | Global stats (a "DFS" round trip first) | Local stats: identical top-10 | Local stats: mean overlap@10 |
 |---|---|---|---|
@@ -425,7 +493,8 @@ random routing and millions of documents per shard local statistics converge, so
 is fine for large indexes and wrong for small or custom-routed ones.
 
 **The fan-out tail.** A scatter-gather query is as slow as its slowest shard. If each shard
-call is slow with probability $p$, a query over $S$ shards is slow with probability
+call is slow with probability $p$, independently of the others, all $S$ of them are fast with
+probability $(1 - p)^S$. So a query over $S$ shards is slow with probability
 
 ```math
 P(\text{query slow}) = 1 - (1 - p)^{S} \qquad p = 1\%,\ S = 100:\ 1 - 0.99^{100} = 63\%
@@ -441,14 +510,18 @@ hiccup (a GC pause, a merge, a cold page):
 | 64 | 22.8 ms | 160.0 ms | 0.468 / 0.474 | 39.1 ms | 1.3% |
 | 256 | **133.9 ms** | 163.0 ms | 0.917 / 0.924 | 97.3 ms | 1.3% |
 
-![Scatter-gather tail latency](images/scatter_gather_tail.png)
+![Scatter-gather tail latency](images/scatter_gather_tail.svg)
 
 **What to look at:** left, p99 jumps to the hiccup level at 2 shards, and at 128–256 shards
-even the **median** query hits a hiccup. Hedging (re-send to another replica after 20 ms, take
+even the **median** query hits a hiccup: $0.99^{69} = 0.5$, so from 69 shards on more than half of all
+queries contain a slow call. Hedging (re-send to another replica after 20 ms, take
 the first reply) cuts p99 from ~156 to ~35 ms at 16 shards for 1.3% extra requests, because both
-copies are slow with probability $p^2 = 10^{-4}$; at 256 shards $256 \cdot 10^{-4} \approx 2.5\%$
-of queries still see a double hiccup, more than p99 tolerates. (At 1 shard, p99 sits exactly on
-the 1% boundary.) Right, formula vs simulation. See Dean & Barroso's "The Tail at Scale", and
+copies are slow with probability only $p^2 = 10^{-4}$, as long as the two are slow for unrelated
+reasons (in an overload they are not: see interview question 13). At 256 shards still about
+$256 \cdot 10^{-4} = 0.026$, or 2.6%, of queries see a double hiccup, more than p99 tolerates. (At 1
+shard 1% of the calls are slow, so p99 sits between the slowest fast call and the fastest slow
+one and jumps from run to run: 74 ms in the table, 24 ms in the figure.) Right, formula vs
+simulation. See Dean & Barroso's "The Tail at Scale", and
 [`../estimation/`](../estimation/) and [`../reliability/`](../reliability/).
 
 **Replicas** give read throughput, availability, and the second copy that hedging needs.
@@ -526,13 +599,16 @@ field's sorted dictionary, written per segment and read through the page cache (
 for Elasticsearch `keyword` and numeric fields; analyzed `text` needs on-heap `fielddata`,
 off by default). A facet is one pass over the matching doc ids:
 
-```python
-# aggregations.py, DocValues.facet_counts
-counts = Counter(self.ords[d] for d in doc_ids)
-return Counter({self.terms[o]: c for o, c in counts.items()})
+```cpp
+// aggregations.hpp, DocValues::facet_counts
+std::vector<i64> count(terms.size());
+for (const int doc : matching) ++count[ords[doc]];  // small integers, no strings
+Counts out;
+for (std::size_t o = 0; o < terms.size(); ++o)
+    if (count[o]) out[terms[o]] = count[o];
 ```
 
-`python search_geo/aggregations.py`: 200,000 products and 4,998 distinct brands cost **13 bits
+`./run search_geo/aggregations`: 200,000 products and 4,998 distinct brands cost **13 bits
 per document** (370 KB, dictionary included) instead of 1,800 KB of raw strings. The same
 column serves sorting by a field and returning field values for the top hits.
 
@@ -582,25 +658,32 @@ flowchart LR
     B --> U["Top 10 to the user"]
 ```
 
-- **Lexical retrieval** (this module) matches words; **semantic retrieval** embeds queries
-  and documents with a *two-tower* model (query and document towers trained so relevant pairs
-  have a high dot product; YouTube's 2016 recommender paper is the classic candidate
-  generation + ranking split) and finds nearest vectors with an approximate nearest-neighbour
-  index (HNSW, IVF-PQ). Many systems run both and fuse the lists (reciprocal rank fusion).
+- **Lexical retrieval** (this module) matches words; **semantic retrieval** embeds queries and
+  documents with a *two-tower* model (query and document towers trained so relevant pairs have a
+  high dot product: multiply number by number and add, (1, 2) · (3, 4) = 3 + 8 = 11; YouTube's 2016
+  recommender paper is the classic candidate generation + ranking split) and finds nearest vectors
+  with an approximate nearest-neighbour index (HNSW, IVF-PQ). Many systems run both and fuse the
+  lists (reciprocal rank fusion: a document's score is the sum of 1/(60 + its rank) over the
+  lists).
 - **Features** for later stages (per-field BM25, freshness, popularity, CTR, distance,
   personalization) are often the real latency cost, hence the shrinking candidate counts.
 
 ### 8.2 Vector search: why exact k-NN does not scale
 
-**The problem.** Semantic retrieval, image search, recommendations and RAG all ask "the $k$
-vectors closest to this one". A 768-dimension float32 embedding is 3 KB, so 100 million
-documents are ~300 GB of raw vectors; an exact scan reads all of it per query, about 3 s at a
-server's ~100 GB/s of memory bandwidth, and in high dimensions space partitioning (k-d trees)
-degrades to a scan. **Approximate nearest-neighbour (ANN)** indexes trade a little *recall*
-(the fraction of the true $k$ nearest returned) for orders of magnitude fewer distance
-computations. `vector_search.py` builds the two dominant families, graphs (HNSW) and clustering
-(IVF), on 3,000 vectors of 32 dimensions from 24 overlapping Gaussian clusters, and counts
-cost in distance computations (deterministic; wall-clock is proportional).
+**The problem.** Semantic retrieval, image search, recommendations and RAG all ask "the $k$ vectors
+closest to this one". A *vector* here is a list of numbers that a model computes from a text or an
+image (its *embedding*), such that similar things get nearby lists; its *dimension* is how many
+numbers it has. Distance is Pythagoras: from (0, 0) to (3, 4) it is $\sqrt{3^2 + 4^2} = 5$, and in
+768 dimensions you add 768 squared differences instead of two. A 768-dimension float32 embedding is
+3 KB, so 100 million documents are ~300 GB of raw vectors; an exact scan reads all of it per query,
+about 3 s at a server's ~100 GB/s of memory bandwidth, and in high dimensions space partitioning
+(k-d trees) degrades to a scan: a box half as wide in each of 32 dimensions holds only $2^{-32}$ of
+the space, so a neighbourhood with enough points in it touches almost every cell. **Approximate
+nearest-neighbour (ANN)** indexes trade a little *recall* (the fraction of the true $k$ nearest
+returned) for orders of magnitude fewer distance computations. `vector_search.hpp` builds the two
+dominant families, graphs (HNSW) and clustering (IVF), on 3,000 vectors of 32 dimensions from 24
+overlapping Gaussian clusters, and counts cost in distance computations (deterministic; wall-clock
+is proportional).
 
 ### 8.3 HNSW: a navigable small-world graph with a skip-list hierarchy
 
@@ -614,9 +697,12 @@ l = \left\lfloor -\ln(U) \cdot m_L \right\rfloor, \quad U \sim \text{Uniform}(0,
 \quad\Longrightarrow\quad P(\text{level} \ge l) = e^{-l/m_L} = M^{-l}
 ```
 
-so each layer holds ~1/M of the one below: sparse upper layers with long links cross the space
-in a few hops, dense lower layers refine. Measured with $M = 8$ on 3,000 vectors: **2,624 /
-333 / 38 / 5** nodes have top layer 0 / 1 / 2 / 3, against 2,625 / 328 / 41 / 5 expected.
+The last step in words: a level of $l$ or more needs $-\ln(U) \cdot m_L \ge l$, that is
+$U \le e^{-l/m_L}$, and a uniform number is below $x$ with probability $x$. So each layer holds
+~1/M of the one below: sparse upper layers with long links cross the space in a few hops, dense
+lower layers refine. Measured with $M = 8$ on 3,000 vectors: **2,624 / 333 / 38 / 5** nodes have
+top layer 0 / 1 / 2 / 3, against 2,625 / 328 / 41 / 5 expected ($3000 \cdot (8^{-l} - 8^{-(l+1)})$:
+those that reach layer $l$ but not the next).
 
 ```mermaid
 flowchart TD
@@ -630,22 +716,24 @@ flowchart TD
 of the best `ef` found, and stops when the closest unexpanded candidate is farther than the
 worst of those `ef`: nothing reachable through it can improve the answer.
 
-```python
-# vector_search.py, HNSW.search_layer
-while candidates:
-    d_c, c = heapq.heappop(candidates)
-    if len(found) >= ef and d_c > -found[0][0]:      # found: max-heap of the best ef
-        break
-    for e in self.links[c][layer]:
-        if e in visited:
-            continue
-        visited.add(e)
-        d_e = self._dist(q, self.vectors[e])
-        if len(found) < ef or d_e < -found[0][0]:
-            heapq.heappush(candidates, (d_e, e))
-            heapq.heappush(found, (-d_e, e))         # (with a filter: only allowed nodes)
-            if len(found) > ef:
-                heapq.heappop(found)
+```cpp
+// vector_search.hpp, HNSW::search_layer
+while (!candidates.empty()) {
+    const Near c = candidates.top();  // the closest node not expanded yet
+    candidates.pop();
+    if (std::ssize(found) >= ef && c.distance > found.top().distance) break;  // top(): the worst kept
+    for (const int e : links[c.id][layer]) {
+        if (visited[e]) continue;
+        visited[e] = true;
+        const Near next{dist(q, vectors[e]), e};
+        if (std::ssize(found) < ef || next.distance < found.top().distance) {
+            candidates.push(next);
+            if (allowed && !allowed(e)) continue;  // with a filter: only allowed nodes
+            found.push(next);
+            if (std::ssize(found) > ef) found.pop();
+        }
+    }
+}
 ```
 
 **Insert** (Algorithm 1): draw $l$; descend greedily (ef = 1) through the layers above $l$; on
@@ -655,23 +743,23 @@ $M_{max}$ ($M$ above layer 0, $M_{max0} = 2M$ on it, the paper's recommendation)
 not simply the closest (Algorithm 3) but chosen by the **heuristic** of Algorithm 4: closest
 first, keeping a candidate only if it is closer to the new node than to every neighbour kept:
 
-```python
-# vector_search.py, HNSW.select_neighbors (heuristic)
-while work and len(kept) < m:
-    d_e, e = heapq.heappop(work)                     # closest remaining candidate
-    v = self.vectors[e]
-    if all(d_e < self._dist(v, self.vectors[r]) for _, r in kept):
-        kept.append((d_e, e))       # a new direction
-    else:
-        discarded.append((d_e, e))  # reachable through a kept neighbour: skip it
+```cpp
+// vector_search.hpp, HNSW::select_neighbors (heuristic)
+for (const Near& c : work) {  // closest first
+    if (std::ssize(kept) == m) break;
+    const bool new_direction = std::all_of(kept.begin(), kept.end(), [&](const Near& r) {
+        return c.distance < dist(vectors[c.id], vectors[r.id]);
+    });
+    (new_direction ? kept : discarded).push_back(c);  // discarded: reachable through a kept neighbour
+}
 ```
 
 Without it, a node at the edge of a dense cluster spends all $M$ links inside it and the graph
 breaks into islands. (The paper's optional `extend_candidates` and `keep_pruned` flags are
 implemented, both off, as in hnswlib; shrinking node $i$ with `extend_candidates` must pass
-`exclude=i`, since $i$ is its neighbours' neighbour: without it the check counts 218 self-loops
+$i$ as `exclude`, since $i$ is its neighbours' neighbour: without it the check counts 218 self-loops
 on 500 vectors.) Measured by
-`python search_geo/vector_search.py` (200 queries; brute force costs 3,000 distances):
+`./run search_geo/vector_search` (200 queries; brute force costs 3,000 distances):
 
 | `ef` (search beam) | 10 | 20 | 40 | 80 | 160 |
 |---|---|---|---|---|---|
@@ -686,14 +774,15 @@ on 500 vectors.) Measured by
 | same, on 50 *tight* clusters: heuristic vs M closest | **1.000 vs 0.778** | 182 vs 135 | |
 | $M = 8$, links in one direction only (negative control) | **0.000** | 3 | |
 
-The heuristic matters most on clustered data, exactly the paper's claim. One-directional links
-are useless: every link points to an *earlier-inserted* node, so **every node inserted after the
-entry point is unreachable**. The entry point is the highest-level node, not necessarily an old
-one (here node 33, top layer 3), and the 33 older nodes were linked by equally crippled inserts:
-2 nodes are reachable on layer 0, hence ~3 distance computations and recall 0. Vectors are 384 KB of the 525 KB; at 768 dimensions and $M = 16$ the
-links are ~128 bytes next to a 3 KB vector: **HNSW's memory is the vectors**, all in RAM.
+The heuristic matters most on clustered data, exactly the paper's claim. One-directional links are
+useless: every link points to an *earlier-inserted* node, so **every node inserted after the entry
+point is unreachable**. The entry point is the highest-level node, not necessarily an old one (here
+node 33, top layer 3), and the 33 older nodes were linked by equally crippled inserts: 2 nodes are
+reachable on layer 0, hence ~3 distance computations and recall 0. Vectors are 384 KB of the 525
+KB; at 768 dimensions and $M = 16$ the links are ~128 bytes next to a 3 KB vector: **HNSW's memory
+is the vectors**, all in RAM.
 
-![ANN recall vs cost, and filtered search](images/vector_search.png)
+![ANN recall vs cost, and filtered search](images/vector_search.svg)
 
 **What to look at:** left, every point is (cost, recall) for one knob setting; up and to the
 left is better, and the dotted line is brute force at 3,000. HNSW with $M = 8$ reaches 0.95
@@ -714,16 +803,20 @@ scan in milliseconds, exactly), or mostly highly selective filters (section 8.5)
 ### 8.4 IVF and product quantization
 
 **IVF** (inverted file) is the clustering alternative, the geohash idea of section 11 in high
-dimensions: k-means into `nlist` centroids, each vector stored in its nearest centroid's list,
-and a query scans only the `nprobe` closest lists. Neighbours across a cell border are missed
-at `nprobe = 1`, exactly like a single-cell geohash search:
+dimensions. **k-means** finds `nlist` centres (centroids) by repeating two steps: give each vector
+to its nearest centre, then move each centre to the average of its vectors. Each vector is stored
+in its nearest centroid's list, and a query scans only the `nprobe` closest lists. Neighbours
+across a cell border are missed at `nprobe = 1`, exactly like a single-cell geohash search:
 
 | nprobe (of nlist = 54 ≈ √n) | 1 | 2 | 4 | 8 | 16 | 54 |
 |---|---|---|---|---|---|---|
 | recall@10 | 0.506 | 0.682 | 0.807 | 0.898 | 0.962 | **1.000** |
 | distance computations | 125 | 171 | 266 | 472 | 887 | 3,054 |
 
-`nprobe = nlist` equals brute force exactly (the check verifies it); the FAISS guidelines size
+`nprobe = nlist` equals brute force exactly (the check verifies it). Why nlist ≈ √n: a query computes
+one distance per centroid and then scans nprobe lists of about n/nlist vectors, together
+nlist + nprobe · n/nlist (54 + 56 = 110 for nprobe = 1; 125 measured, because big lists also attract
+more queries). That sum is smallest at nlist = √(nprobe · n). The FAISS guidelines size
 `nlist` around $C\sqrt{n}$ (4√n to 16√n below a million vectors). IVF costs more distance
 computations than HNSW at equal recall, but builds fast, deletes easily and composes with
 **product quantization**: cut each vector into, say, 64 sub-vectors, store each as the one-byte
@@ -739,7 +832,7 @@ billion-vector indexes fit in RAM (case study 16.8).
 | Strategy | How | Recall | Cost |
 |---|---|---|---|
 | **Post-filter** | ANN top `ef`, then drop what fails the filter | collapses as the filter narrows: fewer than $k$ hits | one unfiltered search |
-| **Filter during traversal** | walk every node, but only allowed ones enter the result beam | high | grows as the filter narrows (~ef/selectivity nodes) |
+| **Filter during traversal** | walk every node, but only allowed ones enter the result beam | high | grows as the filter narrows (~ef/selectivity nodes: to collect 40 allowed ones when 1 in 10 is allowed you walk past about 400) |
 | **Pre-filter + exact scan** | allowed ids from an inverted index or bitmap, exact distances | exact | selectivity x n distances |
 
 Measured (`filtered_comparison`, filter `tag < s`, $k = 10$, ef = 40, 3,000 vectors):
@@ -750,21 +843,21 @@ Measured (`filtered_comparison`, filter `tag < s`, $k = 10$, ef = 40, 3,000 vect
 | 10% | **3.8**, 0.380 | 1.000, 1,890 | 277 |
 | 2% | **0.5**, 0.049 | 1.000, 3,005 | 56 |
 
-At 10% post-filtering returns 3.8 hits for a `LIMIT 10`, exactly pgvector's documented
-arithmetic (10% of `ef_search = 40` is 4 rows; pgvector 0.8 added iterative index scans for
-it). Filtering during traversal keeps recall at 1.0 but at 2% visits the whole graph: 3,005
-distances, more than brute force and ~54x more than scanning the 56 allowed vectors. In the
-figure's middle panel post-filter recall and hits (orange) fall with selectivity while
-in-traversal recall (blue) stays flat; in the right panel the two cost curves cross near 30%
-at this tiny $n$. Traversal cost grows roughly like $1/s$ and the scan like $s \cdot n$, so at
-$10^8$ vectors the crossover moves to far smaller selectivities, but it always exists. Engines
-therefore *plan* per query: Lucene's filtered kNN query searches exactly when the filter
-matches fewer than $k$ documents or the graph search visits too many vectors; Weaviate
-switches to a flat search below a configurable filter size. Two more traps: a filter
-**correlated** with the query (allowed vectors far away) makes the traversal wander, which
-ACORN (Patel et al., SIGMOD 2024) addresses with denser graphs whose filtered subgraphs stay
-navigable; and **multi-tenant** filters are usually better served by a partition or index per
-tenant than by a filter at all.
+At 10% post-filtering returns 3.8 hits for a `LIMIT 10`, exactly pgvector's documented arithmetic
+(10% of `ef_search = 40` is 4 rows; pgvector 0.8 added iterative index scans for it). Filtering
+during traversal keeps recall at 1.0 but at 2% visits the whole graph: 3,005 distances, more than
+brute force and ~54x more than scanning the 56 allowed vectors. In the figure's middle panel
+post-filter recall and hits (orange) fall with selectivity while in-traversal recall (blue) stays
+flat; in the right panel the two cost curves cross near 30% at this tiny $n$. Traversal cost grows
+roughly like $a/s$ (here $a \approx 300$) and the scan like $s \cdot n$. The two are equal at
+$s = \sqrt{a/n}$: 0.32 for $n = 3000$, but 0.0017 for $n = 10^8$. So the crossover moves to far
+smaller selectivities, but it always exists. Engines therefore *plan* per query: Lucene's filtered
+kNN query searches exactly when the filter matches fewer than $k$ documents or the graph search
+visits too many vectors; Weaviate switches to a flat search below a configurable filter size. Two
+more traps: a filter **correlated** with the query (allowed vectors far away) makes the traversal
+wander, which ACORN (Patel et al., SIGMOD 2024) addresses with denser graphs whose filtered
+subgraphs stay navigable; and **multi-tenant** filters are usually better served by a partition or
+index per tenant than by a filter at all.
 
 ### 8.6 The indexing pipeline
 
@@ -802,21 +895,24 @@ arrive before the next keystroke (an end-to-end budget on the order of 100 ms, s
 on the server). Scanning all queries that start with the prefix is too slow for short
 prefixes: they match everything.
 
-**The mechanism: a trie where every node caches its top-k.** `trie.py`:
+**The mechanism: a trie where every node caches its top-k.** `trie.hpp`:
 
-```python
-# trie.py, TopKTrie._recompute
-cands = [s for child in node.children.values() for s in child.top]
-if node.count > 0:
-    cands.append((prefix, node.count))
-cands.sort(key=rank_key)
-node.top = cands[: self.k]
+```cpp
+// trie.hpp, TopKTrie::_recompute
+std::vector<Suggestion> candidates;
+for (const auto& [letter, child] : node.children)
+    candidates.insert(candidates.end(), child->top.begin(), child->top.end());
+if (node.count > 0) candidates.push_back({prefix, node.count});
+node.top = best_of(std::move(candidates), k);  // sort by popularity, keep the first k
 ```
 
-A node's top-k is the best $k$ of its own term plus its children's cached top-k lists: any term
-in the subtree's top $k$ must be in its child subtree's top $k$. So `suggest(prefix)` walks
-`len(prefix)` nodes and returns a precomputed list; `set_count` repairs the lists only on the
-path from the changed term to the root, $O(\text{depth} \cdot \text{fanout} \cdot k)$.
+A node's top-k is the best $k$ of its own term plus its children's cached top-k lists: any term in
+the subtree's top $k$ must be in its child subtree's top $k$, because fewer than $k$ terms beat it
+anywhere (the same argument as for shards in
+[section 7](#7-distributed-search-sharding-scatter-gather-global-idf-and-the-tail)). So
+`suggest(prefix)` walks `len(prefix)` nodes and returns a precomputed list; `set_count` repairs the
+lists only on the path from the changed term to the root,
+$O(\text{depth} \cdot \text{fanout} \cdot k)$.
 
 ```
 suggest('s')  -> [('search', 90), ('system', 50), ('sync', 40)]
@@ -830,14 +926,14 @@ was never cached, so nobody pulls it in. The check's `StaleTrie` does that and g
 47 of 2,460 prefix answers wrong after 3,000 random increments and decrements; `TopKTrie`
 (recompute from the children) matches brute force on every prefix.
 
-![Typeahead cost](images/typeahead_cost.png)
+![Typeahead cost](images/typeahead_cost.svg)
 
 **What to look at:** left, nodes visited per keystroke for 400 queries from a 300,000-query
 Zipf log (18,380 distinct, a 48,172-node trie). Uncached: the empty prefix walks all 48,172
 nodes, one letter ~3,700, two ~750, three ~65: **the shortest prefixes, typed first and most
 often, cost the most**. Cached: the prefix length (1–6 nodes). Right, memory: top 10 at every
 node is 72,701 entries (1.5x the nodes); a prefix table for lengths 1–4 is ~28k entries, with
-longer prefixes falling back to the trie (`PrefixHashTable.suggest` returns `None`).
+longer prefixes falling back to the trie (`PrefixHashTable::suggest` returns `std::nullopt`).
 
 **Scaling it out.**
 
@@ -858,10 +954,10 @@ flowchart LR
     BUILD -->|"new snapshot<br/>every few minutes"| API
 ```
 
-**When not to use a trie.** For prefix search over a field of an existing search index
-(product names), an edge-n-gram analyzer or Lucene's completion suggester (an FST in memory)
-is less to operate. For fuzzy typo-tolerant matching, you need edit-distance automata or
-n-gram similarity, not an exact-prefix trie. See [`../interviews/08-typeahead.md`](../interviews/08-typeahead.md).
+**When not to use a trie.** For prefix search over a field of an existing search index (product
+names), an edge-n-gram analyzer or Lucene's completion suggester (an FST in memory) is less to
+operate. For fuzzy typo-tolerant matching, you need edit-distance automata or n-gram similarity,
+not an exact-prefix trie. See [`../interviews/08-typeahead.md`](../interviews/08-typeahead.md).
 
 ## 10. Why "near me" needs its own index
 
@@ -875,8 +971,9 @@ WHERE lat BETWEEN 48.8494 AND 48.8674 AND lng BETWEEN 2.2808 AND 2.3082;
 
 A B-tree orders by one key. The `lat` range selects a **band 2 km tall around the entire
 planet**; the `lng` condition is only a filter on that band (in a composite `(lat, lng)`
-index the second column helps only among rows with *equal* `lat`). With, say, 200 million
-places spread over ~120 degrees of populated latitude, the band holds about
+index the second column helps only among rows with *equal* `lat`). The band is 0.018 degrees tall (one
+degree of latitude is 111 km, so 2 km). With, say, 200 million
+places spread evenly over ~120 degrees of populated latitude, it holds about
 $200\text{M} \cdot 0.018/120 = 30{,}000$ rows, to return the few dozen in the box: ~1,000x more
 reads than necessary, and far worse on bands that cross dense regions. Two single-column
 indexes combined with a bitmap AND still read both bands.
@@ -893,7 +990,7 @@ in Lucene).
 **The mechanism.** Binary-search the longitude and the latitude alternately; each halving is
 one bit (1 = upper half); interleave the bits starting with longitude; read them 5 at a time
 as base-32 characters (the alphabet `0123456789bcdefghjkmnpqrstuvwxyz` drops a, i, l, o).
-`python search_geo/geo_visual.py` does it for the Eiffel Tower step by step:
+`./run search_geo/geo_visual` does it for the Eiffel Tower step by step:
 
 ```
 bit 0  lng in [-180, 180): 2.2945 >= 0       -> 1
@@ -910,7 +1007,7 @@ description (`u4pruydqqvj` for (57.64911, 10.40744); `ezs42` decodes to about (4
 **The precision table.** $p$ characters = $5p$ bits: $\lceil 5p/2 \rceil$ for longitude and
 $\lfloor 5p/2 \rfloor$ for latitude. Cell height $= 180°/2^{\text{lat bits}}$, width
 $= 360°/2^{\text{lng bits}}$; at the equator one degree is 111.32 km
-(`python search_geo/geohash.py`):
+(`./run search_geo/geohash`):
 
 | Length | Bits (lat, lng) | Width x height at the equator | Typical use |
 |---|---|---|---|
@@ -925,59 +1022,67 @@ $= 360°/2^{\text{lng bits}}$; at the equator one degree is 111.32 km
 | 9 | 22, 23 | 4.8 m x 4.8 m | |
 | 12 | 30, 30 | 3.7 cm x 1.9 cm | (a stored key: plenty of precision) |
 
-Width shrinks with $\cos(\text{lat})$: at Paris (48.86° N) a length-5 cell is 3.2 km x 4.9 km
-and a length-6 cell 805 m x 611 m. Near the poles cells become slivers; that distortion is the
-main geometric weakness of any lat/lng grid.
+Width shrinks with $\cos(\text{lat})$, because the circle of latitude $\varphi$ is $\cos\varphi$
+times as long as the equator and is still cut into the same number of cells: at Paris (48.86° N) a
+length-5 cell is 3.2 km x 4.9 km and a length-6 cell 805 m x 611 m. Near the poles cells become
+slivers; that distortion is the main geometric weakness of any lat/lng grid.
 
 **The edge problem.** A shared prefix means "close", but close does not mean a shared prefix.
 Two points 1.4 m apart on either side of the Greenwich meridian (51.4779, ∓0.00001) encode as
 `gcpuzgrb` and `u10hb520`: **common prefix length 0**. The same happens at the equator and
 along every cell edge at every level, so a geohash query always reads the cell **and its 8
 neighbours**. `neighbors()` steps one cell from the centre in each direction, wraps longitude
-across ±180° (Fiji's neighbours have unrelated prefixes) and returns `None` beyond a pole.
+across ±180° (Fiji's neighbours have unrelated prefixes) and returns `std::nullopt` beyond a pole.
 
 **The 3x3 query.** Pick the finest precision whose cell is at least as tall *and* wide (in
 degrees at this latitude) as the circle's half-extent; then a circle around any point of the
 centre cell stays inside the 3x3 block:
 
-```python
-# geohash.py, choose_precision
-for p in range(1, max_precision + 1):
-    h, w = cell_size_deg(p)
-    if h >= dlat and w >= dlng:
-        best = p
+```cpp
+// geohash.hpp, choose_precision (reach.dlat, reach.dlng: the circle's half-height and half-width)
+for (int p = 1; p <= max_precision; ++p) {
+    const CellSize cell = cell_size_deg(p);
+    if (cell.height >= reach.dlat && cell.width >= reach.dlng) best = p;
+}
 ```
 
 For 500 m at the Eiffel Tower that is precision 6; for 1 km precision 5 (a precision-6 cell
-is only 611 m tall). Each cell is one key range (`GeohashIndex.prefix_scan` bisects a sorted
+is only 611 m tall). Each cell is one key range (`GeohashIndex::prefix_scan` binary-searches a sorted
 list of 12-character keys, like a B-tree range scan); candidates are then filtered by exact
-haversine distance.
+**haversine** distance, the distance along the surface of a sphere of radius $R = 6371$ km:
 
-![Geohash cells around the query](images/geohash_grid.png)
+```math
+d = 2R \arcsin \sqrt{\sin^2 \frac{\Delta\varphi}{2} + \cos\varphi_1 \cos\varphi_2 \sin^2 \frac{\Delta\lambda}{2}}
+\qquad \varphi = \text{latitude},\ \lambda = \text{longitude}
+```
 
-**What to look at:** 1,500 synthetic points around the Eiffel Tower and the precision-6 grid.
-The orange 3x3 block holds all **138 hits** within 500 m (red) but also 583 candidates that
-are farther (blue): the 3x3 block is ~2.4 km x 1.8 km to cover a 1 km-wide circle. The
-centre cell `u09tun` alone holds only **67 of the 138**: the query point sits near the
-cell's east edge, and the 1 km-wide circle is also taller than the 611 m cell, so half the
-circle spills into the neighbours. The check measures the
-same thing over 140 random queries: a single-cell search has **recall 0.61** (2,204 points
-missed), the 3x3 search and the exact cover both match brute force exactly.
+Over a few km the Earth is flat enough for Pythagoras: 111.32 km per degree of latitude, and
+$111.32 \cdot \cos\varphi$ km per degree of longitude.
+
+![Geohash cells around the query](images/geohash_grid.svg)
+
+**What to look at:** 1,500 synthetic points around the Eiffel Tower and the precision-6 grid. The
+orange 3x3 block holds all **138 hits** within 500 m (red) but also 583 candidates that are farther
+(blue): the 3x3 block is ~2.4 km x 1.8 km to cover a 1 km-wide circle. The centre cell `u09tun`
+alone holds only **67 of the 138**: the query point sits near the cell's east edge, and the 1
+km-wide circle is also taller than the 611 m cell, so half the circle spills into the neighbours.
+The check measures the same thing over 140 random queries: a single-cell search has **recall 0.61**
+(2,204 points missed), the 3x3 search and the exact cover both match brute force exactly.
 
 **Exact covers trade seeks for reads.** `cover_circle` lists every cell at a chosen
 precision that intersects the circle: finer cells waste fewer candidates but each is a seek.
 
-![Geohash query cost vs precision](images/geo_query_cost.png)
+![Geohash query cost vs precision](images/geo_query_cost.svg)
 
-**What to look at:** 60,000 points around Paris; radius 1 km (blue) and 5 km (orange). Left:
-seeks grow toward 32x per character once cells are smaller than the circle (1 km: 3 cells
-at precision 5, 16 at 6, 238 at 7, 6,766 at 8). Right: candidates read fall toward the true hit
-count (813 for 1 km): 10,934 at precision 5, 2,068 at 6, 938 at 7. The stars are the 3x3
-method: 9 seeks but **26,499 candidates** for the 1 km query (33x the hits). The sweet spot is
-where the circle spans a few cells (precision 6–7 here: 16–238 seeks, 1.15–2.5x the hits).
-Real libraries pick it the same way: S2's `RegionCoverer` takes `max_cells` (default 8) and
-a level range. In the check, a cover one precision finer than the 3x3 choice reads 3.3x fewer
-candidates (8,803 vs 29,169 over 140 queries).
+**What to look at:** 60,000 points around Paris; radius 1 km (blue) and 5 km (orange). Left: seeks
+grow toward 32x per character once cells are smaller than the circle, because one more character
+cuts every cell into 32 (1 km: 3 cells at precision 5, 16 at 6, 238 at 7, 6,766 at 8). Right:
+candidates read fall toward the true hit count (813 for 1 km): 10,934 at precision 5, 2,068 at 6,
+938 at 7. The stars are the 3x3 method: 9 seeks but **26,499 candidates** for the 1 km query (33x
+the hits). The sweet spot is where the circle spans a few cells (precision 6–7 here: 16–238 seeks,
+1.15–2.5x the hits). Real libraries pick it the same way: S2's `RegionCoverer` takes `max_cells`
+(default 8) and a level range. In the check, a cover one precision finer than the 3x3 choice reads
+3.3x fewer candidates (8,803 vs 29,169 over 140 queries).
 
 **When not to use geohash:** polygons need real geometry (R-trees, S2 coverings); high
 latitudes suffer from distortion; a native spatial index (PostGIS, Elasticsearch `geo_point`,
@@ -991,31 +1096,35 @@ and the desert is millions of empty cells; pick it large and a downtown cell hol
 points that every query must scan.
 
 **The mechanism.** Start with one square; when a leaf holds more than `capacity` points,
-split it into four quadrants and push its points down (`QuadTree._split`). Dense areas get deep,
+split it into four quadrants and push its points down (`QuadTree::split`). Dense areas get deep,
 small leaves; sparse areas stay as one big leaf. Queries descend only into children whose
 rectangle intersects the query.
 
-![Quadtree vs fixed grid](images/quadtree.png)
+![Quadtree vs fixed grid](images/quadtree.svg)
 
 **What to look at:** 6,000 points in a 100 x 100 km "city" with downtowns (80% of points) and
-suburbs. With capacity 16 the quadtree has 919 leaves, depth 8, **no leaf over 16 points**; a
-fixed 32 x 32 grid (1,024 cells) has a fullest cell of **291 points** and a long overloaded tail
-(right, log scale). On 20,000 points (`quadtree.py`): 2,830 leaves, depth 9 (smallest cell
+suburbs. With capacity 16 the quadtree has 919 leaves, depth 8, **no leaf over 16 points**; a fixed
+32 x 32 grid (1,024 cells) has a fullest cell of **291 points** and a long overloaded tail (right,
+log scale). On 20,000 points (`./run search_geo/quadtree`): 2,830 leaves, depth 9 (smallest cell
 195 m), while a 64 x 64 grid has 1,152 empty cells and a fullest cell of 253.
 
 **k-nearest neighbours, best-first.** Put the root in a priority queue keyed by the minimum
-possible distance from the query to its rectangle. Pop: a node pushes its children (keyed by
-their rectangle distance) or its points (keyed by true distance); a *point* that pops is
-provably the next nearest, because nothing left in the queue can be closer.
+possible distance from the query to its rectangle: along each axis the gap is
+$\max(x_0 - x, 0, x - x_1)$, which is 0 between the two sides, and Pythagoras joins the two gaps.
+Pop: a node pushes its children (keyed by their rectangle distance) or its points (keyed by true
+distance); a *point* that pops is provably the next nearest, because nothing left in the queue can
+be closer.
 
-```python
-# quadtree.py, QuadTree.knn (core)
-dist, kind, key, item = heapq.heappop(heap)
-if kind == 1:
-    out.append((key, dist))                 # a point: next nearest, guaranteed
-elif item.children is not None:
-    for child in item.children:
-        heapq.heappush(heap, (min_dist_to_rect(qx, qy, child.rect), 0, counter, child))
+```cpp
+// quadtree.hpp, QuadTree::knn (core)
+const auto [distance, is_point, id, node] = queue.top();
+queue.pop();
+if (is_point) {
+    r.hits.push_back({id, distance});  // the next nearest, guaranteed
+} else if (!node->is_leaf()) {
+    for (const Node& child : node->children)
+        queue.push({min_dist_to_rect(q, child.rect), 0, nodes++, &child});
+}
 ```
 
 Finding the 5 nearest of 20,000 points took 14 heap pops. The check compares range and kNN
@@ -1032,13 +1141,16 @@ tree. A geohash is literally a quadtree of fixed depth in Z-order (2.5 levels pe
 key-range seek. Z-order (geohash) jumps from the end of one quadrant to the start of the next;
 Hilbert never jumps: consecutive positions are always adjacent cells.
 
-![Z-order vs Hilbert](images/space_curves.png)
+![Z-order vs Hilbert](images/space_curves.svg)
 
-**What to look at:** left and middle, the two curves on an 8 x 8 grid (green start, red end);
-the red 3x3 query needs 5 key ranges on Z-order and 4 on Hilbert. On a 64 x 64 grid,
-**2,047 of 4,095** Z-order steps land on a non-adjacent cell (jumps up to 64 cells), Hilbert
-**none** (`space_curves.py`). Right, mean ranges per random square query: 2.6 vs 1.9 (side 2),
-6.1 vs 3.9 (4), 13.8 vs 7.7 (8), 29.0 vs 15.5 (16): Hilbert needs about half the seeks.
+**What to look at:** left and middle, the two curves on an 8 x 8 grid (green start, red end); the
+red 3x3 query needs 5 key ranges on Z-order and 4 on Hilbert. On a 64 x 64 grid, **2,047 of 4,095**
+Z-order steps land on a non-adjacent cell (up to 63 columns back and 1 row up, 64 cells along the
+two axes), Hilbert **none** (`./run search_geo/space_curves`). The 2,047 is no accident: from an
+even position only the last bit changes, which is one cell to the right, and every step from an odd
+position jumps. Right, mean ranges per random square query: 2.6 vs 1.9 (side 2), 6.1 vs 3.9 (4),
+13.8 vs 7.7 (8), 29.0 vs 15.5 (16). A square of side $q$ needs about $q$ ranges on Hilbert and
+nearly $2q$ on Z-order: Hilbert needs about half the seeks.
 
 **Google S2** projects the sphere onto a cube, puts a quadtree on each of the 6 faces and orders
 cells along a Hilbert curve. A cell id is a 64-bit integer (3 face bits, then 2 bits per level,
@@ -1046,12 +1158,13 @@ levels 0–30), so containment and ranges are integer comparisons. Average area 
 ($5.1 \times 10^{8}$ km²) $/ (6 \cdot 4^{L})$: level 12 ≈ 5 km², level 30 ≈ 0.74 cm². The cube is
 far less distorted near the poles than a lat/lng grid.
 
-**Uber H3** tiles the sphere with hexagons on an icosahedron: 16 resolutions; resolution 0 has
-122 cells (110 hexagons + 12 unavoidable pentagons) and each finer one ~7x more, so area
+**Uber H3** tiles the sphere with hexagons on an icosahedron: 16 resolutions; resolution 0 has 122
+cells (110 hexagons + 12 unavoidable pentagons: Euler's formula, corners − edges + faces = 2,
+forces exactly 12 when three cells meet at every corner) and each finer one ~7x more, so area
 $\approx 5.1 \times 10^{8} / (122 \cdot 7^{r})$ km²: ≈ 5 km² at resolution 7, ≈ 0.1 km² at 9.
 Hexagons have **6 neighbours at equal centre distance** (a square grid has 4 at 1 and 4 at
-$\sqrt 2$), so rings, smoothing and flows are uniform: ideal for supply/demand aggregation
-(case study 16.5). The price: 7 hexagons don't exactly tile their parent, so the hierarchy is
+$\sqrt 2$), so rings, smoothing and flows are uniform: ideal for supply/demand aggregation (case
+study 16.5). The price: 7 hexagons don't exactly tile their parent, so the hierarchy is
 approximate.
 
 | Index | Cells | Hierarchy | Neighbours | Strength | Weakness |
@@ -1065,13 +1178,14 @@ approximate.
 
 ## 14. Radius and k-nearest search in practice
 
-**Radius search:** choose a cell level from $r$ (section 11), cover, range-scan each cell,
-filter by exact distance (haversine; the ellipsoid only below 0.5% error), sort by distance or
-a ranking score. **k-nearest:** the radius is unknown, so **expand** (double the radius until
-$k$ results, 1–3 rounds in practice), **ring-search** a grid (`GridIndex.knn`, section 15) or go
-**best-first** on a tree (section 12). Two subtleties interviewers probe: a point in ring 1 can
-be farther than one in ring 2's corner, so "found $k$" is not a stopping rule; and "nearest"
-usually means *travel time*, so production re-ranks geometric candidates with a routing engine.
+**Radius search:** choose a cell level from $r$ (section 11), cover, range-scan each cell, filter
+by exact distance (haversine; the ellipsoid only below 0.5% error), sort by distance or a ranking
+score. **k-nearest:** the radius is unknown, so **expand** (double the radius until $k$ results,
+1–3 rounds in practice), **ring-search** a grid (`GridIndex::knn`, section 15) or go **best-first**
+on a tree (section 12). Two subtleties interviewers probe: a point in ring 1 can be farther than
+one in ring 2, so "found $k$" is not a stopping rule (from the middle of your cell, the corners of
+ring 1 are 2.1 cell widths away, but ring 2 starts at 1.5); and "nearest" usually means *travel
+time*, so production re-ranks geometric candidates with a routing engine.
 
 | Store | Geo index | Notes |
 |---|---|---|
@@ -1080,9 +1194,10 @@ usually means *travel time*, so production re-ranks geometric candidates with a 
 | Elasticsearch / OpenSearch | `geo_point` on Lucene BKD trees | geo filter + text + ranking in one query |
 | DynamoDB / Bigtable / Cassandra | none: key = geohash or S2 prefix + id | you implement the covering (AWS published a geohash library for DynamoDB) |
 
-**Read-mostly places** ([`../interviews/13-proximity-service.md`](../interviews/13-proximity-service.md))
-change rarely: build the index offline, replicate it to every read node, cache per
-(cell, filters). 200 million places x ~100 bytes = 20 GB: one replicated in-memory dataset.
+**Read-mostly places**
+([`../interviews/13-proximity-service.md`](../interviews/13-proximity-service.md)) change rarely:
+build the index offline, replicate it to every read node, cache per (cell, filters). 200 million
+places x ~100 bytes = 20 GB: one replicated in-memory dataset.
 
 ## 15. Moving objects: indexing drivers
 
@@ -1099,10 +1214,17 @@ Here the index is write-dominated:
 **The mechanism.** A fixed grid in memory: `cell -> set of driver ids` plus
 `driver -> (x, y, cell)`. An update recomputes the cell from the coordinates (O(1)); only if
 the cell **changed** does it touch two sets. How often is that? A driver at speed $v$ updating
-every $\Delta t$ moves $s = v \Delta t$; for a uniformly random position in a $c \times c$
-cell and a random heading, it crosses a vertical edge with probability $s|\cos\theta|/c$ and
-a horizontal one with $s|\sin\theta|/c$; averaging over $\theta$ ($E|\cos\theta| = 2/\pi$,
-$E|\sin\theta\cos\theta| = 1/\pi$):
+every $\Delta t$ moves $s = v \Delta t$. Take a uniformly random position in a $c \times c$
+cell and a random heading $\theta$, with $s \le c$:
+
+- The step moves $s\lvert\cos\theta\rvert$ sideways. It crosses a vertical edge if it starts within
+  that distance of the edge, and that strip is a share $s\lvert\cos\theta\rvert/c$ of the cell. In
+  the same way it crosses a horizontal edge with probability $s\lvert\sin\theta\rvert/c$.
+- A step across a corner crosses both and would be counted twice, so subtract the product of the two
+  once.
+- Average over all headings. The area under $\lvert\cos\theta\rvert$ over a full turn is 4 and the
+  turn is $2\pi$ long, so its average is $2/\pi = 0.64$. The same holds for
+  $\lvert\sin\theta\rvert$, and the average of $\lvert\sin\theta\cos\theta\rvert$ is $1/\pi$.
 
 ```math
 P(\text{cell change}) = \frac{4s}{\pi c} - \frac{s^{2}}{\pi c^{2}} \qquad s = 40\text{ m},\ c = 500\text{ m}:\ 0.102 - 0.002 = 0.100
@@ -1121,13 +1243,13 @@ position in place. Memory: 1M drivers x ~64 bytes (id, x, y, cell, timestamp, st
 compact layout) = 64 MB: **one machine can hold a whole country's drivers**; you shard for
 throughput and fault isolation, not capacity.
 
-![Driver grid churn and query cost](images/driver_grid.png)
+![Driver grid churn and query cost](images/driver_grid.svg)
 
-**What to look at:** left, formula vs simulation over two decades of cell size: churn falls
-as $1/c$. Right, 20,000 drivers in 50 x 50 km: smaller cells mean fewer drivers examined (5-NN:
-~8 at 50 m, ~400 at 3 km) but far more **cells probed** (~1,700 for a 1 km radius at 50 m); the
-curves cross around 300–1,000 m. With 500 m cells (`driver_index.py`) a 1 km query examined 40
-drivers to return 28, and the 5 nearest took 2 rings.
+**What to look at:** left, formula vs simulation over two decades of cell size: churn falls as
+$1/c$. Right, 20,000 drivers in 50 x 50 km: smaller cells mean fewer drivers examined (5-NN: ~8 at
+50 m, ~400 at 3 km) but far more **cells probed** (~1,700 for a 1 km radius at 50 m); the curves
+cross around 300–1,000 m. With 500 m cells (`./run search_geo/driver_index`) a 1 km query examined
+40 drivers to return 28, and the 5 nearest took 2 rings.
 
 **The production shape** ([`../interviews/12-ride-hailing.md`](../interviews/12-ride-hailing.md)):
 
@@ -1169,7 +1291,8 @@ sequenceDiagram
   inverted barrels (term-partitioned, section 7); compact hand-designed hit lists recording
   position, font and capitalization in two bytes (section 3); "short" barrels with title and
   anchor-text hits searched before the full ones (a tiered index); a text score whose count
-  weights "taper off" with repetition (tf saturation, section 5) combined with PageRank.
+  weights "taper off" with repetition (tf saturation, section 5) combined with PageRank (the share of
+  time that a surfer who clicks links at random spends on the page).
 - **Trade-off / what it cost:** term partitioning and disk-resident barrels; Jeff Dean's WSDM
   2009 keynote describes the later move to document-partitioned, in-memory serving with
   faster integer codes such as group varint.
@@ -1306,10 +1429,10 @@ sequenceDiagram
 | Topic | Senior | Staff | Principal |
 |---|---|---|---|
 | Choosing the engine | "Use Elasticsearch" | sizes shards and replicas from data size, QPS and recovery time | asks whether search is core: a managed service or the DB's full-text index may beat owning a cluster |
-| Relevance | tunes BM25 boosts | multi-stage ranking with offline metrics (NDCG) and A/B tests | owns the loop: query logs, labels, launch criteria, relevance regressions treated as incidents |
+| Relevance | tunes BM25 boosts | multi-stage ranking with offline metrics (NDCG: relevant results earn more the higher they are ranked) and A/B tests | owns the loop: query logs, labels, launch criteria, relevance regressions treated as incidents |
 | Freshness and consistency | "index on write" | CDC + versioned upserts, freshness SLO measured with canaries | decides which paths need read-your-writes and pays only there |
 | Geo | geohash 3x3 | precision from radius and density, exact covers, hot-cell handling | picks the cell system (S2/H3) as a company-wide shared id for sharding, caching and analytics |
-| Vector retrieval | "add a vector database" | measures recall@k against brute force, tunes `ef`/$M$, plans filtered queries | decides whether vectors live in the existing engine (Lucene, pgvector) or a new system, prices the RAM, and plans re-embedding migrations |
+| Vector retrieval | "add a vector database" | measures recall@k against brute force, tunes `ef` and $M$, plans filtered queries | decides whether vectors live in the existing engine (Lucene, pgvector) or a new system, prices the RAM, and plans re-embedding migrations |
 | Operability | dashboards for latency | per-shard p99, merge and refresh metrics, slow-query logs | zero-downtime reindex and analyzer migrations, capacity model for 10x |
 
 - **The question behind the question:** "Design Yelp" is about the read/write ratio (places
@@ -1368,7 +1491,7 @@ Answer each one out loud in under two minutes, then open the answer.
    <details><summary>Answer</summary>
 
    A term → sorted doc ids (+ positions) map built at write time. A query reads only its
-   terms' postings: cost scales with the result (100k postings, ~100 KB), not the corpus
+   terms' postings: cost scales with the result (100k postings, ~200 KB), not the corpus
    (a 100 GB scan).
 
    **Follow-up:** The query is "to be or not to be" and you kept stop words. Does the cost still
@@ -1405,7 +1528,7 @@ Answer each one out loud in under two minutes, then open the answer.
 4. [Senior] Intersect a 148-entry list with a 9,918-entry list. Which algorithm and why?
    <details><summary>Answer</summary>
 
-   Galloping (exponential + binary search from the short list): $O(m \log(n/m))$, 1,347 steps
+   Galloping (exponential + binary search from the short list): $O(m \log(n/m))$, 1,714 steps
    here vs 9,977 for a linear merge and 5,763 with skip pointers. Always intersect rarest
    first.
 
@@ -1428,9 +1551,9 @@ Answer each one out loud in under two minutes, then open the answer.
 6. [Senior] Write BM25 and explain $k_1$ and $b$.
    <details><summary>Answer</summary>
 
-   $\sum_t \text{idf}(t) \cdot tf(k_1+1)/(tf + k_1(1-b+b\,dl/avgdl))$. $k_1$ (1.2) sets tf
-   saturation (contribution caps at idf$(k_1+1)$); $b$ (0.75) sets length normalization (0 =
-   none, 1 = full). idf $= \ln(1 + (N-df+0.5)/(df+0.5))$.
+   $\sum_t \text{idf}(t) \cdot tf (k_1+1) / (tf + k_1 (1 - b + b \cdot dl/avgdl))$. $k_1$ (1.2)
+   sets tf saturation (contribution caps at idf · $(k_1+1)$); $b$ (0.75) sets length normalization
+   (0 = none, 1 = full). idf $= \ln(1 + (N-df+0.5)/(df+0.5))$.
 
    **Follow-up:** Documents have a title and a body. How do you combine BM25 across fields? —
    Per-field BM25 (small $b$ for titles) with field weights, or BM25F, which merges weighted
@@ -1519,7 +1642,7 @@ Answer each one out loud in under two minutes, then open the answer.
 13. [Staff] 1% of shard calls take 100 ms. What fraction of 100-shard queries is slow? Fix?
     <details><summary>Answer</summary>
 
-    $1 - 0.99^{100} = 63\%$. Fixes: hedged requests (p99 156 → 35 ms at 16 shards for 1.3%
+    $1 - 0.99^{100} = 0.63$, so 63%. Fixes: hedged requests (p99 156 → 35 ms at 16 shards for 1.3%
     extra load), routing to fewer shards, partial results at a deadline, removing hiccups.
 
     **Follow-up:** In an incident every shard is slow and hedging doubles the load. Prevent a
@@ -1568,7 +1691,8 @@ Answer each one out loud in under two minutes, then open the answer.
     remove laggards (PacificA's split of configuration from data).
 
     </details>
-17. [Staff] A terms aggregation over 8 shards shows a top 10 that is wrong. How, and how would you know?
+17. [Staff] A terms aggregation over 8 shards shows a top 10 that is wrong. How, and how would you
+    know?
     <details><summary>Answer</summary>
 
     Each shard returns only its top `shard_size` terms, so a term just below the cut on some
@@ -1598,7 +1722,8 @@ Answer each one out loud in under two minutes, then open the answer.
     when one node cannot hold the graph.
 
     </details>
-19. [Staff] Your RAG search must return 10 chunks "this user may read", and it returns 3. Why, and what do you do?
+19. [Staff] Your RAG search must return 10 chunks "this user may read", and it returns 3. Why, and
+    what do you do?
     <details><summary>Answer</summary>
 
     The ACL filter runs *after* the ANN search: of `ef = 40` candidates only those the user may
@@ -1712,8 +1837,11 @@ Answer each one out loud in under two minutes, then open the answer.
 28. [Staff] Derive the cell-change rate for a driver moving $s$ per update in cells of size $c$.
     <details><summary>Answer</summary>
 
-    $P = E[s|\cos\theta|/c + s|\sin\theta|/c - s^2|\cos\theta\sin\theta|/c^2]$
-    $= 4s/(\pi c) - s^2/(\pi c^2)$: 0.100 for 40 m in 500 m cells (simulated 0.101).
+    With heading $\theta$ the step crosses a vertical edge with probability
+    $s\lvert\cos\theta\rvert/c$ and a horizontal one with $s\lvert\sin\theta\rvert/c$; subtract
+    $s^2\lvert\cos\theta\sin\theta\rvert/c^2$ for steps that cross both. Averaged over all headings
+    the three trigonometric factors are $2/\pi$, $2/\pi$ and $1/\pi$, so
+    $P = 4s/(\pi c) - s^2/(\pi c^2)$: 0.100 for 40 m in 500 m cells (simulated 0.101).
 
     **Follow-up:** What does the formula say about the cell size for 1M drivers? — Churn falls
     as 1/c (25,000 set moves/s at 500 m) while drivers examined grow as c squared: pick c near
@@ -1765,8 +1893,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 20. Exercises
 
-1. **Break it (WAND).** In `top_k_wand`, change `acc >= theta - 1e-9` to `acc > theta + 1.0`.
-   Predict which check fails and why, then run `python search_geo/search_check.py`.
+1. **Break it (WAND).** In `top_k_wand`, change `sum >= theta - 1e-9` to `sum > theta + 1.0`.
+   Predict which check fails and why, then run `./run search_geo/search_check`.
    <details><summary>Observed</summary>
 
    Only "WAND top-10 == exhaustive top-10" fails. WAND now fully scores 8,604 of 25,932
@@ -1774,8 +1902,8 @@ Answer each one out loud in under two minutes, then open the answer.
    the $k$-th score by less than 1.0, and some of them belonged in the top 10.
 
    </details>
-2. **Break it (trie).** In `TopKTrie.set_count`, recompute only `path[-1]` instead of the whole
-   path. Predict which checks fail.
+2. **Break it (trie).** In `TopKTrie::set_count`, call `_recompute` only for `path.back()` (the term's
+   own node) instead of the whole path. Predict which checks fail.
    <details><summary>Observed</summary>
 
    "cached top-5 trie == brute force" and "uncached subtree walk == cached answer" both fail:
@@ -1783,14 +1911,14 @@ Answer each one out loud in under two minutes, then open the answer.
    passes, since it never used `set_count`'s repair).
 
    </details>
-3. **Break it (geo).** In `cover_circle`, set `margin = 0` and replace the `asin` longitude
-   extent by `dlat`. Predict which queries now miss points, then run the check.
+3. **Break it (geo).** In `cover_circle`, set `margin = 0` and use `reach.dlat` instead of
+   `reach.dlng` for the columns. Predict which queries now miss points, then run the check.
    <details><summary>Observed</summary>
 
    Only "radius search via exact cover one level finer == brute force" fails: `nearby_3x3`
    never calls `cover_circle`. 29 of 140 queries miss 623 points, all far from the equator:
    Tromsø (69.6° N), Paris (48.9° N), Greenwich (51.5° N). A degree of longitude is
-   $\cos\varphi$ of a degree of latitude (0.35 at Tromsø, 0.66 in Paris), so `dlng = dlat`
+   $\cos\varphi$ of a degree of latitude (0.35 at Tromsø, 0.66 in Paris), so `dlat` in place of `dlng`
    covers only that fraction of the width. `margin = 0` alone fails nothing here: it guards
    rounding at cell edges, which random queries rarely hit.
 
@@ -1798,48 +1926,52 @@ Answer each one out loud in under two minutes, then open the answer.
 4. **Extend: PForDelta.** Add exceptions to `block_packed_bytes` (store the top 10% of gaps of a
    block separately) and measure bits per posting for rank 1,000 terms; add a round-trip check.
    Success: decode(encode(postings)) is exact for every term of the 20,000-document corpus, and
-   the sizes beat plain frame-of-reference. Reference (per block: width and exception-count
-   bytes; each exception a 1-byte position + varint gap): rank 1 1.75 → 1.28, rank 1,000
+   the sizes beat plain frame-of-reference. Reference (per block: one byte for the width of the
+   90th-percentile gap and one for the number of exceptions; a wider gap keeps its slot and adds a
+   1-byte position + its varint): rank 1 1.75 → 1.28, rank 1,000
    9.84 → 9.57 bits per doc id; all doc ids 0.92 → 0.90 MB (random documents give few
    outlier gaps; real, clustered postings gain more).
 5. **Extend: block-max WAND.** Store an upper bound per block of 64 postings and skip whole
    blocks; report the fraction of documents scored vs plain WAND on the same 50 queries.
    Success: top-10 identical to the exhaustive top-10 on all 50 queries (reuse the WAND check),
    and strictly fewer documents fully scored than plain WAND's reference of 45,782 of 341,553
-   matching (13.4%, `python search_geo/inverted_index.py` step 4); report blocks skipped.
+   matching (13.4%, `./run search_geo/inverted_index` step 4); report blocks skipped.
 6. **Extend: fuzzy typeahead.** Return completions within edit distance 1 of the prefix by
    walking the trie with a Levenshtein row; check against brute force over all terms.
    Success: identical to brute force (every term whose prefix of the same length is within
    distance 1) for all prefixes of length 1-4 of 200 sampled queries; for prefixes of length
    ≥ 3 the walk must visit far fewer than the 14,636 trie nodes of the 4,994-term trie in
-   `python search_geo/trie.py` (report the mean).
+   `./run search_geo/trie` (report the mean).
 7. **Extend: geohash kNN.** Implement k-nearest with expanding geohash rings and compare
-   candidates read against `QuadTree.knn` on `clustered_points`; check equality with brute force.
+   candidates read against `QuadTree::knn` on `clustered_points`; check equality with brute force.
    Success: equal to brute force for k = 1, 5, 20 on 200 random queries over the 20,000
    clustered points (ties by id); stop a ring only when its inner edge is farther than the k-th
-   best. Reference: `QuadTree.knn` needs 14 heap pops for the 5 nearest to point 0; report your
+   best. Reference: `QuadTree::knn` needs 14 heap pops for the 5 nearest to point 0; report your
    candidates read in a downtown and in an empty suburb (expect many more in the suburb).
 8. **Extend: H3-like hex grid.** Implement axial hexagon coordinates on the plane, `cell_of`,
-   and k-ring; repeat the cell-change churn experiment of `driver_index.py` and derive the
+   and k-ring; repeat the cell-change churn experiment of `driver_index.cpp` and derive the
    formula for hexagons. Success: for short steps the crossing probability is
    $s \cdot P / (\pi A)$ (perimeter $P$, area $A$; for the square it gives the $4s/(\pi c)$ of
-   `p_cross_formula`); your simulation must match it within 5% at every cell size. Reference: a
-   hexagon of the same area as a 500 m square has $P = 3.72\sqrt{A}$ instead of $4\sqrt{A}$, so
-   churn falls from 0.100 to ~0.093 cell changes per update (7% fewer).
+   `p_cross_formula`). Why: two cells share each edge, so there are $P/(2A)$ metres of edge per square
+   metre, and a step of length $s$ in a random direction crosses $2s/\pi$ edges per unit of that. Your
+   simulation must match it within 5% for cells with the area of a 250 m square or more (at 100 m a
+   40 m step is no longer short: steps across a corner count twice and the formula is 7% too high).
+   Reference: a hexagon of the same area as a 500 m square has $P = 3.72\sqrt{A}$ instead of
+   $4\sqrt{A}$, and churn falls from 0.100 to 0.094 cell changes per update (6% fewer).
 9. **Extend: hot-spot sharding.** Shard `GridIndex` by coarse cell across 8 "machines", put 30%
    of drivers in one stadium cell, and implement splitting a hot shard; measure the max/mean
    load before and after. Reference: before splitting, the stadium's machine holds at least
    $0.30 + 0.70/8 \approx 0.39$ of the drivers, max/mean ≈ 3.1; success is max/mean ≤ 1.25
    after splitting, with radius queries still equal to brute force (reuse the check).
-10. **Break it (HNSW).** In `HNSW.__init__`, set `self.mL = 1.0` instead of `1.0 / math.log(M)`.
-    Predict which check in `python search_geo/vector_check.py` fails, and what happens to the
-    number of layers, the build cost and the recall.
+10. **Break it (HNSW).** In the constructor of `HNSW`, set `mL(1.0)` instead of
+    `mL(1.0 / std::log(options.M))`. Predict which check in `./run search_geo/vector_check` fails, and
+    what happens to the number of layers, the build cost and the recall.
     <details><summary>Observed</summary>
 
-    Only the layer-assignment check fails (38 sigma: 566 nodes on layer ≥ 1 instead of ~188;
-    8 layers instead of 4). Recall barely moves (0.997 vs 0.998 at ef = 80), but each insert
-    costs 676 distance computations instead of 536 (+26%): a wrong $m_L$ costs build time and
-    RAM, not correctness, so only a structural check catches it.
+    Only the layer-assignment check fails: 566 nodes on layer ≥ 1 instead of ~188 (30 sigma) and
+    208 on layer ≥ 2 instead of ~23 (38 sigma); 8 layers instead of 4. Recall barely moves (0.997
+    vs 0.998 at ef = 80), but each insert costs 676 distance computations instead of 536 (+26%): a
+    wrong $m_L$ costs build time and RAM, not correctness, so only a structural check catches it.
 
     </details>
 11. **Extend: IVF-PQ.** Add product quantization to `IVF` (split the 32 dimensions into 8
@@ -1854,22 +1986,24 @@ Answer each one out loud in under two minutes, then open the answer.
       and the fan-out p99 consequence stated (section 7). Reference (assumptions: ~1 KB of
       index per item, 5,000 peak QPS, ~500 QPS per shard copy): ~50 GB of index → 2-4 primary
       shards of 12-25 GB (Elastic's "tens of GB per shard"), ~10 copies of each for QPS + one
-      AZ lost, and a 4-way fan-out whose p99 is roughly each shard's p99.75 (section 7). Your
+      AZ lost, and a 4-way fan-out whose p99 is roughly each shard's p99.75, because
+      $0.99^{1/4} = 0.9975$ (section 7). Your
       answer may differ if your assumptions do; state them.
     - The freshness budget adds up to ≤ 2 s (CDC lag + queue + bulk batch + refresh interval).
     - Names the trade-offs: refresh interval vs segment count, typo tolerance vs precision,
       exact vs approximate facet counts (section 7.2).
     - A reindex plan (alias swap) with a rollback path and its cost in \$/month during the
       migration.
-    - Scores ≥ 3 on each signal of [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
+    - Scores ≥ 3 on each signal of
+      [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md).
 13. **Design:** "friends nearby" for a 500M-user social app with privacy guarantees (opt-in,
     no exact distances). Cover the index, update rates, sharding and the anti-trilateration
     rules from case study 16.6.
     Success criteria:
     - Update rate derived from opted-in users and the update interval, and the cell-change rate
       from section 15's formula for your cell size. Reference (assumptions: 10% opt in, 10% of
-      those active at peak, one update per 30 s): 5M active users → ~170k updates/s; walking
-      1.4 m/s × 30 s = 42 m steps in 1 km cells → $4s/(\pi c) \approx 5.3\%$ → ~9k cell moves/s.
+      those active at peak, one update per 30 s): 5M active users → ~170k updates/s; walking 1.4
+      m/s × 30 s = 42 m steps in 1 km cells → $4s/(\pi c) \approx 0.053$ (5.3%) → ~9k cell moves/s.
     - Memory per shard and shard count with arithmetic; hot-spot handling (a stadium) named.
       Reference: 5M × ~64 B ≈ 320 MB, so one machine per region holds it all; shard by cell
       for query and update throughput, not for memory.
