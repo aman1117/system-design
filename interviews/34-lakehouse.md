@@ -373,7 +373,7 @@ largest event table, ~3 of the 4.2 TB/day: 3,000 files of 1 GB), a predicate on 
 |---|---|---|---|
 | Arrival order | ~3,000 files (every file spans every customer) | ~3,000 | ~3,000 |
 | Sorted by `customer_id` | 1–2 | ~3,000 | 1–2 |
-| Z-order on (`customer_id`, `event_type`) | ~80–115 | ~80–115 | ~3 |
+| Z-order on (`customer_id`, `event_type`) | ~80–115 | ~80–115 (rare type) | ~3 |
 | `bucket(64, customer_id)` partitions | ~47 | ~3,000 | ~47 |
 
 Z-order interleaves the bits of the columns (in binary y = 5 is 101 and x = 3 is 011; taken in turn they
@@ -381,7 +381,10 @@ give 100111 = 39) and sorts by the result, so each file covers a compact box in 
 dimensions. With $d$ columns a one-column predicate then crosses at best $N^{1 - 1/d}$ of $N$ files, here
 $\sqrt{3{,}000} \approx 55$: picture the files as a 55 × 55 square, where fixing one column selects one
 row. Real files end after 1 GB and not at the border of a box, so they overlap: with 3,000 equal files
-a simulation reads 78 files for one column and 114 for the other, and 3 for both together. The toy measures the same shape on 200 files with a 32-wide range
+a simulation reads 78 files for one column and 114 for the other, and 3 for both together. All
+this needs a column with many different values. If `event_type` has only 16 equally common values, one
+type fills 1/16 of all rows, so it takes at least 3,000 / 16 ≈ 190 files (196 in the simulation), and
+the order is then finer for the customer (31). The toy measures the same shape on 200 files with a 32-wide range
 predicate ([`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp)
 `skipping_table`): random layout reads 99.9% of files for either column; sorted by x reads 3.6%
 for x but 99.8% for y; Z-order reads 16.8% and 12.3%. **Sorting is best for one column and
