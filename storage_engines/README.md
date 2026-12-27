@@ -567,8 +567,9 @@ to be 1; this is the false-positive rate (FPR):
 **Why $k^{\ast}$ is best.** Too few hash functions test too little; too many fill the filter with
 ones. Let $x = e^{-kn/m}$ be the share of zeros. Then $k = -\frac{m}{n} \ln x$, and
 $\ln \text{FPR} = k \ln(1 - x) = -\frac{m}{n} \ln x \cdot \ln(1 - x)$. Swapping $x$ and $1 - x$
-changes nothing, so the best point is in the middle, $x = \frac{1}{2}$: a filter works best when
-half of its bits are set. From $e^{-kn/m} = \frac{1}{2}$ follows $k = \frac{m}{n} \ln 2$.
+changes nothing, and there is only one lowest point
+([proof](https://github.com/aman1117/math/blob/main/sketches/README.md#bloom-filters)). So it must be in
+the middle, $x = \frac{1}{2}$: a filter works best when half of its bits are set. From $e^{-kn/m} = \frac{1}{2}$ follows $k = \frac{m}{n} \ln 2$.
 
 10 bits per key: $k^{\ast} = 6.9 \to 7$ and FPR $= (1 - e^{-0.7})^7 = 0.0082$, or 0.82%, for 1.25 bytes
 per key whatever the key size. Each extra 4.8 bits per key divides the FPR by 10, because
@@ -1465,8 +1466,8 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     A bit stays 0 with probability $x = e^{-kn/m}$, so FPR $= (1-x)^k$ and
-    $\ln \text{FPR} = -\frac{m}{n} \ln x \cdot \ln(1-x)$. This is the same for $x$ and $1-x$, so the
-    minimum is at $x = \frac{1}{2}$ (half the bits set): $k = (m/n)\ln 2$, giving $0.6185^{m/n}$.
+    $\ln \text{FPR} = -\frac{m}{n} \ln x \cdot \ln(1-x)$. This is the same for $x$ and $1-x$ and has only one
+    lowest point, so the minimum is at $x = \frac{1}{2}$ (half the bits set): $k = (m/n)\ln 2$, giving $0.6185^{m/n}$.
     For 1%: $m/n = \ln 100 / \ln(1/0.6185) \approx 9.6$ bits, k = 7. Measured 0.84% at 10 bits.
 
     **Follow-up:** Filters take 1.25 GB per node and you may only spend 0.6 GB; where do you take
