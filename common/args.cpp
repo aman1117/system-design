@@ -1,8 +1,8 @@
 #include "common/args.hpp"
 
-#include <cmath>
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 
@@ -117,7 +117,7 @@ std::vector<double> Args::reals(const std::string& name, const std::vector<doubl
     for (const std::string& s : words) {
         char* end = nullptr;
         v.push_back(std::strtod(s.c_str(), &end));
-        if (*end) fail(name + " needs numbers, got '" + s + "'");
+        if (*end || !std::isfinite(v.back())) fail(name + " needs numbers, got '" + s + "'");
     }
     return v;
 }

@@ -153,9 +153,10 @@ class HNSW {
     /// Algorithm 2: beam search on one layer. Returns the (up to) ef nodes closest to q that it can
     /// reach from the entry points, nearest first.
     /// `candidates` holds the nodes still to expand, closest on top; `found` the best ef so far,
-    /// farthest on top. Stop when the closest candidate is farther than the worst of ef found: nothing
-    /// closer is reachable through it. With a filter every node is walked through but only allowed ones
-    /// enter `found`, so the stop rule waits until ef allowed nodes are found.
+    /// farthest on top. Stop when the closest candidate is farther than the worst of ef found: usually
+    /// nothing closer is reachable through it (not always, so recall grows with ef). With a filter every
+    /// node is walked through but only allowed ones enter `found`, so the stop rule waits until ef allowed
+    /// nodes are found.
     /// README section 8.3; graded by vector_check.cpp section 2 (recall against brute force) and 4.
     std::vector<Near> search_layer(const Vector& q, const std::vector<Near>& entry_points, int ef, int layer,
                                    const Filter& allowed = {}) const {

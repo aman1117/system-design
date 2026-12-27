@@ -720,7 +720,8 @@ flowchart TD
 
 **Search on one layer** (Algorithm 2) keeps a min-heap of candidates to expand and a max-heap
 of the best `ef` found, and stops when the closest unexpanded candidate is farther than the
-worst of those `ef`: nothing reachable through it can improve the answer.
+worst of those `ef`. That is a bet, not a proof: a farther node can still lead to a closer one. That
+is why recall can stay below 1, and why a larger `ef` raises it (table below).
 
 ```cpp
 // vector_search.hpp, HNSW::search_layer
