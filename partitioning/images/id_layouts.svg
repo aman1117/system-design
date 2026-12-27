@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 866 290" width="1154.67" height="386.67" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="5" y="23.48" width="854" height="259.52"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="866" height="290" fill="#ffffff"/>
+<rect x="96.48" y="37.36" width="11.78" height="51.5" fill="#d0d0d0" stroke="#222222" stroke-width="1"/>
+<rect x="108.26" y="37.36" width="483.02" height="51.5" fill="#3b6fb6" stroke="#222222" stroke-width="1"/>
+<rect x="591.28" y="37.36" width="117.81" height="51.5" fill="#2e8b57" stroke="#222222" stroke-width="1"/>
+<rect x="709.09" y="37.36" width="141.37" height="51.5" fill="#c0393f" stroke="#222222" stroke-width="1"/>
+<rect x="96.48" y="123.2" width="483.02" height="51.5" fill="#3b6fb6" stroke="#222222" stroke-width="1"/>
+<rect x="579.5" y="123.2" width="153.15" height="51.5" fill="#7a5fb0" stroke="#222222" stroke-width="1"/>
+<rect x="732.65" y="123.2" width="117.81" height="51.5" fill="#c0393f" stroke="#222222" stroke-width="1"/>
+<rect x="96.48" y="209.04" width="282.74" height="51.5" fill="#3b6fb6" stroke="#222222" stroke-width="1"/>
+<rect x="379.22" y="209.04" width="23.56" height="51.5" fill="#d0d0d0" stroke="#222222" stroke-width="1"/>
+<rect x="402.78" y="209.04" width="70.69" height="51.5" fill="#c0393f" stroke="#222222" stroke-width="1"/>
+<rect x="473.47" y="209.04" width="11.78" height="51.5" fill="#d0d0d0" stroke="#222222" stroke-width="1"/>
+<rect x="485.25" y="209.04" width="365.21" height="51.5" fill="#c96a1b" stroke="#222222" stroke-width="1"/>
+<text x="102.37" y="66.08" font-size="11" fill="#1a1a1a" text-anchor="middle">1</text>
+<text x="102.37" y="100.65" font-size="10" fill="#1a1a1a" text-anchor="middle">sign</text>
+<text x="349.77" y="59.48" font-size="11" fill="white" text-anchor="middle" font-weight="bold">timestamp: ms since a custom epoch</text>
+<text x="349.77" y="72.68" font-size="11" fill="white" text-anchor="middle" font-weight="bold">41 bits</text>
+<text x="650.18" y="59.48" font-size="11" fill="white" text-anchor="middle" font-weight="bold">worker id</text>
+<text x="650.18" y="72.68" font-size="11" fill="white" text-anchor="middle" font-weight="bold">10 bits</text>
+<text x="779.77" y="59.48" font-size="11" fill="white" text-anchor="middle" font-weight="bold">sequence</text>
+<text x="779.77" y="72.68" font-size="11" fill="white" text-anchor="middle" font-weight="bold">12 bits</text>
+<text x="85.17" y="59.15" font-size="12" fill="#1a1a1a" text-anchor="end" font-weight="bold">Snowflake</text>
+<text x="85.17" y="73.55" font-size="12" fill="#1a1a1a" text-anchor="end" font-weight="bold">64 bits</text>
+<text x="337.99" y="145.32" font-size="11" fill="white" text-anchor="middle" font-weight="bold">timestamp: ms since a custom epoch</text>
+<text x="337.99" y="158.52" font-size="11" fill="white" text-anchor="middle" font-weight="bold">41 bits</text>
+<text x="656.07" y="145.32" font-size="11" fill="white" text-anchor="middle" font-weight="bold">logical shard</text>
+<text x="656.07" y="158.52" font-size="11" fill="white" text-anchor="middle" font-weight="bold">13 bits</text>
+<text x="791.56" y="145.32" font-size="11" fill="white" text-anchor="middle" font-weight="bold">sequence</text>
+<text x="791.56" y="158.52" font-size="11" fill="white" text-anchor="middle" font-weight="bold">10 bits</text>
+<text x="85.17" y="144.99" font-size="12" fill="#1a1a1a" text-anchor="end" font-weight="bold">Instagram</text>
+<text x="85.17" y="159.39" font-size="12" fill="#1a1a1a" text-anchor="end" font-weight="bold">64 bits</text>
+<text x="237.85" y="231.16" font-size="11" fill="white" text-anchor="middle" font-weight="bold">Unix time in ms</text>
+<text x="237.85" y="244.36" font-size="11" fill="white" text-anchor="middle" font-weight="bold">48 bits</text>
+<text x="391" y="237.76" font-size="11" fill="#1a1a1a" text-anchor="middle">4</text>
+<text x="391" y="272.33" font-size="10" fill="#1a1a1a" text-anchor="middle">version</text>
+<text x="438.13" y="231.16" font-size="11" fill="white" text-anchor="middle" font-weight="bold">counter</text>
+<text x="438.13" y="244.36" font-size="11" fill="white" text-anchor="middle" font-weight="bold">12 bits</text>
+<text x="479.36" y="237.76" font-size="11" fill="#1a1a1a" text-anchor="middle">2</text>
+<text x="479.36" y="272.33" font-size="10" fill="#1a1a1a" text-anchor="middle">variant</text>
+<text x="667.86" y="231.16" font-size="11" fill="white" text-anchor="middle" font-weight="bold">random</text>
+<text x="667.86" y="244.36" font-size="11" fill="white" text-anchor="middle" font-weight="bold">62 bits</text>
+<text x="85.17" y="230.83" font-size="12" fill="#1a1a1a" text-anchor="end" font-weight="bold">UUIDv7</text>
+<text x="85.17" y="245.23" font-size="12" fill="#1a1a1a" text-anchor="end" font-weight="bold">128 bits</text>
+<text x="432" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">ID bit layouts: most significant bit on the left, so the timestamp decides the order (widths scaled per row)</text>
+</svg>

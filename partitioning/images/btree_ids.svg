@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 866.45 347.6" width="1155.27" height="463.47" font-family="Helvetica, Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif">
+<defs>
+<clipPath id="c0"><rect x="40.96" y="23.48" width="385.04" height="286.46"/></clipPath>
+<clipPath id="c1"><rect x="473.96" y="23.48" width="385.04" height="286.46"/></clipPath>
+</defs>
+<rect x="-1" y="-1" width="866.45" height="347.6" fill="#ffffff"/>
+<path d="M59.37 24.48L59.37 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M109.12 24.48L109.12 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M158.86 24.48L158.86 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M208.61 24.48L208.61 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M258.35 24.48L258.35 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M308.1 24.48L308.1 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M357.84 24.48L357.84 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M407.59 24.48L407.59 308.94" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M41.96 301.39L425 301.39" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M41.96 251.04L425 251.04" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M41.96 200.69L425 200.69" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M41.96 150.35L425 150.35" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M41.96 100L425 100" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M41.96 49.65L425 49.65" fill="none" stroke="#e5e5e5" stroke-width="0.8" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<path d="M59.37 44.62L109.12 47.64 158.86 52.67 208.61 62.49 258.35 81.62 308.1 118.88 357.84 189.11 407.59 294.84" fill="none" stroke="#1f77b4" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="59.37" cy="44.62" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<circle cx="109.12" cy="47.64" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<circle cx="158.86" cy="52.67" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<circle cx="208.61" cy="62.49" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<circle cx="258.35" cy="81.62" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<circle cx="308.1" cy="118.88" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<circle cx="357.84" cy="189.11" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<circle cx="407.59" cy="294.84" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<path d="M59.37 297.61L109.12 297.61 158.86 297.61 208.61 297.61 258.35 297.61 308.1 297.61 357.84 297.61 407.59 297.61" fill="none" stroke="#ff7f0e" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="56.37" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<rect x="106.12" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<rect x="155.86" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<rect x="205.61" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<rect x="255.35" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<rect x="305.1" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<rect x="354.84" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<rect x="404.59" y="294.61" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<path d="M59.37 294.34L109.12 294.34 158.86 294.34 208.61 294.34 258.35 294.34 308.1 294.34 357.84 294.34 407.59 294.34" fill="none" stroke="#2ca02c" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M59.37 291.34L62.37 297.34 56.37 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<path d="M109.12 291.34L112.12 297.34 106.12 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<path d="M158.86 291.34L161.86 297.34 155.86 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<path d="M208.61 291.34L211.61 297.34 205.61 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<path d="M258.35 291.34L261.35 297.34 255.35 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<path d="M308.1 291.34L311.1 297.34 305.1 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<path d="M357.84 291.34L360.84 297.34 354.84 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<path d="M407.59 291.34L410.59 297.34 404.59 297.34Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+</g>
+<path d="M41.96 24.48L41.96 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M41.96 308.94L425 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M59.37 308.94L59.37 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="59.37" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">8</text>
+<path d="M109.12 308.94L109.12 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="109.12" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">16</text>
+<path d="M158.86 308.94L158.86 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="158.86" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">32</text>
+<path d="M208.61 308.94L208.61 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="208.61" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">64</text>
+<path d="M258.35 308.94L258.35 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="258.35" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">128</text>
+<path d="M308.1 308.94L308.1 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="308.1" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">256</text>
+<path d="M357.84 308.94L357.84 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="357.84" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">512</text>
+<path d="M407.59 308.94L407.59 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="407.59" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">1,024</text>
+<text x="233.48" y="337.29" font-size="11" fill="#1a1a1a" text-anchor="middle">buffer pool size (pages of 64 keys)</text>
+<path d="M41.96 301.39L38.46 301.39" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="304.09" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M41.96 251.04L38.46 251.04" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="253.74" font-size="10" fill="#1a1a1a" text-anchor="end">0.2</text>
+<path d="M41.96 200.69L38.46 200.69" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="203.39" font-size="10" fill="#1a1a1a" text-anchor="end">0.4</text>
+<path d="M41.96 150.35L38.46 150.35" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="153.05" font-size="10" fill="#1a1a1a" text-anchor="end">0.6</text>
+<path d="M41.96 100L38.46 100" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="102.7" font-size="10" fill="#1a1a1a" text-anchor="end">0.8</text>
+<path d="M41.96 49.65L38.46 49.65" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="35.46" y="52.35" font-size="10" fill="#1a1a1a" text-anchor="end">1.0</text>
+<text x="11.28" y="169.68" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 11.28 166.71)">page misses per insert</text>
+<text x="233.48" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Inserting 40,000 keys: buffer-pool misses</text>
+<rect x="47.96" y="143.81" width="207.19" height="45.79" fill="#ffffff" rx="3" ry="3" stroke="#cccccc" stroke-width="0.8" opacity="0.88"/>
+<path d="M53.19 153.6L73.14 153.6" fill="none" stroke="#1f77b4" stroke-width="1.6" stroke-linejoin="round"/>
+<circle cx="63.16" cy="153.6" r="3" fill="#1f77b4" stroke="#1f77b4" stroke-width="1"/>
+<text x="78.84" y="156.16" font-size="9.5" fill="#1a1a1a">UUIDv4 (random): 897 leaf pages</text>
+<path d="M53.19 166.71L73.14 166.71" fill="none" stroke="#ff7f0e" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="60.16" y="163.71" width="6" height="6" fill="#ff7f0e" stroke="#ff7f0e" stroke-width="1"/>
+<text x="78.84" y="169.27" font-size="9.5" fill="#1a1a1a">UUIDv7 (time-ordered): 625 leaf pages</text>
+<path d="M53.19 179.82L73.14 179.82" fill="none" stroke="#2ca02c" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M63.16 176.82L66.16 182.82 60.16 182.82Z" fill="#2ca02c" stroke="#2ca02c" stroke-width="1" stroke-linejoin="round"/>
+<text x="78.84" y="182.38" font-size="9.5" fill="#1a1a1a">Snowflake, 16 workers: 1,187 leaf pages</text>
+<g clip-path="url(#c1)">
+<rect x="492.37" y="131.97" width="90.28" height="176.97" fill="#1f77b4"/>
+<rect x="621.34" y="54.96" width="90.28" height="253.98" fill="#ff7f0e"/>
+<rect x="750.31" y="175.21" width="90.28" height="133.73" fill="#2ca02c"/>
+<path d="M474.96 132.89L858 132.89" fill="none" stroke="#000000" stroke-width="1.4" stroke-linejoin="round" stroke-dasharray="5.18 2.24"/>
+</g>
+<path d="M474.96 24.48L474.96 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M474.96 308.94L858 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<path d="M537.51 308.94L537.51 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="537.51" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">UUIDv4 (random)</text>
+<path d="M666.48 308.94L666.48 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="666.48" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">UUIDv7 (time-ordered)</text>
+<path d="M795.45 308.94L795.45 312.44" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="795.45" y="322.94" font-size="10" fill="#1a1a1a" text-anchor="middle">Snowflake, 16 workers</text>
+<path d="M474.96 308.94L471.46 308.94" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="311.64" font-size="10" fill="#1a1a1a" text-anchor="end">0</text>
+<path d="M474.96 258.14L471.46 258.14" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="260.84" font-size="10" fill="#1a1a1a" text-anchor="end">0.2</text>
+<path d="M474.96 207.35L471.46 207.35" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="210.05" font-size="10" fill="#1a1a1a" text-anchor="end">0.4</text>
+<path d="M474.96 156.55L471.46 156.55" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="159.25" font-size="10" fill="#1a1a1a" text-anchor="end">0.6</text>
+<path d="M474.96 105.75L471.46 105.75" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="108.45" font-size="10" fill="#1a1a1a" text-anchor="end">0.8</text>
+<path d="M474.96 54.96L471.46 54.96" fill="none" stroke="#444444" stroke-width="0.9" stroke-linejoin="round"/>
+<text x="468.46" y="57.66" font-size="10" fill="#1a1a1a" text-anchor="end">1.0</text>
+<text x="444.28" y="169.68" font-size="11" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 444.28 166.71)">leaf page fill factor</text>
+<text x="537.51" y="125.66" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">0.70</text>
+<text x="666.48" y="48.65" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">1.00</text>
+<text x="795.45" y="168.9" font-size="11" fill="#1a1a1a" text-anchor="middle" font-weight="bold">0.53</text>
+<text x="853.49" y="126.58" font-size="11" fill="#1a1a1a" text-anchor="end">ln 2 = 0.693</text>
+<text x="666.48" y="15.75" font-size="13" fill="#1a1a1a" text-anchor="middle">Space efficiency of the primary-key index</text>
+</svg>

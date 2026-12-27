@@ -9,7 +9,8 @@ every piece from scratch: mod-N, a consistent-hash ring with virtual nodes, rend
 Maglev hashing, a minimal-move rebalancer, range splitting, MOVED-style routing, a hot-key
 detector, local and global secondary indexes, four live-resharding strategies, and Snowflake,
 Instagram, UUIDv7, ULID and ticket-server ID generators. No database, no client library: you
-see every line, and `partition_check.py` proves each one against a brute-force reference.
+see every line, and `partition_check.cpp` tests each one against a brute-force reference, an
+exact formula or an invariant.
 
 > **Prerequisite:** [`../estimation/`](../estimation/) (QPS and storage arithmetic, tail
 > latency), [`../storage_engines/`](../storage_engines/) (B-trees and LSM-trees: section 12
@@ -32,33 +33,37 @@ see every line, and `partition_check.py` proves each one against a brute-force r
 
 | File | What it teaches |
 |------|-----------------|
-| `hashing.py` | Stable 64-bit hash `h64` (blake2b) and five placement functions with one `lookup(key)`: `ModN`, `HashRing` (vnodes, `bisect` lookup with wrap-around, exact `ownership()`), `Rendezvous` (weighted, `top(key, r)` replica sets), `jump_hash`, `Maglev`; `fraction_moved()`, `ring_share_cv_theory()`. |
-| `rebalance.py` | Fixed partitions with minimal-move `rebalance()`, `RangePartitioner` (split at the median, `scan`), `hot_spot_share()` for monotonic keys, routing: `Cluster` answers `MOVED`, `Client` fixes its cached map. |
-| `hotkeys.py` | `Zipf` sampler, per-shard load, salting (`salted_requests`) and its read cost (`read_cost`), hot-key replicas, `SpaceSaving` top-k with a hard error bound. |
-| `secondary_index.py` | `LocalIndexTable` (scatter-gather) vs `GlobalIndexTable` (term-partitioned, sync or lagged async), brute-force reference, `scatter_gather()` tail latency. |
-| `resharding.py` | Live migration under writes: `copy_then_switch`, `double_write_blind`, `double_write_versioned`, `snapshot_plus_log`; counts rows that end up wrong. |
-| `ids.py` | `Snowflake` (overflow, clock steps, `SimClock`), `instagram_id`, `UUIDv7`, `ULID`, `uuid4`, `TicketServer`, birthday bound, `LeafLevel` (B+-tree leaves + buffer pool). |
-| `partition_check.py` | 36 checks in ~9 s against brute force, formulas or invariants, with six negative controls. |
-| `ring_visual.py` | Terminal walkthrough: keys on an ASCII ring, a node joins and leaves, the same under mod-N, why vnodes. |
-| `make_figures.py` → `images/` | The nine figures below, computed from this folder's code (~35 s). |
+| `hashing.hpp` | Stable 64-bit hash `h64` (BLAKE2b) and five placement functions with one `lookup(key)`: `ModN`, `HashRing` (vnodes, binary search with wrap-around, exact `ownership()`), `Rendezvous` (weighted, `top(key, r)` replica sets), `jump_hash`, `Maglev`; `fraction_moved()`, `ring_share_cv_theory()`. |
+| `rebalance.hpp` | Fixed partitions with minimal-move `rebalance()`, `RangePartitioner` (split at the median, `scan`), `hot_spot_share()` for monotonic keys, routing: `Cluster` answers `MOVED`, `Client` fixes its cached map. |
+| `hotkeys.hpp` | `Zipf` sampler, per-shard load, salting (`salted_requests`) and its read cost (`read_cost`), hot-key replicas, `SpaceSaving` top-k with a hard error bound. |
+| `secondary_index.hpp` | `LocalIndexTable` (scatter-gather) vs `GlobalIndexTable` (term-partitioned, sync or lagged async), brute-force reference, `scatter_gather()` tail latency. |
+| `resharding.hpp` | Live migration under writes: `copy_then_switch`, `double_write_blind`, `double_write_versioned`, `snapshot_plus_log`; counts rows that end up wrong. |
+| `ids.hpp` | `Snowflake` (overflow, clock steps, `SimClock`), `instagram_id`, `UUIDv7`, `ULID`, `uuid4`, `TicketServer`, birthday bound, `LeafLevel` (B+-tree leaves + buffer pool). |
+| `partition_check.cpp` | 36 checks in about a second against brute force, formulas or invariants, with six negative controls. |
+| `ring_visual.cpp` | Terminal walkthrough: keys on an ASCII ring, a node joins and leaves, the same under mod-N, why vnodes. |
+| `make_figures.cpp` → `images/` | The nine figures below, computed from this folder's code. |
+
+The first six files are headers with all the logic. Each has a small program of the same name
+(`hashing.cpp`, `rebalance.cpp`, ...) that runs it and prints the numbers quoted below.
 
 ### Suggested order
 
 1. Read sections 1–3 (why partition, range vs hash, the mod-N trap).
-2. Run `python partitioning/ring_visual.py` and press Enter through the six steps (~1 min).
+2. Run `./run partitioning/ring_visual` and press Enter through the six steps (~1 min).
    Watch which keys move when D joins, then compare with mod-N.
-3. Read sections 4–5 with `hashing.py` open. Run `python partitioning/hashing.py` (~2 s).
-4. Read sections 6–7 and run `python partitioning/rebalance.py` (~1 s).
-5. Read section 8 and run `python partitioning/hotkeys.py` (~6 s).
-6. Read sections 9–10 and run `python partitioning/secondary_index.py` (~4 s).
-7. Read section 11 and run `python partitioning/resharding.py` (<1 s).
-8. Read sections 12–13 and run `python partitioning/ids.py` (~1 s).
-9. Run `python partitioning/partition_check.py`: every claim so far, checked in ~9 s.
+3. Read sections 4–5 with `hashing.hpp` open. Run `./run partitioning/hashing`.
+4. Read sections 6–7 and run `./run partitioning/rebalance`.
+5. Read section 8 and run `./run partitioning/hotkeys`.
+6. Read sections 9–10 and run `./run partitioning/secondary_index`.
+7. Read section 11 and run `./run partitioning/resharding`.
+8. Read sections 12–13 and run `./run partitioning/ids`.
+9. Run `./run partitioning/partition_check`: every claim so far, checked in about a second.
 10. Read the case studies (section 14) and the principal lens (15), then answer the interview
     questions out loud and do the exercises (break one line, watch the check fail).
 
-To redraw the pictures: `python partitioning/make_figures.py` (~35 s, needs matplotlib and
-numpy; everything else is standard library). Run every script from the repo root.
+To redraw the pictures: `./run partitioning/make_figures`. Run every command from the repo root.
+`./run` compiles a program the first time you use it, which takes some seconds; after that, each
+one finishes in a second or two.
 
 ---
 
@@ -103,6 +108,10 @@ Cluster). The two questions are always the same: **which partition holds key k**
 node holds partition p**. Keep them separate: good designs make the first mapping permanent and
 change only the second.
 
+**Letters.** N is always the number of nodes, v the virtual nodes per node, P the number of
+partitions, S the number of shards and R the replicas of each. A small n is local to its section:
+the number of keys, buckets, requests, shards asked or IDs.
+
 **How many shards: the estimate.** Take the maximum over every resource, then add headroom:
 
 ```math
@@ -114,9 +123,10 @@ P_{\text{needed}} = \max\left(\frac{\text{data}}{\text{data per shard}},\;
 Worked example: 30 TB today growing 1 TB/month, a comfortable shard holds 2 TB (so a rebuild or
 backup finishes in hours, not days); 120k writes/s at peak, a shard does 8k/s with margin.
 Storage: 30 / 2 = 15 shards today, (30 + 36) / 2 = 33 in three years. Writes: 120,000 / 8,000 =
-15. You need ~33 in three years, so you provision for growth: either many small **logical**
-partitions up front (say 256 or 512 packed onto 16 machines today) or a system that splits
-automatically. Section 6 is about that choice.
+15. The maximum is 33. Add 30% headroom for uneven load and failed nodes: 33 × 1.3 ≈ 43 shards,
+rounded up to 48 or 64. You do not need them all today, so you provision for growth: either many
+small **logical** partitions up front (say 256 or 512 packed onto 16 machines today) or a system
+that splits automatically. Section 6 is about that choice.
 
 **When not to partition.** Partitioning costs you cross-partition joins, transactions, unique
 constraints and secondary indexes (sections 9–10), plus the operational machinery of
@@ -130,20 +140,25 @@ limit in the table above is within ~12–18 months of being hit, not because it 
 `[low, next_low)`. Lookup is a binary search over the boundaries; a range scan
 (`WHERE ts BETWEEN a AND b`, "all messages of channel 7 after id X") touches only the
 partitions that overlap the range. Bigtable, HBase, Spanner, CockroachDB, TiKV and MongoDB's
-ranged sharding work this way. When a range grows too big it splits at its median,
-`rebalance.py`:
+ranged sharding work this way. When a range grows too big it splits at its median
+(`RangePartitioner::insert` in `rebalance.hpp`):
 
-```python
-def insert(self, key: str) -> int:
-    i = self.range_index(key)               # bisect over the range low bounds
-    rows = self.data[i]
+```cpp
+int insert(const std::string& key) {
+    const int i = range_index(key);  // binary search over the low bounds of the ranges
+    Names& rows = data[i];
     ...
-    rows.insert(j, key)
-    if len(rows) > self.max_keys:
-        mid = len(rows) // 2
-        self.data[i:i + 1] = [rows[:mid], rows[mid:]]
-        self.lows.insert(i + 1, rows[mid])  # the new boundary is the median key
-        self.splits += 1
+    rows.insert(at, key);
+    if (rows.size() > max_keys) {
+        const auto middle = rows.begin() + std::ssize(rows) / 2;
+        Names upper(middle, rows.end());
+        rows.erase(middle, rows.end());
+        lows.insert(lows.begin() + i + 1, upper.front());  // the new boundary is the median key
+        data.insert(data.begin() + i + 1, std::move(upper));
+        ++splits;
+    }
+    return i;
+}
 ```
 
 The check inserts 20,000 random keys with `max_keys = 200`: 137 splits, 138 ranges, every
@@ -165,11 +180,16 @@ busiest partition:
 Splitting does not help: when the hot range splits, the writes follow the new last range. The
 hot spot moves; it never spreads.
 
-![Where monotonic-key writes land](images/range_vs_hash.png)
+Why 8.0% and not 6.25%? That is ordinary chance, not a bad hash. 1,000 writes into 16 partitions
+give each one 62.5 on average, give or take $\sqrt{1000 \cdot \frac{1}{16} \cdot \frac{15}{16}} \approx 8$, and the
+fullest of the 16 has about 77 (7.7%).
 
-**What to look at:** 40 windows of 1,000 time-ordered writes over 16 partitions. On the left
-(range partitioning on the timestamp) each window is one bright cell: a single partition takes
-100% of the writes while 15 sit idle, and the hot cell walks up the diagonal as time passes.
+![Where monotonic-key writes land](images/range_vs_hash.svg)
+
+**What to look at:** 40 windows of 1,000 time-ordered writes over 16 partitions; the darker a
+cell, the larger that partition's share of the window's writes. On the left (range partitioning
+on the timestamp) a window is one dark cell (two where it crosses a boundary): a single partition
+takes 100% of the writes while 15 sit idle, and the hot cell walks up the diagonal as time passes.
 In the middle, hashing the timestamp spreads every window evenly (each cell ~6%), but a "last
 hour" query now has to visit all 16 partitions. On the right, the key is the compound
 `(sensor_id, timestamp)` range-partitioned by sensor: writes are even (the 500 sensors are
@@ -192,22 +212,28 @@ as long as no single key is hot (section 8). You lose range scans on the key: ad
 on unrelated partitions, so "all users with id between 1,000 and 2,000" becomes a query to every
 partition.
 
-**Use a stable hash.** Python's built-in `hash()` of a string is salted per process
-(`PYTHONHASHSEED`), so two app servers would disagree on where a key lives. The check proves it
-by running three processes (Python 3.11): `'user:42'` lands on node `[9, 0, 4]` with `hash() % 10` and on node
+**Use a stable hash.** The hash that a language builds in is made for hash tables inside one
+process, not for placement. Many languages (Python, Ruby, Rust's `HashMap`) mix in a random salt
+that is new in every process, so that an attacker cannot prepare keys that all collide. C++ only
+promises that `std::hash` gives the same answer within one run of one program. With such a hash,
+two app servers would disagree on where a key lives. The check shows it by starting three
+processes: `'user:42'` lands on node `[1, 2, 7]` with a salted hash mod 10 and on node
 `[2, 2, 2]` with `h64`. Java's `String.hashCode` is stable but weak; production systems use
 MurmurHash3 (Cassandra's default partitioner), xxHash, CRC16 (Redis Cluster), or a
-cryptographic hash (MD5 in Dynamo's original design). This folder uses 64-bit blake2b:
+cryptographic hash (MD5 in Dynamo's original design). This folder uses 64-bit BLAKE2b
+(`hashing.hpp`): 8 bytes of digest, read as one number:
 
-```python
-def h64(s: str) -> int:
-    return int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "big")
+```cpp
+inline u64 h64(std::string_view s) { return from_be(blake2b(s, 8)); }
 ```
 
 **The trap: `hash(key) mod N`.** It is even and O(1), and it falls apart the day N changes.
-A key stays on the same node after N → N+1 only if $h \bmod N = h \bmod (N+1)$. Over one full
-period of $N(N+1)$ consecutive hash values that happens exactly when $h \bmod N(N+1) < N$, i.e.
-for $N$ of the $N(N+1)$ values:
+A key with hash $h$ stays on the same node after N → N+1 only if $h \bmod N = h \bmod (N+1)$. Try
+N = 2: for h = 0, 1, 2, 3, 4, 5 the remainders mod 2 are 0 1 0 1 0 1 and mod 3 they are
+0 1 2 0 1 2. Only h = 0 and h = 1 agree: 2 of 6 stay. In general, if both remainders are the same
+number $r$, then $h - r$ is divisible by $N$ and by $N+1$. Two neighbours have no common factor, so
+$h - r$ is divisible by $N(N+1)$. So among any $N(N+1)$ consecutive hash values exactly $N$ stay,
+one for each $r = 0, 1, \ldots, N-1$:
 
 ```math
 P(\text{stay}) = \frac{N}{N(N+1)} = \frac{1}{N+1}, \qquad
@@ -220,7 +246,7 @@ move, and they should all move **to the new node**. With mod-N, most moves are b
 pure waste, and for a cache it means a cold cache and a stampede on the database
 ([`../caching/`](../caching/)) the moment you add capacity.
 
-![Keys moved when one node is added](images/keys_moved.png)
+![Keys moved when one node is added](images/keys_moved.svg)
 
 **What to look at:** the gap between the top curve (mod-N, measured on top of its $N/(N+1)$
 theory line, approaching 100% as N grows) and the bundle at the bottom hugging the dashed ideal
@@ -229,7 +255,7 @@ little above the ideal (5.0% at N = 32 with a 5,003-slot table): it trades minim
 for perfect balance and O(1) lookup (section 5). The y-axis is logarithmic: the difference
 between the two groups is 30x of data movement at N = 32.
 
-`hashing.py` prints the same comparison at N = 10 → 11 on 20,000 keys:
+`./run partitioning/hashing` prints the same comparison at N = 10 → 11 on 20,000 keys:
 
 | Scheme | Keys moved | Max/mean load |
 |---|---|---|
@@ -240,7 +266,9 @@ between the two groups is 30x of data movement at N = 32.
 | Maglev | 0.102 | 1.033 |
 
 Note the ring's 1.163: minimal movement, but the worst balance of the five. Section 4 explains
-why and how to fix it.
+why and how to fix it. The other four are as even as a random hash can be: with 20,000 keys on 10
+nodes each node gets 2,000, give or take $\sqrt{20000 \cdot 0.1 \cdot 0.9} \approx 42$, and the fullest of the
+ten is about 3.4% above the mean by chance alone.
 
 **When mod-N is fine:** when N never changes (a fixed number of logical partitions, section 6:
 `hash(key) mod 16384` in Redis Cluster is exactly this, applied to *slots* rather than nodes), or
@@ -252,45 +280,52 @@ for stateless load balancing where a key moving costs nothing.
 $2^{64}$ positions. A key belongs to the first node token found walking clockwise from the key's
 position. When a node joins, it takes over only the arcs that end at its tokens, and only from
 the node that owned them; when it leaves, its arcs go to their clockwise successors. Everything
-else stays put. `hashing.py`:
+else stays put. `HashRing` in `hashing.hpp` (a token has a position `at` and an `owner`):
 
-```python
-class HashRing:
-    def add(self, node: str) -> None:
-        for i in range(self.vnodes):
-            t = h64(f"{node}#vn{i}")
-            j = bisect.bisect_left(self.tokens, t)
-            self.tokens.insert(j, t)
-            self.owners.insert(j, node)
+```cpp
+void add(const std::string& node) {
+    for (int i = 0; i < vnodes; ++i) tokens.push_back({h64(node + "#vn" + std::to_string(i)), node});
+    std::ranges::sort(tokens);  // keep them in clockwise order
+}
 
-    def lookup_hash(self, kh: int) -> str:
-        j = bisect.bisect_right(self.tokens, kh)
-        return self.owners[j % len(self.tokens)]  # past the largest token: wrap to the first
+const std::string& lookup_hash(u64 key_hash) const {
+    auto next = std::ranges::upper_bound(tokens, key_hash, {}, &Token::at);
+    if (next == tokens.end()) next = tokens.begin();  // past the last token: wrap around
+    return next->owner;
+}
 ```
 
-Two details matter in production: the **wrap-around** (`j % len`), and the **boundary
-convention** (does a key exactly equal to a token belong to that token, or the next one?). Every
-client must use the same convention; the check compares the bisect lookup with a brute-force
-linear scan on 420 probes, including 20 that sit exactly on a token.
+Two details matter in production: the **wrap-around** (`next == tokens.end()`), and the
+**boundary convention** (does a key exactly equal to a token belong to that token, or the next
+one?). Every client must use the same convention; the check compares the binary search with a
+brute-force linear scan on 420 probes, including both ends of the circle and 20 that sit exactly
+on a token.
 
 **Movement.** The check grows 10 nodes to 11 on 12,000 keys: the ring moves 9.4% of keys, all of
 them to the new node (ideal 9.1%). The ring visual shows it on 14 named keys: D joins and 6 keys
 move, every one of them from C to D; under mod-N 3 → 4, 11 of 14 move (75.4% over 10,000 keys,
 theory 3/4).
 
-**The catch: balance.** With one token per node, the arcs are wildly unequal. Place $K = Nv$
-tokens uniformly at random on a circle: the arc lengths are Dirichlet(1, ..., 1), and a node's
-share is the sum of its $v$ arcs, which is Beta($v$, $(N-1)v$). Its mean is $1/N$ and
+**The catch: balance.** With one token per node, the arcs are wildly unequal: one random arc can
+easily be 3 times the average, or a tenth of it. A node with $v$ tokens owns the sum of $v$ arcs, and
+a sum of many random pieces is steadier, because long and short pieces cancel. Its relative spread
+(standard deviation / mean) shrinks like $1/\sqrt{v}$: four times the tokens, half the spread.
+
+The exact result: when $Nv$ tokens fall uniformly at random on the circle, a node's share follows
+the Beta($a$, $b$) distribution with $a = v$ (its own tokens) and $b = (N-1)v$ (all the others).
+Beta is a distribution of fractions between 0 and 1, with mean $\frac{a}{a+b}$ and variance
+$\frac{ab}{(a+b)^2(a+b+1)}$. Here the mean is $1/N$. Take the square root of the variance and divide
+by the mean:
 
 ```math
-\frac{\text{std}}{\text{mean}} = \sqrt{\frac{N-1}{Nv+1}} \;\approx\; \frac{1}{\sqrt{v}}
+\frac{\text{std}}{\text{mean}} = \sqrt{\frac{b}{a(a+b+1)}} = \sqrt{\frac{N-1}{Nv+1}} \;\approx\; \frac{1}{\sqrt{v}}
 ```
 
 So with $N = 10$: one token per node gives std/mean 0.905 (the hottest node routinely owns 2–3x
 its share); 100 tokens give 0.095; 1,000 give 0.030. Halving the imbalance costs 4x the tokens.
 This is why every real ring uses **virtual nodes**: many tokens per physical node.
 
-![Ring balance vs virtual nodes](images/vnode_balance.png)
+![Ring balance vs virtual nodes](images/vnode_balance.svg)
 
 **What to look at:** on the left, the measured spread of node shares (30 rings of 10 nodes per
 point, exact arc lengths, not sampled keys) sits on the dashed $\sqrt{(N-1)/(Nv+1)}$ line with
@@ -298,7 +333,8 @@ slope −1/2 on log-log axes; the check fits the slope at −0.50. On the right,
 actually provision for: the hottest node's load divided by the mean. One token per node: 2.84
 on average (you would need 2.84x the capacity of a perfectly balanced cluster). 16 tokens: 1.42.
 256 tokens: 1.10. 1,024 tokens: 1.05. Past a few hundred tokens you pay memory and gossip
-overhead for very little.
+overhead for very little. (The first number has a formula: the longest of $N$ random arcs is on
+average $1 + \frac{1}{2} + \cdots + \frac{1}{N}$ times the mean arc, which is 2.93 for 10 nodes.)
 
 **Virtual nodes buy three more things:**
 
@@ -329,20 +365,32 @@ because each wins on a different axis.
 ### 5.1 Rendezvous (highest random weight) hashing
 
 Thaler & Ravishankar (1996 technical report; journal version 1998). Every node computes a score
-for the key; the highest score wins.
+for the key; the highest score wins. `Rendezvous::score` in `hashing.hpp`:
 
-```python
-score = mix64(key_hash ^ node_seed)          # unweighted; weighted: w / -ln(u)
-owner = max(nodes, key=lambda n: score(n, key_hash))
+```cpp
+double score(std::size_t node, u64 key_hash) const {
+    const u64 s = mix64(key_hash ^ seeds[node]);
+    if (weights.empty()) return static_cast<double>(s);
+    const double u = (static_cast<double>(s) + 0.5) / 0x1p64;  // the hash as a number in (0, 1)
+    return weights[node] / -std::log(u);
+}
 ```
 
 **Why it is minimal:** removing node X changes the argmax only for keys whose argmax *was* X;
-adding Y changes it only for keys where Y's new score beats everyone. The check proves both
-exactly: removing `node3` moves 1,209 keys, all of which were `node3`'s; adding a node moves
+adding Y changes it only for keys where Y's new score beats everyone. The check confirms both:
+removing `node3` moves 1,209 keys, all of which were `node3`'s; adding a node moves
 8.7% of keys, all to the new node. Balance is as good as the hash (max/mean 1.032), with no
-virtual nodes and no state beyond the node list. The **weighted** variant
-($w_i / -\ln u_i$) gives each node a share proportional to its weight: the check measures
-[0.103, 0.200, 0.297, 0.401] for weights 1:2:3:4 (chi-square 2.3 on 3 degrees of freedom).
+virtual nodes and no state beyond the node list.
+
+The **weighted** variant scores $w_i / (-\ln u_i)$, where $w_i$ is the node's weight and $u_i$ its hash
+of the key, scaled to a number between 0 and 1. Why a logarithm? $-\ln(u)/w$ is a random waiting
+time, for a bell that rings $w$ times per minute on average. If every node has such a bell, node
+$i$'s rings first with probability $w_i / (w_1 + w_2 + \cdots)$, and the shortest waiting time is the
+highest score. So each node gets a share proportional to its weight: the check measures
+[0.103, 0.200, 0.297, 0.401] for weights 1:2:3:4. To judge the small differences it uses the
+**chi-square** sum: add up (observed − expected)² / expected over the four nodes. The result is 2.3;
+with 4 groups ("3 degrees of freedom"), more than 7.8 happens by chance only 5% of the time.
+
 And `top(key, r)` gives a natural replica set: the r highest scores, with the (r+1)-th taking
 over when one fails.
 
@@ -353,27 +401,41 @@ selection, picking which of a few servers holds an object, and replica placement
 
 ### 5.2 Jump consistent hash
 
-Lamping & Veach (Google, 2014). No state at all, eight lines, perfectly balanced:
+Lamping & Veach (Google, 2014). No state at all, a few lines, perfectly balanced:
 
-```python
-def jump_hash(key: int, num_buckets: int) -> int:
-    b, j = -1, 0
-    key &= MASK64
-    while j < num_buckets:
-        b = j
-        key = (key * 2862933555777941757 + 1) & MASK64
-        j = int((b + 1) * (float(1 << 31) / float((key >> 33) + 1)))
-    return b
+```cpp
+inline int jump_hash(u64 key, int num_buckets) {
+    i64 b = -1, j = 0;
+    while (j < num_buckets) {
+        b = j;
+        key = key * 2862933555777941757ULL + 1;
+        j = static_cast<i64>(static_cast<double>(b + 1) * (0x1p31 / static_cast<double>((key >> 33) + 1)));
+    }
+    return static_cast<int>(b);
+}
 ```
 
-**Why it works:** think of growing the cluster one bucket at a time. When bucket $n$ is added,
-each key should jump to it with probability $1/(n+1)$, and otherwise stay. Instead of simulating
-every step, the loop uses a per-key pseudo-random sequence to compute directly the *next* bucket
-count at which this key jumps, skipping all the steps in between. Expected iterations are the
-harmonic number $H(n) \approx \ln n + 0.58$: 7.5 for 1,024 buckets (measured in the lookup
-figure below). The check verifies the defining property over 94,500 (key, n) pairs:
-$\text{jump}(k, n+1) \in \{\text{jump}(k, n),\, n\}$, with zero violations, and uniformity with a
-chi-square of 9.8 (critical value 21.67).
+**Why it works:** think of growing the cluster one bucket at a time. When bucket $n$ is added
+(the buckets are numbered from 0, so there are now $n+1$), each key should jump to it with
+probability $1/(n+1)$, and otherwise stay. Instead of simulating every step, the loop computes
+directly the *next* bucket this key jumps to, skipping all the steps in between:
+
+- A key in bucket $b$ ignores the buckets $b+1, \ldots, j-1$ with probability
+  $\frac{b+1}{b+2} \cdot \frac{b+2}{b+3} \cdots \frac{j-1}{j} = \frac{b+1}{j}$: all the factors in
+  between cancel. So its next bucket is $j$ or later with probability $(b+1)/j$.
+- Take a random number $u$ between 0 and 1. Then $(b+1)/u$ is at least $j$ with exactly that
+  probability, because this means $u \leq (b+1)/j$. So $(b+1)/u$, rounded down, is the next bucket.
+  Example: in bucket 0 with $u = 0.3$, the key jumps next to bucket 3 (1/0.3 = 3.33).
+- In the code, `(key >> 33) + 1` divided by `0x1p31` ($2^{31}$) is $u$, from a pseudo-random sequence
+  that starts at the key itself.
+
+The loop runs once per jump. A key takes bucket 0 for sure, bucket 1 with chance 1/2, bucket 2
+with chance 1/3, and so on, so the expected number of iterations is $1 + \frac{1}{2} + \cdots + \frac{1}{n}$.
+This sum is called the **harmonic number** $H(n) \approx \ln n + 0.58$: 7.5 for 1,024 buckets (measured
+in the lookup figure below). The check tests the defining property on 189,000 (key, n) pairs:
+$\text{jump}(k, n+1)$ is either $\text{jump}(k, n)$ (the key stays) or $n$ (it moves to the new bucket),
+with zero violations. It also tests that 20,000 keys fill 10 buckets evenly: chi-square 9.8 with 9
+degrees of freedom, where a fair hash exceeds 21.67 only 1% of the time.
 
 **The catch:** buckets are numbered 0..n-1 and you can only add or remove the **last** one. If
 node 3 of 10 dies you cannot remove bucket 3. So jump hash maps keys to **logical shards**
@@ -384,10 +446,12 @@ vanishes, rather than caches over servers that fail arbitrarily.
 ### 5.3 Maglev hashing
 
 Eisenbud et al. (Google, NSDI 2016), designed for a software network load balancer that must
-pick a backend per packet at line rate. Each backend gets a pseudo-random permutation of the
-$M$ table slots (an `offset` and a `skip`, with $M$ prime so every skip generates a full cycle);
-backends take turns claiming their next preferred free slot until the table is full
-(`Maglev._populate`, 15 lines).
+pick a backend per packet at line rate. Each backend gets a pseudo-random order of the $M$ table
+slots: its hash gives an `offset` and a `skip`, and it prefers the slots offset, offset + skip,
+offset + 2 · skip, ... (mod $M$). $M$ must be prime, so that every skip visits every slot. With
+$M = 5$ and skip 2 the order is 0, 2, 4, 1, 3; with $M = 6$ it is 0, 2, 4, 0, 2, 4, and slots 1, 3
+and 5 are never reached. The backends take turns claiming their next preferred free slot until the
+table is full (`Maglev::_populate`, 15 lines).
 
 **Properties:** lookup is one array read, `table[hash % M]`. Because backends take strict turns,
 each one ends with $\lfloor M/N \rfloor$ or $\lceil M/N \rceil$ slots: the check measures 6,553
@@ -398,13 +462,14 @@ the keys-moved figure above shows the extra movement with a small 5,003-slot tab
 
 ### 5.4 Choosing
 
-![Lookup cost and memory per scheme](images/lookup_cost.png)
+![Lookup cost and memory per scheme](images/lookup_cost.svg)
 
 **What to look at:** left, work per lookup vs N: Maglev is flat at one table read; jump grows
 as $H(N)$ (7.5 iterations at N = 1,024, the dotted line is the exact harmonic number); the ring
 needs $\log_2(100N)$ ≈ 17 binary-search steps at N = 1,024; rendezvous needs N = 1,024 hash
-computations. Right, routing state per client: the ring's 100 tokens per node reach 1.6 MB at
-1,024 nodes, Maglev's table is a constant 128 KB, rendezvous and jump need only the node list.
+computations. Right, routing state per client: the ring's 100 tokens per node (8 bytes for the
+position, 8 for the owner) reach 1.6 MB at 1,024 nodes, Maglev's table is a constant 128 KB,
+rendezvous and jump need only the node list.
 
 | Scheme | Lookup | State | Moves on resize | Balance | Arbitrary node removal | Use when |
 |---|---|---|---|---|---|---|
@@ -443,13 +508,17 @@ consumer parallelism you will need in years, or create a new topic and migrate
 assignment to be balanced (every node holds $\lfloor P/N \rfloor$ or $\lceil P/N \rceil$
 partitions) and to move as few partitions as possible. The trick is in who gets the
 $P \bmod N$ "extra" partitions: give them to the nodes that **already hold the most**, so they
-have to give away the least. `rebalance.py`:
+have to give away the least. `targets` in `rebalance.hpp`:
 
-```python
-def targets(current, nodes, p):
-    base, extra = divmod(p, len(nodes))
-    ranked = sorted(nodes, key=lambda n: (-current.get(n, 0), n))
-    return {n: base + (1 if i < extra else 0) for i, n in enumerate(ranked)}
+```cpp
+inline Dict<std::string, int> targets(const Dict<std::string, int>& held, const Names& nodes, int p) {
+    const int n = static_cast<int>(nodes.size()), base = p / n, extra = p % n;
+    Names ranked = nodes;  // fullest first, then by name
+    std::ranges::sort(ranked, {}, [&](const std::string& node) { return std::pair(-held.get(node), node); });
+    Dict<std::string, int> out;
+    for (int i = 0; i < n; ++i) out[ranked[i]] = base + (i < extra ? 1 : 0);
+    return out;
+}
 ```
 
 Orphaned partitions (from removed nodes) and the excess of over-full nodes go into a pool;
@@ -461,7 +530,7 @@ under-full nodes take from the pool; nothing else moves. With $P = 256$:
 | add n4, n5 (4 → 6) | 84 (32.8%) | 2/6 = 33% | 42, 42, 43, 43, 43, 43 |
 | remove n3 (4 → 3) | 64 (25.0%) | its 64 partitions | 85, 85, 86 |
 
-The check runs 240 random membership changes (P from 64 to 500, 2–9 nodes) and compares every
+The check runs 240 random membership changes (P from 64 to 500, 1–9 nodes) and compares every
 move count with a brute force that tries **every** choice of which nodes get the extra
 partition: all 12,144 moves are minimal and every assignment is balanced.
 
@@ -482,7 +551,7 @@ flowchart LR
 
 This is section 11's snapshot-plus-log migration applied to one partition. Budget the time:
 moving 1/5 of a 30 TB cluster is 6 TB; throttled to 200 MB/s so foreground latency survives,
-that is $6 \times 10^{12} / 2 \times 10^{8} = 30{,}000$ s, about 8.3 hours. Rebalancing is a
+that is $6 \times 10^{12} / (2 \times 10^{8}) = 30{,}000$ s, about 8.3 hours. Rebalancing is a
 background job measured in hours, which is why you add capacity **before** you need it.
 
 **Automatic or manual?** Fully automatic rebalancing is convenient and dangerous: if a node is
@@ -493,10 +562,13 @@ and Cassandra require an explicit operator action to rebalance; DynamoDB, Spanne
 automate it behind conservative heuristics.
 
 **Choosing P.** Pick P so that a partition at the largest data size you plan for is still
-small enough to move in minutes to tens of minutes, and so that $P/N_{\max} \geq$ ~10 for
-balance. A number with many divisors helps when you map logical shards onto physical machines in
-equal groups: Notion picked 480 (divisible by 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30, 32,
-...) so it could run 480 logical shards on 32 machines (15 each) and later on other divisors.
+small enough to move in minutes to tens of minutes, and so that P is at least ~10 times the
+largest node count $N$ you plan for. Why 10? The fullest node holds at most one partition more than
+the average $P/N$, so max/mean is at most $1 + N/P$: 1.1 for $P = 10N$, but 1.5 for $P = 2N$.
+
+A number with many divisors helps when you map logical shards onto physical machines in equal
+groups: Notion picked 480 (divisible by 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30, 32, ...) so
+it could run 480 logical shards on 32 machines (15 each) and later on other divisors.
 
 ## 7. Request routing: how a request finds its partition
 
@@ -518,8 +590,8 @@ KRaft, Vitess's topology server), **gossip** among the nodes (Cassandra, Redis C
 Chubby, DynamoDB's request routers + metadata).
 
 The safety mechanism is the same everywhere: the map has a **version (epoch)**, the owner
-checks ownership on every request, and a non-owner refuses with a redirect (`Cluster.request`
-returns `("MOVED", owner)`; `Client.call` updates that one map entry and retries):
+checks ownership on every request, and a non-owner refuses with a redirect (`Cluster::request`
+returns `{Reply::MOVED, owner}`; `Client::call` updates that one map entry and retries):
 
 ```mermaid
 sequenceDiagram
@@ -557,19 +629,21 @@ are far more popular than others, and real workloads are skewed: the popularity 
 popular item is roughly proportional to $1/k^\alpha$ (Zipf). For a single key, no placement
 function helps: it lives on one partition.
 
-**The bound.** With $n$ keys, the top key's share of traffic is
+**The bound.** Start with three keys and $\alpha = 1$: their weights are 1, 1/2 and 1/3, together
+11/6, so their shares of the traffic are 55%, 27% and 18%. With $n$ keys, the weight of the top key
+is 1 and the sum of all weights is called $H_{n,\alpha}$, so its share is
 
 ```math
 p_1 = \frac{1}{H_{n,\alpha}}, \qquad H_{n,\alpha} = \sum_{k=1}^{n} \frac{1}{k^{\alpha}}, \qquad
 H_{n,1} \approx \ln n + 0.577
 ```
 
-For $n = 100{,}000$ and $\alpha = 1$: $H \approx 11.51 + 0.58 = 12.09$, so $p_1 = 8.27\%$. With
+For $n = 100{,}000$ and $\alpha = 1$: $H \approx 11.51 + 0.58 = 12.09$, so $p_1 = 1/12.09$ = 8.27%. With
 $S$ shards the mean shard gets $1/S$ of traffic, so the shard holding the top key has at least
 $S \cdot p_1$ times the mean: 1.32 with 16 shards. More importantly, once $S > 1/p_1 \approx 12$,
 **adding shards does not reduce the hottest shard's absolute load** below 8.27% of all traffic:
 at 1M requests/s, that is ~83,000 requests/s on one shard, whatever you do with hashing.
-`hotkeys.py` measures it on 200,000 requests over 16 shards:
+`./run partitioning/hotkeys` measures it on 200,000 requests over 16 shards:
 
 | Zipf α | Top key's share | Max/mean shard load |
 |---|---|---|
@@ -586,33 +660,40 @@ too).
 requests per second. `SpaceSaving` (Metwally et al., 2005) keeps only $k$ counters; a new key
 evicts the minimum and inherits its count + 1 (recording that count as its possible error).
 
-It guarantees that every key with true count $> n/k$ is in the table and that each estimate
-over-counts by at most $n/k$. The check streams 20,000 Zipf requests over 5,000 keys with
-$k = 50$ ($n/k = 400$): all 5 keys above 400 are found and every estimate is within bounds. With
-$k = 64$ on the α = 1.1 workload it reports exactly `key0` ... `key7` as the top 8. In production
-this runs per node per time window and feeds a "hot key" list to the routing layer
-([`../probabilistic/`](../probabilistic/) covers Count-Min and friends).
+After $n$ requests it guarantees that every key with true count $> n/k$ is in the table and that
+each estimate over-counts by at most $n/k$. The reason: every request adds 1 to exactly one counter,
+so the $k$ counters always add up to $n$, and the smallest is at most $n/k$. A new key inherits
+exactly that smallest value, and that is all it can be wrong by. And an evicted key was seen at
+most as often as its counter said, so at most $n/k$ times.
+
+The check streams 20,000 Zipf requests over 5,000 keys with $k = 50$ ($n/k = 400$): all 5 keys above
+400 are found and every estimate is within bounds. With $k = 64$ on the α = 1.1 workload it reports
+exactly `key0` ... `key7` as the top 8. In production this runs per node per time window and feeds a
+"hot key" list to the routing layer ([`../probabilistic/`](../probabilistic/) covers Count-Min and
+friends).
 
 **Step 2: change the key, not the hash.**
 
 | Mitigation | How | Cost | Use when |
 |---|---|---|---|
-| **Salting / write sharding** | Write to `key#r` with random $r < s$; readers read all $s$ sub-keys and combine | Reads fan out $s$x | Write-heavy keys: counters, likes, append-only logs (sum the sub-counters) |
+| **Salting / write sharding** | Write to `key#r` with random $r < s$; readers read all $s$ sub-keys and combine | Each read becomes $s$ reads | Write-heavy keys: counters, likes, append-only logs (sum the sub-counters) |
 | **Hot-key read replicas** | Copy the key to $r$ shards; each read picks one | Writes go to $r$ copies; staleness | Read-heavy keys: a celebrity's profile, a config blob |
 | **Cache in front** | Local in-process L1 cache for the top keys | Staleness bounded by TTL | Read-heavy, tolerant of seconds of staleness ([`../caching/`](../caching/)) |
 | **Split the entity** | Break the celebrity's follower list / a huge channel into chunks keyed `(id, chunk)` | Application logic | Large collections under one key |
 | **Isolate** | Move the hot partition (or tenant) to its own node | A node per whale | Few, stable whales |
 | **Change the design** | E.g. don't fan out a celebrity's tweets on write; pull them at read time | Read-time merge | Feeds ([`../interviews/05-news-feed.md`](../interviews/05-news-feed.md)) |
 
-![Hot keys before and after salting](images/hotkey_salting.png)
+![Hot keys before and after salting](images/hotkey_salting.svg)
 
 **What to look at:** left, per-shard load for α = 1.1 over 16 shards: before salting the shard
 holding `key0` runs at 2.79x the mean (the shard you must provision for); salting the top 8 keys
 into 16 sub-keys brings the maximum to 1.25x. Right, the bill: as skew grows, plain hashing's
-max/mean follows its $S \cdot p_1$ lower bound upward (4.6x at α = 1.3), salting keeps it near
-1.3x, but the dotted line shows the average number of shard reads per logical read climbing to
+max/mean follows its $S \cdot p_1$ lower bound upward (4.6x at α = 1.3), salting keeps it at 1.4x
+or less, but the dotted line shows the average number of shard reads per logical read climbing to
 6.06 at α = 1.1 and above 9 at α = 1.3, because the salted keys are a large fraction of all
-traffic and each read fans out 16 ways. **Salting moves the problem from writes to reads:** salt
+traffic and each read fans out 16 ways. You can predict this bill: a read costs 1 shard request,
+plus 15 more if its key is salted. At α = 1.1 the 8 salted keys get 33.8% of the traffic, so the
+average is 1 + 15 × 0.338 = 6.1. **Salting moves the problem from writes to reads:** salt
 with the smallest $s$ that fixes the write hot spot, and only for keys that are write-hot.
 
 **Systems that do this for you:** DynamoDB's adaptive capacity lets a hot partition borrow
@@ -638,7 +719,8 @@ update the row's partition **and** the index partition of every term it adds or 
 are usually on other machines: either a distributed transaction (Spanner, CockroachDB) or an
 asynchronous update that leaves the index briefly stale (DynamoDB global secondary indexes).
 
-`secondary_index.py` loads 20,000 rows with three indexed fields over 16 partitions:
+`./run partitioning/secondary_index` loads 20,000 rows with three indexed fields over 16
+partitions:
 
 | | Local index | Global index |
 |---|---|---|
@@ -646,6 +728,10 @@ asynchronous update that leaves the index briefly stale (DynamoDB global seconda
 | Partitions touched per query `color=red` (3,285 rows) | 16 | 1 |
 | Partitions touched per query `city=city7` (512 rows) | 16 | 1 |
 | Consistency of the index | always (same local transaction) | synchronous = distributed txn; async = stale |
+
+Why 3.80 and not 4? Sometimes two of the three terms live on the same index partition. One given
+partition is missed by all three terms with chance $(15/16)^3$, so of the 16 partitions
+$16 \cdot (1 - (15/16)^3) = 2.82$ are touched on average, plus the row's own: 3.82.
 
 Both return exactly the brute-force answer. The check then applies 600 random updates and
 re-queries after each: local and synchronous-global always match brute force (8 vs 1 partitions
@@ -657,8 +743,10 @@ fetching the rows themselves can again touch many partitions unless the index st
 the attributes the query needs, as DynamoDB GSIs let you do.
 
 **The tail-latency tax of scatter-gather.** A query that fans out to $n$ partitions finishes
-when the **slowest** one answers. If each partition is slow (a GC pause, a compaction, a noisy
-neighbour) with probability $q$ independently, then
+when the **slowest** one answers. Say each partition is slow (a GC pause, a compaction, a noisy
+neighbour) with probability $q$, so it is fast with probability $1 - q$. If the partitions are
+independent of each other, the probabilities multiply: all $n$ are fast with probability
+$(1 - q)^n$. In every other case the query is slow:
 
 ```math
 P(\text{query slow}) = 1 - (1 - q)^{n}, \qquad q = 1\%,\; n = 100:\; 1 - 0.99^{100} = 63.4\%
@@ -666,7 +754,8 @@ P(\text{query slow}) = 1 - (1 - q)^{n}, \qquad q = 1\%,\; n = 100:\; 1 - 0.99^{1
 
 This is Dean and Barroso's "The Tail at Scale" (2013) example: a 1-in-100 event per server
 becomes the common case for a fan-out of 100. `scatter_gather()` simulates shards at ~2 ms with a
-1% chance of a 50–150 ms hiccup:
+1% chance of a 50–150 ms hiccup. (p50 is the median: half of the queries are faster. p99 is the
+time that 99 of 100 queries beat.)
 
 | Fan-out | p50 (ms) | p99 (ms) | P(slow) simulated | $1 - 0.99^n$ |
 |---|---|---|---|---|
@@ -677,7 +766,7 @@ becomes the common case for a fan-out of 100. `scatter_gather()` simulates shard
 | 100 | 80.1 | 148.9 | 0.629 | 0.634 |
 | 256 | 123.5 | 149.6 | 0.924 | 0.924 |
 
-![Scatter-gather tail latency](images/scatter_gather.png)
+![Scatter-gather tail latency](images/scatter_gather.svg)
 
 **What to look at:** on the left, the query's p99 is already 127 ms at a fan-out of 4 (a single
 shard's p99 is 53 ms) and saturates near the worst hiccup; worse, the **median** jumps from 6 ms
@@ -745,7 +834,7 @@ The data is terabytes, the service cannot go down for the copy, and writes keep 
 you copy. Every production migration (Vitess `Reshard`/`MoveTables`, Notion's 2021 Postgres
 resharding, Stripe's "online migrations" playbook, Figma's and Slack's moves) is a variant of
 **copy + capture concurrent writes + catch up + verify + short cutover**. The interesting part is
-how each shortcut loses data. `resharding.py` runs four strategies against the same random write
+how each shortcut loses data. `resharding.hpp` runs four strategies against the same random write
 workload, tick by tick: 5,000 rows, copied in batches of 100, while the application writes 20
 rows per tick. A copy job reads a batch in one tick and writes it in the next (real copy jobs
 have exactly this read → write gap).
@@ -776,11 +865,11 @@ have exactly this read → write gap).
    a **monotonic per-row version or the source's LSN**, never `updated_at`: application clocks
    skew and two writes in the same millisecond tie, so a timestamp compare can keep the older row.
 
-   ```python
-   def put_if_newer(store, key, row):
-       cur = store.get(key)
-       if cur is None or cur[1] < row[1]:   # row = (value, version)
-           store[key] = row
+   ```cpp
+   inline void put_if_newer(Table& store, const std::string& key, const Row& row) {
+       const auto it = store.find(key);
+       if (it == store.end() || it->second.version < row.version) store[key] = row;
+   }
    ```
 4. **Snapshot + change-log replay.** Take a consistent snapshot at log position L (a binlog GTID,
    a WAL LSN, a CDC offset), copy the snapshot, then replay the change log from L until the lag
@@ -789,7 +878,7 @@ have exactly this read → write gap).
    write), which is why this is what Vitess VReplication, most CDC-based migrations, and
    database-native tools do.
 
-![Rows lost or corrupted by each migration strategy](images/resharding.png)
+![Rows lost or corrupted by each migration strategy](images/resharding.svg)
 
 **What to look at:** left, the mean over 5 runs: copy-then-switch corrupts 500 rows, blind
 backfill 18, the two correct methods 0. Right, the damage as the application write rate during
@@ -845,14 +934,18 @@ time-ordered** (B-tree insert locality, newest-first by primary key, cursor pagi
 53 bits, so send IDs as strings), and **not leaking** what you care about (sequential IDs reveal
 volume and are enumerable; time-based IDs reveal creation time).
 
-**UUIDv4 (122 random bits)** needs no coordination at all. Uniqueness is probabilistic, from the
-birthday bound:
+**UUIDv4 (122 random bits)** needs no coordination at all. Uniqueness is only probabilistic, and
+the **birthday bound** says how probable. In a class of 23 people the chance that two share a
+birthday is already 50%, because what counts is the number of *pairs*: 23 people make 253 pairs, and
+each pair matches with chance 1/365. In the same way, $n$ IDs make about $n^2/2$ pairs, and two IDs of
+$b$ random bits are equal with chance $1/2^b$. So the expected number of equal pairs is
+$n^2/2^{b+1}$, and the chance of having none is about $e$ to the minus that number:
 
 ```math
 P(\text{any collision among } n) \approx 1 - e^{-n^2 / 2^{b+1}}
 ```
 
-`ids.py` evaluates it: random **64-bit** IDs collide with probability $2.7 \times 10^{-8}$ at a
+`./run partitioning/ids` evaluates it: random **64-bit** IDs collide with probability $2.7 \times 10^{-8}$ at a
 million IDs but **2.7%** at a billion, which is why you do not use random 64-bit IDs at scale;
 122 random bits give $9.4 \times 10^{-14}$ even at $10^{12}$ IDs. (The check confirms the formula
 by Monte Carlo on small IDs: 0.445 simulated vs 0.456 predicted for 400 random 17-bit IDs.) The
@@ -862,7 +955,7 @@ lands on a random leaf page.
 **Snowflake (Twitter, 2010)** packs a timestamp, a worker id and a per-millisecond sequence into
 63 bits:
 
-![ID bit layouts](images/id_layouts.png)
+![ID bit layouts](images/id_layouts.svg)
 
 **What to look at:** all three layouts put the **timestamp in the most significant bits**,
 which is what makes them sort by time. Snowflake: 41 bits of milliseconds ($2^{41}$ ms = 69.7
@@ -872,25 +965,28 @@ of **logical shard id** (8,192 shards) and 10 bits of sequence, so the ID tells 
 owns the row. UUIDv7 (RFC 9562, 2024) keeps 48 bits of Unix milliseconds and fills the remaining
 74 bits with a counter and randomness: no worker id to assign, at the cost of 128 bits.
 
-The generator, `ids.py`, with its two hard cases:
+The generator, `Snowflake::next_id` in `ids.hpp`, with its two hard cases:
 
-```python
-def next_id(self) -> int:
-    now = self.clock.now()
-    if now < self.last_ms and self.handle_backwards:
-        if self.last_ms - now > self.max_backward:
-            raise ClockMovedBackwards(f"clock moved back {self.last_ms - now} ms")
-        now = self._wait_until(self.last_ms)    # small step: wait it out
-    if now == self.last_ms:
-        self.seq = (self.seq + 1) & MAX_SEQUENCE
-        if self.seq == 0:                         # 4,096 IDs this ms: borrow the next ms
-            now = self._wait_until(self.last_ms + 1)
-    else:
-        self.seq = 0
-    self.last_ms = now
-    return ((now - self.epoch) << (WORKER_BITS + SEQUENCE_BITS)) | (
-        self.worker << SEQUENCE_BITS) | self.seq
+```cpp
+i64 next_id() {
+    i64 now = clock_.now();
+    if (now < last_ms && options.handle_backwards) {
+        if (last_ms - now > options.max_backward_ms)
+            throw ClockMovedBackwards(f("clock moved back {} ms", last_ms - now));
+        now = wait_until(last_ms);  // small step: wait it out
+    }
+    if (now == last_ms) {
+        sequence = (sequence + 1) & MAX_SEQUENCE;
+        if (sequence == 0) now = wait_until(last_ms + 1);  // 4,096 IDs in this ms: go on in the next one
+    } else {
+        sequence = 0;
+    }
+    last_ms = now;
+    return ((now - options.epoch_ms) << (WORKER_BITS + SEQUENCE_BITS)) | (worker << SEQUENCE_BITS) | sequence;
+}
 ```
+
+(`x << 22` moves the bits of x 22 places to the left, and `|` fills the gap with the other fields.)
 
 - **Sequence overflow:** more than 4,096 requests in one millisecond → wait for the next
   millisecond. The check drives a worker at 6,000 calls/ms for **1,000,000 IDs**: 169 waits, every
@@ -928,16 +1024,20 @@ end, which starts a fresh page (InnoDB and PostgreSQL both special-case this rig
 | UUIDv4 (random) | 0.70 | 1,347 | 693 | 0.97 |
 | UUIDv7 (time-ordered) | 1.00 | 938 | 17 | 0.02 |
 
-Random keys leave pages $\ln 2 \approx 69\%$ full on average (the classic result for random
-insertion into B-trees; the check measures 0.698 on 40,000 keys) and touch a random page on
-every insert, so once the index outgrows memory **almost every insert is a page read**. Time-
-ordered keys append to the rightmost page: full pages, ~1 miss per page of 64 inserts.
+Random keys leave pages $\ln 2$ = 69% full on average (the classic result for random insertion into
+B-trees; the check measures 0.698 on 40,000 keys). A page that is full splits into two halves, so
+with room for $C$ keys every page holds between $C/2$ and $C$. A fuller page also catches more of the
+random inserts, so it passes through the large sizes faster and we see fewer of them: the number of
+pages with $x$ keys falls like $1/x^2$. The average of $x$ from $C/2$ to $C$ with these weights is
+$C \ln 2$. Random keys also touch a random page on every insert (1,000 inserts reached 693 of the
+1,347 pages), so once the index outgrows memory **almost every insert is a page read**.
+Time-ordered keys append to the rightmost page: full pages, ~1 miss per page of 64 inserts.
 
-![What random vs time-ordered IDs do to a B+-tree](images/btree_ids.png)
+![What random vs time-ordered IDs do to a B+-tree](images/btree_ids.svg)
 
 **What to look at:** left, page misses per insert vs buffer-pool size: UUIDv4 stays near 1 miss
-per insert until the pool holds most of the tree (~1,000 pages), UUIDv7 and Snowflake stay near
-0.02 at any pool size. Right, the fill factor: UUIDv4 sits on the $\ln 2$ line, UUIDv7 at 1.00,
+per insert until the pool holds a good part of the tree (897 pages), UUIDv7 and Snowflake stay
+near 0.02 at any pool size. Right, the fill factor: UUIDv4 sits on the $\ln 2$ line, UUIDv7 at 1.00,
 and Snowflake from 16 interleaved workers at **0.53**: k-sorted is not sorted. Within each
 millisecond, inserts from 16 workers land in the middle of the rightmost page, so our simple
 split rule falls back to 50/50 splits. Real engines use smarter split-point heuristics, but the
@@ -993,9 +1093,9 @@ inside the tenant: Slack moved some tables from workspace-sharding to channel-sh
 - **What they did:** consistent hashing with virtual nodes (section 4, `HashRing`), MD5 of the key
   as its position, and a preference list of the first N **distinct physical** nodes clockwise.
   The paper compares three strategies: random tokens defining the partitions; random tokens with
-  equal-sized partitions; and Q equal-sized partitions with Q/S tokens per node. The last had the
-  best load balance and made bootstrap, recovery and archival simpler, because partitions became
-  fixed units moved as files: section 6's fixed partitions (`rebalance.py`).
+  equal-sized partitions; and Q equal-sized partitions with Q/S tokens on each of S nodes. The
+  last had the best load balance and made bootstrap, recovery and archival simpler, because
+  partitions became fixed units moved as files: section 6's fixed partitions (`rebalance.hpp`).
 - **Trade-off / what it cost:** a partition assignment everyone must agree on (spread by gossip),
   and a Q chosen up front.
 - **Lesson for your interviews:** "Separate key → partition (fixed, hashed) from partition →
@@ -1061,7 +1161,7 @@ inside the tenant: Slack moved some tables from workspace-sharding to channel-sh
 - **What they did:** several thousand **logical** shards (Postgres schemas) on far fewer physical
   servers, and IDs made **inside the database** by a PL/pgSQL function: 41 bits of ms since a
   custom epoch, 13 bits of logical shard id, 10 bits of a per-schema sequence mod 1,024
-  (`instagram_id` in `ids.py`). Moving a logical shard changes only the logical → physical map.
+  (`instagram_id` in `ids.hpp`). Moving a logical shard changes only the logical → physical map.
 - **Trade-off / what it cost:** a row can never change logical shard; 1,024 IDs per shard per ms.
 - **Lesson for your interviews:** "Many logical shards on few machines from day one; resharding
   then moves whole logical shards and never rewrites keys."
@@ -1228,10 +1328,10 @@ Answer each one out loud in under two minutes, then open the answer.
 3. [Senior] Derive the fraction of keys that move under `hash mod N` when N becomes N+1.
    <details><summary>Answer</summary>
 
-   A key stays iff $h \bmod N = h \bmod (N+1)$, which over a period of $N(N+1)$ values holds for
-   exactly the $N$ values $h \bmod N(N+1) < N$. So $P(\text{stay}) = 1/(N+1)$ and
-   $P(\text{move}) = N/(N+1)$: 90.9% at 10 → 11 (measured 91.1%). Ideal is $1/(N+1)$, all to the
-   new node.
+   A key stays only if $h \bmod N = h \bmod (N+1) = r$. Then $h - r$ is divisible by $N$ and by
+   $N+1$, which have no common factor, so by $N(N+1)$. Of $N(N+1)$ consecutive values exactly $N$
+   stay (one per $r$). So $P(\text{stay}) = 1/(N+1)$ and $P(\text{move}) = N/(N+1)$: 90.9% at 10 → 11
+   (measured 91.1%). Ideal is $1/(N+1)$, all to the new node.
 
    **Follow-up:** And with consistent hashing, which keys move, and to where? — About $1/(N+1)$
    of them, all to the new node; with $v$ vnodes per node they come from many existing nodes in
@@ -1251,22 +1351,22 @@ Answer each one out loud in under two minutes, then open the answer.
    **Follow-up:** A 10-node ring uses 16 vnodes per node. A machine with twice the capacity
    joins with 32 tokens. Which nodes give up keys, and how much data moves? — Only the owners of
    the arcs the 32 new tokens land in give anything up, each the slice just before a new token;
-   nothing moves between old nodes. P(a given node donates nothing) is about
-   $(1 - 1/10)^{32} \approx 3\%$, so nearly all 10 donate, but very unevenly (in 20 rings built
+   nothing moves between old nodes. The chance that a given node donates nothing is about
+   $(1 - 1/10)^{32}$ = 3%, so nearly all 10 donate, but very unevenly (in 20 rings built
    with `HashRing`: 9.7 donors on average, the largest giving ~4.7% of the keyspace, the
-   smallest ~0.2%). The new node ends up owning $32/192 = 2/12 \approx 16.7\%$ in expectation,
+   smallest ~0.2%). The new node ends up owning $32/192 = 2/12$ = 16.7% in expectation,
    so ~1.7 TB of a 10 TB dataset moves; with only 32 random tokens its actual share is
-   Beta(32, 160), std/mean ≈ 16% (measured 11–23% over the 20 rings). Compare mod-N: ~91% of
-   keys would move.
+   Beta(32, 160), std/mean ≈ 16% (its share was between 11% and 23% in the 20 rings). Compare
+   mod-N: ~91% of keys would move.
 
    </details>
 
 5. [Staff] Why does a node's share of the ring have relative std $\approx 1/\sqrt{v}$?
    <details><summary>Answer</summary>
 
-   $Nv$ uniform random tokens cut the circle into Dirichlet(1, ..., 1) arcs; a node's share is
-   the sum of its $v$ arcs, which is Beta($v$, $(N-1)v$), with variance
-   $\frac{(N-1)}{N^2(Nv+1)}$. Divide the std by the mean $1/N$: $\sqrt{(N-1)/(Nv+1)}$. The check
+   A node's share is the sum of $v$ random arcs, and long and short arcs cancel. Exactly: with
+   $Nv$ uniform random tokens the share is Beta($v$, $(N-1)v$), with variance
+   $\frac{N-1}{N^2(Nv+1)}$. Divide the std by the mean $1/N$: $\sqrt{(N-1)/(Nv+1)}$. The check
    fits a log-log slope of −0.50. 100x more tokens for 10x better balance.
 
    **Follow-up:** Tokens don't have to be random. Does $1/\sqrt{v}$ still bind? — No: it is the
@@ -1310,8 +1410,8 @@ Answer each one out loud in under two minutes, then open the answer.
    <details><summary>Answer</summary>
 
    It must choose a backend per packet at line rate: Maglev's lookup is one array read
-   (`table[hash % M]`) and each backend gets floor/ceil(M/N) slots, so balance is near perfect.
-   It accepts slightly more than minimal disruption on backend changes (0.24% extra slots in our
+   (`table[hash % M]`) and each backend gets M/N slots, rounded down or up, so balance is near
+   perfect. It accepts slightly more than minimal disruption on backend changes (0.24% extra slots in our
    run with M = 65,537), mitigated by connection tracking, with M much larger than N.
 
    **Follow-up:** How do established TCP connections survive a backend change if the table
@@ -1341,14 +1441,15 @@ Answer each one out loud in under two minutes, then open the answer.
 
    **Follow-up:** Leadership asks you to turn this into a two-way door before launch. What do
    you build, and what does it cost? — Make P a power of two and route by the hash's **top**
-   $\log_2 P$ bits (partition = hash >> (64 − $\log_2 P$), so each partition is a contiguous
-   range of hash space), not `hash mod P`. Then you can **split in place**: a partition splits
-   into two children by one more prefix bit (each child is a contiguous half of the parent's
-   range), both stay on the same node (a metadata change when storage is ordered by hash), then
-   one moves like any partition; 256 → 1,024 is two rounds of local splits, not a rehash of
-   every key. With `hash mod P` the children of partition $i$ would be $i$ and $i + P$ (the next
-   *low* bit), interleaved across the parent's hash order, so every split would be a full scan
-   and rewrite of the parent. Add a versioned routing map with epochs
+   $\log_2 P$ bits, not `hash mod P`. For P = 4 these are two bits: 00, 01, 10 or 11 names the
+   partition. In code, partition = `hash >> (64 - k)` with $k = \log_2 P$, which shifts away all but
+   the top $k$ of the 64 bits. So each partition is a contiguous range of hash space. Then you can
+   **split in place**: a partition splits into two children by one more prefix bit (each child is a
+   contiguous half of the parent's range), both stay on the same node (a metadata change when
+   storage is ordered by hash), then one moves like any partition; 256 → 1,024 is two rounds of
+   local splits, not a rehash of every key. With `hash mod P` the children of partition $i$ would
+   be $i$ and $i + P$ (the next *low* bit), interleaved across the parent's hash order, so every
+   split would be a full scan and rewrite of the parent. Add a versioned routing map with epochs
    so clients learn splits through MOVED replies, and run splits continuously on canaries so
    the path is never cold. The cost is router and map complexity plus a split test suite; the
    payoff is that resharding becomes an operation, not a program (what dynamic splitting in
@@ -1361,7 +1462,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Targets: floor(P/N) each, with the P mod N extras given to the nodes currently holding the
     most (they then give away the least). Pool the orphans and each node's excess over its target;
-    fill under-target nodes from the pool. That is minimal: `rebalance.py` moves 51 of 256 (19.9%)
+    fill under-target nodes from the pool. That is minimal: `rebalance()` moves 51 of 256 (19.9%)
     for 4 → 5 nodes, and the check matches a brute force over all target choices in 240 changes.
     Then copy, catch up, fence, flip the epoch, delete.
 
@@ -1408,7 +1509,7 @@ Answer each one out loud in under two minutes, then open the answer.
 13. [Staff] What does salting cost, quantitatively?
     <details><summary>Answer</summary>
 
-    Reads of a salted key fan out to s sub-keys. In `hotkeys.py`, salting the top 8 keys 16 ways
+    Reads of a salted key fan out to s sub-keys. In our simulation, salting the top 8 keys 16 ways
     (α = 1.1) cut max/mean from 2.79 to 1.25, but raised the average shard reads per logical read
     to 6.06, because those keys are a big share of traffic. Use the smallest s that fixes the
     write hot spot and salt only write-hot keys.
@@ -1455,9 +1556,9 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     The query waits for the slowest shard. If each is slow with probability q, the query is slow
-    with $1 - (1-q)^n$: q = 1%, n = 100 gives 63%. Our simulation: p50 6 ms at 64 shards but 80 ms
-    at 100. Fixes: hedged/tied requests, partial results with deadlines, lower fan-out
-    (co-partition by the queried attribute or a global index).
+    with probability $1 - (1-q)^n$: q = 1%, n = 100 gives 63%. Our simulation: p50 6 ms at 64
+    shards but 80 ms at 100. Fixes: hedged/tied requests, partial results with deadlines, lower
+    fan-out (co-partition by the queried attribute or a global index).
 
     **Follow-up:** Hedging fixes the tail. What does it cost, and when does it backfire? — Extra
     load (about 5% when hedging at p95) and wasted work unless losers are cancelled (tied
@@ -1533,7 +1634,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     UUIDv4 is random: each insert hits a random leaf, leaves end ~ln 2 = 69% full, and once the
     index exceeds RAM nearly every insert is a page miss (0.97 miss rate vs 0.02 for UUIDv7 in
-    `ids.py`). UUIDv7 puts 48 bits of ms first, so inserts append on the right: full pages, few
+    `./run partitioning/ids`). UUIDv7 puts 48 bits of ms first, so inserts append on the right: full pages, few
     misses. Both are 128 bits; v7 leaks creation time.
 
     **Follow-up:** You are stuck with UUIDv4 keys on a 2 TB table. Cheapest mitigation? — Where
@@ -1606,8 +1707,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 18. Exercises
 
-1. **Break the ring's boundary.** In `HashRing.lookup_hash` (`hashing.py`) change `bisect_right`
-   to `bisect_left`. Predict which check fails before you run `partition_check.py`.
+1. **Break the ring's boundary.** In `HashRing::lookup_hash` (`hashing.hpp`) change `upper_bound`
+   to `lower_bound`. Predict which check fails before you run `./run partitioning/partition_check`.
    <details><summary>Observed</summary>
 
    Exactly one line fails, "ring: bisect lookup == brute-force linear scan (incl. wrap-around,
@@ -1617,9 +1718,10 @@ Answer each one out loud in under two minutes, then open the answer.
    a client and the server) must agree, and then it matters on every exact hit.
 
    </details>
-2. **Break minimal rebalancing.** In `rebalance.targets` sort by `current.get(n, 0)` ascending
-   instead of descending (give the extra partitions to the emptiest nodes). Which check fails and
-   by how many moves? Explain why the result is still balanced but no longer minimal.
+2. **Break minimal rebalancing.** In `targets` (`rebalance.hpp`) sort by `held.get(node)` ascending
+   instead of descending: delete the minus sign (this gives the extra partitions to the emptiest
+   nodes). Which check fails and by how many moves? Explain why the result is still balanced but no
+   longer minimal.
    <details><summary>Observed</summary>
 
    Only "fixed partitions: balanced and moves == brute-force minimum" fails (240 membership
@@ -1628,7 +1730,7 @@ Answer each one out loud in under two minutes, then open the answer.
    emptiest nodes, so the fullest nodes must each give away one more partition than necessary.
 
    </details>
-3. **Break Snowflake.** In `Snowflake.next_id` delete the `if self.seq == 0:` wait (both lines).
+3. **Break Snowflake.** In `Snowflake::next_id` (`ids.hpp`) delete the line `if (sequence == 0) ...`.
    Predict the failing check and the number of duplicates in the 1M-ID run (hint: 6,000 calls per
    ms vs a 4,096 sequence space).
    <details><summary>Observed</summary>
@@ -1643,38 +1745,41 @@ Answer each one out loud in under two minutes, then open the answer.
    "consistent hashing with bounded loads": a key walks clockwise past nodes already at
    $\lceil (1+\varepsilon) \cdot \text{mean} \rceil$. Measure max/mean and keys moved on resize for
    ε = 0.25 and 1 vnode; add a check that max/mean ≤ 1 + ε.
-   Success criteria (reference: 10 → 11 nodes, keys `key0` ... `key9999` placed in that order,
-   tokens `h64(node + "#vn0")`): max/mean exactly 1.25 at ε = 0.25 (plain ring with 1 vnode:
-   2.98); keys moved on the resize 21.9% at ε = 0.25 and 3.8% at ε = 1, against 9.1% ideal: the
-   cap buys balance with extra movement, because overflow chains shift when one node joins.
+   Success criteria (reference: nodes `n0` ... `n9`, then `n10` joins; keys `key0` ... `key9999`
+   placed in that order; tokens `h64(node + "#vn0")`): max/mean exactly 1.25 at ε = 0.25 (plain
+   ring with 1 vnode: 2.98); keys moved on the resize 21.9% at ε = 0.25 and 3.8% at ε = 1, against
+   9.1% ideal: the cap buys balance with extra movement, because overflow chains shift when one
+   node joins.
 5. **Weighted ring.** Give nodes vnodes proportional to capacity (1:2:4) and add a check that the
    exact `ownership()` shares are within 10% of 1/7, 2/7, 4/7 at 400 tokens per unit weight.
    Compare with weighted rendezvous at equal memory.
-   Success criteria (reference, tokens `f"{node}#vn{i}"`): relative errors −5.1%, +1.3%, +0.6%
-   at 400 tokens per unit weight and +2.5%, +1.2%, −1.2% at 1,600; the lightest node's error
-   matches the Beta prediction $\sqrt{2400/(400 \cdot 2801)} \approx 4.6\%$ std, which is why a
+   Success criteria (reference: nodes `A`, `B`, `C` with the tokens of `HashRing::add`): relative
+   errors −5.1%, +1.3%, +0.6% at 400 tokens per unit weight and +2.5%, +1.2%, −1.2% at 1,600. The
+   lightest node's error fits the prediction of section 4, std/mean = $\sqrt{\frac{b}{a(a+b+1)}}$ with
+   $a = 400$ own tokens and $b = 2400$ others: $\sqrt{2400/(400 \cdot 2801)}$ = 4.6%, which is why a
    5% tolerance would be flaky. Weighted rendezvous gives exact proportional expected shares
    with O(1) memory per node.
-6. **Replica preference lists.** Add `HashRing.preference_list(key, r)` returning the first r
+6. **Replica preference lists.** Add `HashRing::preference_list(key, r)` returning the first r
    **distinct physical** nodes clockwise. Check that every list has r distinct nodes and that
    removing one node changes at most one entry of each affected list.
-   Success criteria (reference: 10 nodes × 100 vnodes, r = 3, 5,000 keys, remove `n3`): 29.4%
-   of lists change (expected r/N = 30%), every changed list contained `n3`, and no list changes
-   by more than one entry.
-7. **Hedged requests.** In `secondary_index.scatter_gather`, send a duplicate request to a
+   Success criteria (reference: nodes `n0` ... `n9` × 100 vnodes, r = 3, keys `k0` ... `k4999`,
+   remove `n3`): 29.4% of lists change (expected r/N = 30%), every changed list contained `n3`, and
+   no list changes by more than one entry.
+7. **Hedged requests.** In `scatter_gather` (`secondary_index.hpp`), send a duplicate request to a
    second replica when a shard has not answered by its p95, and take the first answer. Measure
    p50, p99 and the extra load at fan-out 100, and add a check.
-   Success criteria (reference: the single-shard p95 is 3.68 ms; 4,000 trials, seed 100):
-   without hedging p50/p99 = 80.1/148.9 ms; hedged 5.5/55.8 ms with 5.0% extra requests. The
-   p99 stays high because a shard is slow on both tries with probability $10^{-4}$, and 100
-   shards make that 1%: explain why a second hedge (or tied requests) is what moves the p99.
+   Success criteria (reference: the single-shard p95 is 3.685 ms; 4,000 trials, seed 100, both
+   tries drawn from the same generator): without hedging p50/p99 = 80.1/148.9 ms; hedged
+   5.5/55.8 ms with 5.0% extra requests. The p99 stays high because a shard is slow on both tries
+   with probability $10^{-4}$, and 100 shards make that 1%: explain why a second hedge (or tied
+   requests) is what moves the p99.
 8. **Load-based range splitting.** Extend `RangePartitioner` to split on **QPS** over a window
    (DynamoDB's split for consumption, CockroachDB's load-based splitting) instead of size. Feed it a
    Zipf workload over sorted keys and show the hottest range's share falling, until a single hot
    key, which no split can divide.
    Success criteria: with Zipf α = 1.0 over 10,000 keys whose sort order is their popularity
    rank, the hottest range's share falls from 100% to within 5% of the top key's own share,
-   $1/H(10{,}000, 1) \approx 10.2\%$, and that range holds exactly one key; add a check that no
+   $1/H(10{,}000, 1)$ = 10.2%, and that range holds exactly one key; add a check that no
    range above the QPS threshold holds more than one key.
 9. **Automatic hot-key salting.** Run `SpaceSaving` per window of 10,000 requests; salt keys whose
    estimated share exceeds 2/S, un-salt them when they cool down, and plot max/mean and read
@@ -1683,7 +1788,7 @@ Answer each one out loud in under two minutes, then open the answer.
    3 takes max/mean from 2.80 to 1.26 at 6.09 shard reads per read): the dynamic version gets
    max/mean ≤ 1.3 within one window after each shift, with average read amplification no worse
    than 6.1, and un-salts every key that leaves the hot set within two windows.
-10. **Deletes during a migration.** Add deletes to `resharding.Workload`. Show that
+10. **Deletes during a migration.** Add deletes to `Workload` (`resharding.hpp`). Show that
     `double_write_versioned` now resurrects deleted rows (the backfill re-inserts them), then fix
     it with versioned tombstones and add a check.
     Success criteria: with 10% of writes being deletes, the unfixed version leaves resurrected
