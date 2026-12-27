@@ -507,7 +507,7 @@ revoked chunk.
 paragraphs, code blocks, table rows; merge small pieces to ~300–500 tokens); semantic splitting
 at embedding-similarity drops; plus a **contextual header** (document title and heading path
 prepended to the chunk text before embedding and BM25 indexing). The companion repo's ablation
-([`../blob_storage/chunking.hpp`](https://github.../blob_storage/chunking.hpp),
+([`rag/chunking.hpp`](https://github.com/aman1117/ml/blob/main/rag/chunking.hpp),
 [`rag/retrieval_eval.hpp`](https://github.com/aman1117/ml/blob/main/rag/retrieval_eval.hpp))
 found the spread between chunkers (0.04–0.13 recall@5) no wider than one confidence interval on
 57 questions; a paired test even favoured crude fixed-size chunks for two of five retrievers, and none
