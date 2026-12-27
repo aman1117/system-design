@@ -1,8 +1,8 @@
 # Design \<X>
 
 > **Asked at:** \<types of companies> · **Difficulty:** ★☆☆ / ★★☆ / ★★★ · **Time:** 45–60 min
-> **Concepts:** <links to the modules used, e.g. [`caching`](../caching/), [`partitioning`](../partitioning/)>
-> **Prerequisite reading:** <module sections to know first, e.g. [`../messaging/`](../messaging/) on delivery semantics>
+> **Concepts:** \<links to the modules used, e.g. [`caching`](../caching/), [`partitioning`](../partitioning/)>
+> **Prerequisite reading:** \<module sections to know first, e.g. [`../messaging/`](../messaging/) on delivery semantics>
 
 How to use this skeleton: copy it, start a 45-minute timer, and fill it in from a blank page in
 the order of section 0. Write numbers, not adjectives. Leave a section half-done rather than
