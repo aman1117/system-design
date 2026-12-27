@@ -1,7 +1,7 @@
 /*
  * Parse Mermaid diagrams with the real Mermaid parser, in Node, without a browser.
  * Usage: node tools/mermaid_parse.js <mermaid.min.js> <blocks.json>
- * Prints {"n": N, "errs": [...]} as one JSON line. Called by tools/mermaid_check.py.
+ * Prints {"n": N, "errs": [...]} as one JSON line. Called by tools/mermaid_check.cpp.
  *
  * The browser bundle only needs a few DOM stubs to load; DOMPurify (used to sanitize labels
  * when rendering) is unavailable without a DOM, so its two methods are shimmed. Parsing does

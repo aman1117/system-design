@@ -1,0 +1,56 @@
+#pragma once
+/// The heart of each module: the functions a principal engineer should be able to write from a
+/// blank page. `./run tools/build_mode verify` proves that each one is exercised by its module's
+/// check: blanking it makes the check fail.
+#include <map>
+#include <string>
+#include <vector>
+
+inline const std::map<std::string, std::vector<std::string>> BUILD_TARGETS = {
+    {"estimation", {"queue_sim.hpp:erlang_c", "queue_sim.hpp:fcfs_waits", "availability.hpp:k_of_n",
+        "tail.hpp:fanout_quantile"}},
+    {"networking", {"lb.hpp:maglev_table", "lb.hpp:BoundedLoadHash.pick",
+        "request_timeline.hpp:slow_start_rounds", "rtc.hpp:best_layer"}},
+    {"api_design", {"pagination.hpp:keyset_page", "idempotency.hpp:IdempotencyStore.begin",
+        "webhooks.hpp:verify", "schema_evolution.hpp:decode"}},
+    {"storage_engines", {"lsm.hpp:LSMTree.flush", "lsm.hpp:SSTable.get", "lsm.hpp:decode_wal",
+        "btree.hpp:BPlusTree._split_leaf", "bloom.hpp:BloomFilter.might_contain",
+        "aries.hpp:ARIES.recover", "aries.hpp:ARIES._undo"}},
+    {"databases", {"mvcc.hpp:MVCCStore.visible", "mvcc.hpp:MVCCStore.commit",
+        "twopl.hpp:LockManager.acquire", "scheduler.hpp:find_cycle"}},
+    {"caching", {"policies.hpp:LRU.access", "policies.hpp:LFU.access", "policies.hpp:ARC.access",
+        "policies.hpp:S3FIFO.access", "policies.hpp:Belady.access", "expiry.hpp:ExpiringStore.active_cycle"}},
+    {"partitioning", {"hashing.hpp:jump_hash", "hashing.hpp:Maglev._populate", "rebalance.hpp:rebalance",
+        "ids.hpp:Snowflake.next_id", "hotkeys.hpp:SpaceSaving.add"}},
+    {"replication", {"clocks.hpp:vc_compare", "clocks.hpp:HLC.receive", "crdt.hpp:RGA._integrate",
+        "crdt.hpp:ot_transform", "merkle.hpp:diff", "leaderless.hpp:merge_versions",
+        "membership.hpp:PhiAccrual.phi", "membership.hpp:Swim._apply"}},
+    {"consensus", {"raft.hpp:RaftNode.start_election", "raft.hpp:RaftNode._on_request_vote",
+        "raft.hpp:RaftNode._on_append_entries", "raft.hpp:RaftNode._advance_commit",
+        "linearizability.hpp:check_key"}},
+    {"messaging", {"log_broker.hpp:PartitionLog.compact", "log_broker.hpp:divergence_offset",
+        "consumer_group.hpp:sticky_assign", "work_queue.hpp:WorkQueue.receive"}},
+    {"stream_processing", {"mapreduce.hpp:run_job", "stream.hpp:WindowOperator.advance_watermark",
+        "stream.hpp:WindowOperator._merge_session", "lakehouse.hpp:Transaction.commit",
+        "lakehouse.hpp:Transaction.conflict_with"}},
+    {"reliability", {"rate_limiters.hpp:TokenBucket.allow", "rate_limiters.hpp:GCRA.allow",
+        "rate_limiters.hpp:SlidingWindowCounter.estimate", "resilience.hpp:CircuitBreaker.record",
+        "resilience.hpp:backoff"}},
+    {"observability", {"sketches.hpp:DDSketch.add", "sketches.hpp:DDSketch.quantile", "gorilla.hpp:encode",
+        "gorilla.hpp:decode", "tracing.hpp:critical_path", "experiments.hpp:srm_test",
+        "experiments.hpp:cuped_estimate"}},
+    {"security", {"passwords.hpp:verify_password", "tokens.hpp:verify", "zanzibar.hpp:Zanzibar._eval",
+        "audit_log.hpp:verify_inclusion", "envelope.hpp:open_", "federation.hpp:ServiceProvider.acs"}},
+    {"probabilistic", {"bloom.hpp:BloomFilter.might_contain", "cms.hpp:CountMinSketch.update",
+        "hll.hpp:HyperLogLog.estimate", "heavy_hitters.hpp:SpaceSaving.update",
+        "sampling.hpp:reservoir_sample", "minhash.hpp:simhash"}},
+    {"search_geo", {"inverted_index.hpp:intersect_gallop", "inverted_index.hpp:InvertedIndex.top_k",
+        "geohash.hpp:encode", "geohash.hpp:cover_circle", "quadtree.hpp:QuadTree.knn",
+        "trie.hpp:TopKTrie._recompute", "vector_search.hpp:HNSW.search_layer",
+        "vector_search.hpp:HNSW.select_neighbors"}},
+    {"blob_storage", {"gf256.hpp:mat_inv", "reed_solomon.hpp:LinearCode.decode",
+        "chunking.hpp:fastcdc_chunks", "object_store.hpp:ChunkStore.gc"}},
+    {"architecture", {"event_sourcing.hpp:EventStore.append", "saga.hpp:Orchestrator.resume",
+        "cells.hpp:CellRouter.place", "feature_flags.hpp:evaluate"}},
+    {"principal", {"capacity.hpp:plan", "cost_model.hpp:tiered_cost", "tradeoff_matrix.hpp:flip_interval"}},
+};

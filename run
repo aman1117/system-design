@@ -1,0 +1,31 @@
+#!/bin/sh
+# Build one program if needed, then run it:
+#   ./run estimation/queue_sim
+#   ./run checks                    every module's check, in learning order
+#   ./run checks caching consensus        just some modules
+# Programs are built in build/; set LAB_BUILD to use another folder (for example a debug build).
+set -e
+cd "$(dirname "$0")"
+if [ $# -eq 0 ]; then
+  sed -n '2,/^set/s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+dir=${LAB_BUILD:-build}
+[ -f "$dir/CMakeCache.txt" ] || cmake -B "$dir" -DCMAKE_BUILD_TYPE=Release > /dev/null
+name=${1%.cpp}
+shift
+build() {
+  log=$dir/last_build.log
+  cmake --build "$dir" --parallel --target "$1" > "$log" 2>&1 || { cat "$log"; exit 1; }
+}
+if [ "$name" = checks ]; then
+  build checks
+  exec "$dir/tools/run_checks" "$@"
+fi
+if [ ! -f "$name.cpp" ]; then
+  echo "no program $name (expected the file $name.cpp)" >&2
+  exit 1
+fi
+[ -f "$dir/$name" ] || cmake -B "$dir" > /dev/null
+build "$(echo "$name" | tr / .)"
+exec "$dir/$name" "$@"
