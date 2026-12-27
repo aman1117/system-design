@@ -12,7 +12,7 @@
 ///     10 bits worker id (1,024 workers) | 12 bits sequence (4,096 IDs per ms per worker). The hard
 ///     parts are the sequence overflow (wait for the next ms) and the CLOCK GOING BACKWARDS (NTP
 ///     step, VM migration): wait if it is a small step, refuse if large.
-///   - Instagram (2012): 41 bits ms | 13 bits logical shard id | 10 bits per-shard sequence,
+///   - Instagram (2011): 41 bits ms | 13 bits logical shard id | 10 bits per-shard sequence,
 ///     generated inside PostgreSQL so the ID embeds the shard that owns the row.
 ///   - ULID / UUIDv7 (RFC 9562, 2024): 48 bits Unix ms + 74-80 random bits: 128-bit, sortable, no
 ///     worker id to assign. Monotonic within a millisecond via a counter.
@@ -145,7 +145,7 @@ inline i64 naive_timestamp_id(SimClock& clock) { return clock.now(); }
 
 // ---------------------------------------------------------------- Instagram: 41 bits ms | 13 shard | 10 sequence
 
-inline constexpr i64 INSTAGRAM_EPOCH_MS = 1314220021721;  ///< the custom epoch in Instagram's 2012 blog example
+inline constexpr i64 INSTAGRAM_EPOCH_MS = 1314220021721;  ///< the custom epoch in Instagram's 2011 blog example
 
 inline i64 instagram_id(i64 now_ms, i64 shard, i64 sequence, i64 epoch_ms = INSTAGRAM_EPOCH_MS) {
     return ((now_ms - epoch_ms) << 23) | ((shard & 0x1FFF) << 10) | (sequence % 1024);

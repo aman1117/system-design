@@ -765,7 +765,7 @@ beyond them, and a badly indexed one falls over far below.
 - **Source:** Evan Klitzke, *Why Uber Engineering Switched from Postgres to MySQL*, Uber
   Engineering blog, 2016.
 
-### Instagram: logical shards and IDs that encode the shard (2012)
+### Instagram: logical shards and IDs that encode the shard (2011)
 
 - **Context:** A small team on PostgreSQL with fast-growing photo and like tables.
 - **Problem:** Data outgrew one primary; IDs had to be unique and time-sortable without a central
@@ -1272,5 +1272,5 @@ Answer each one out loud in under two minutes, then open the answer.
   <https://dev.mysql.com/doc/refman/8.0/en/innodb-transaction-isolation-levels.html>,
   <https://dev.mysql.com/doc/refman/8.0/en/innodb-consistent-read.html>.
 - Kingsbury (2020), *Jepsen: PostgreSQL 12.3* (jepsen.io).
-- Engineering posts of section 13: Uber (2016), Instagram (2012), Notion (2021), Figma (2023,
+- Engineering posts of section 13: Uber (2016), Instagram (2011), Notion (2021), Figma (2023,
   2024), GitHub gh-ost (2016).
