@@ -5,40 +5,52 @@ on:
   pull_request:
 
 jobs:
+  # Every module's check with four compilers, then every link, formula and command in the text.
   checks:
-    runs-on: ubuntu-latest
-    # The official python image pins the interpreter independently of the runner OS
-    # (setup-python has no 3.9 build for newer Ubuntu runners).
-    container: python:${{ matrix.python-version }}-slim
     strategy:
       fail-fast: false
       matrix:
-        # 3.9 is the oldest supported version; 3.11 is the recommended one in the README.
-        python-version: ["3.9", "3.11"]
+        include:
+          - { os: ubuntu-latest, cxx: g++ }
+          - { os: ubuntu-latest, cxx: clang++ }
+          - { os: macos-latest, cxx: clang++ }
+          - { os: windows-latest, cxx: cl }
+    runs-on: ${{ matrix.os }}
+    env:
+      CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@v5
-      - name: Run every module's check and the docs check (standard library only)
-        run: python run_checks.py
+      - if: runner.os != 'Windows'
+        run: ./run checks
+      - if: runner.os == 'Windows'
+        run: .\run.ps1 checks
 
+  # The same checks, stopping at the first memory error or undefined operation.
+  memory-safety:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: LAB_SAFE=1 ./run checks
+
+  # Every program compiles, not only the checks.
+  build-all:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
+
+  # Every diagram, parsed by the real Mermaid parser.
   mermaid:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
       - uses: actions/setup-node@v5
-        with:
-          node-version: "20"
-      - name: Parse every Mermaid diagram with the real Mermaid parser
-        run: python tools/mermaid_check.py
+        with: { node-version: "22" }
+      - run: ./run tools/mermaid_check
 
+  # Every build-mode target is graded: blank it, and its module's check must fail.
   build-mode:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - name: Prove every build-mode target is graded (blank it -> its module's check fails)
-        run: python tools/build_mode.py verify
+      - run: ./run tools/build_mode verify

@@ -8,7 +8,7 @@ dual writes lose data and change data capture (CDC) doesn't; a cell router with 
 shuffle sharding; a feature-flag evaluator with consistent bucketing, monotone staged rollouts, kill
 switches and last-known-good config; the availability, latency and dollar cost of a service boundary;
 and the arithmetic of multi-region writes. No Temporal, no Kafka, no Kubernetes, no LaunchDarkly: you
-see every line, and `architecture_check.py` checks every claim.
+see every line, and `architecture_check.cpp` checks every claim.
 
 > **Prerequisite:** idempotency keys ([`../api_design/`](../api_design/)), the outbox
 > ([`../messaging/`](../messaging/)), replication lag, LWW and CRDTs
@@ -26,37 +26,43 @@ see every line, and `architecture_check.py` checks every claim.
 
 ## Files
 
+Each header (`saga.hpp`) holds the code; the program next to it (`saga.cpp`) runs that code and prints
+the numbers quoted below.
+
 | File | What it teaches |
 |------|-----------------|
-| `event_sourcing.py` | `EventStore` (streams, global positions, `append(..., expected_version)` as compare-and-set); the `BankAccount` aggregate; `Repository` (snapshot + tail replay, counts `events_applied`); `execute` (load, decide, append, retry on conflict); `BalanceProjection` / `OwnerDirectory` read models with checkpoints; `upcast`; `KeyVault` crypto-shredding; `concurrent_withdrawals`; `replay_cost`. |
-| `saga.py` | Trip-booking saga: services with idempotency tables, holds and tombstones; a `Network` that loses requests or responses; `CrashInjector`; `SagaLog`; `Orchestrator` (compensatable steps, pivot, retriable steps, `rebuild` + `resume`); `check_invariants`; `simulate` with negative controls. |
-| `migration.py` | Online migration while the app writes: `run_naive` (dual write + blind backfill) vs `run_cdc` (snapshot at an LSN, versioned backfill, CDC tail, `verify_and_repair`, freeze + cutover, reverse CDC); lag-aware shadow reads. |
-| `cells.py` | `CellRouter`; rollout `Plan`s in waves (`WAVES` by cell, `HOST_WAVES` by host); `expected_blast` (closed form) vs `simulate_rollouts`; shared fleet vs cells; shuffle sharding by enumeration vs $1/\binom{n}{k}$. |
-| `feature_flags.py` | `bucket(salt, unit_id)` (SHA-256 → [0, 1)); `Flag`, `Rule`, `evaluate` (kill switch > targeting rules > percentage rollout); `validate`/`parse` (config as code); `ConfigServer`, `FlagClient` (validate, last-known-good on disk) vs `NaiveClient`; `run_fleet` (bad push, outage, restart, kill switch); `propagation_delays` (poll vs push); chi-square and cohort-overlap helpers. |
-| `service_graph.py` | Call-tree availability (closed form vs brute force over $2^n$ states); in-process vs remote-hop latency; fan-out tail; `monthly_bill` for a modular monolith vs 12 microservices (at 35% and at equal 50% utilization). |
-| `regions.py` | Failover loss = rate x mean lag; active-active LWW conflicts ($2\lambda^2 d$) vs simulation; write latency per strategy. |
-| `architecture_check.py` | 39 checks in about 5 s against brute force, closed forms or invariants, with negative controls. |
-| `saga_visual.py` | Terminal walkthrough: a saga compensating after a lost response and a refused payment, then one committing through an orchestrator crash after the pivot. |
-| `make_figures.py` → `images/` | Draws the 8 figures from the module's own simulations (~25 s). |
+| `event_sourcing.hpp`, `event_sourcing.cpp` | `EventStore` (streams, global positions, `append(..., expected_version)` as compare-and-set); the `BankAccount` aggregate; `Repository` (snapshot + tail replay, counts `events_applied`); `execute` (load, decide, append, retry on conflict); `BalanceProjection` / `OwnerDirectory` read models with checkpoints; `upcast`; `KeyVault` crypto-shredding; `concurrent_withdrawals`; `replay_cost`. |
+| `saga.hpp`, `saga.cpp` | Trip-booking saga: services with idempotency tables, holds and tombstones; a `Network` that loses requests or responses; `CrashInjector`; `SagaLog`; `Orchestrator` (compensatable steps, pivot, retriable steps, `rebuild` + `resume`); `check_invariants`; `simulate` with negative controls. |
+| `migration.hpp`, `migration.cpp` | Online migration while the app writes: `run_naive` (dual write + blind backfill) vs `run_cdc` (snapshot at an LSN, versioned backfill, CDC tail, `verify_and_repair`, freeze + cutover, reverse CDC); lag-aware shadow reads. |
+| `cells.hpp`, `cells.cpp` | `CellRouter`; rollout `Plan`s in waves (`WAVES` by cell, `HOST_WAVES` by host); `expected_blast` (closed form) vs `simulate_rollouts`; shared fleet vs cells; shuffle sharding by enumeration vs $1/\binom{n}{k}$. |
+| `feature_flags.hpp`, `feature_flags.cpp` | `bucket(salt, unit_id)` (SHA-256 → [0, 1)); `Flag`, `Rule`, `evaluate` (kill switch > targeting rules > percentage rollout); `validate`/`parse` (config as code); `ConfigServer`, `FlagClient` (validate, last-known-good on disk) vs `NaiveClient`; `run_fleet` (bad push, outage, restart, kill switch); `propagation_delays` (poll vs push); chi-square and cohort-overlap helpers. |
+| `service_graph.hpp`, `service_graph.cpp` | Call-tree availability (closed form vs brute force over $2^n$ states); in-process vs remote-hop latency; fan-out tail; `monthly_bill` for a modular monolith vs 12 microservices (at 35% and at equal 50% utilization). |
+| `regions.hpp`, `regions.cpp` | Failover loss = rate x mean lag; active-active LWW conflicts ($2\lambda^2 d$) vs simulation; write latency per strategy. |
+| `architecture_check.cpp` | 39 checks in about 2 s against brute force, closed forms or invariants, with negative controls. |
+| `saga_visual.cpp` | Terminal walkthrough: a saga compensating after a lost response and a refused payment, then one committing through an orchestrator crash after the pivot. |
+| `make_figures.cpp` → `images/` | Draws the 8 figures from the module's own simulations (~3 s). |
 
 ### Suggested order
 
-1. Read sections 1–3; run `python architecture/service_graph.py` (~3 s) and compare with section 1.
-2. Read sections 4–5; run `python architecture/event_sourcing.py` (<1 s), then read
-   `event_sourcing.py` top to bottom (`EventStore.append`, `BankAccount`, `Repository`, `execute`).
-3. Read section 6; run `python architecture/saga_visual.py` (Enter at each step), then
-   `python architecture/saga.py` (~1 s) to watch the broken variants leak money and seats.
+Run every command from the repository root. `./run` compiles a program before its first run, which
+takes a few seconds; after that, each one finishes in about 2 seconds or less.
+
+1. Read sections 1–3; run `./run architecture/service_graph` and compare with section 1.
+2. Read sections 4–5; run `./run architecture/event_sourcing`, then read `event_sourcing.hpp` top to
+   bottom (`EventStore::append`, `BankAccount`, `Repository`, `execute`).
+3. Read section 6; run `./run architecture/saga_visual` (Enter at each step), then
+   `./run architecture/saga` to watch the broken variants leak money and seats.
 4. Read sections 7–9 (workflow engines, data patterns, multi-tenancy).
-5. Read section 10; run `python architecture/cells.py` (<1 s).
-6. Read section 11; run `python architecture/regions.py` (~4 s).
-7. Read section 12; run `python architecture/migration.py` (<1 s): naive ends divergent, CDC at zero.
-8. Read section 13; run `python architecture/feature_flags.py` (~5 s): a monotone rollout, two
-   flags with and without a salt, and a naive client failing through a bad config push.
-9. Run `python architecture/architecture_check.py`: every claim so far, in ~5 s.
+5. Read section 10; run `./run architecture/cells`.
+6. Read section 11; run `./run architecture/regions`.
+7. Read section 12; run `./run architecture/migration`: naive ends divergent, CDC at zero.
+8. Read section 13; run `./run architecture/feature_flags`: a monotone rollout, two flags with and
+   without a salt, and a naive client failing through a bad config push.
+9. Run `./run architecture/architecture_check`: every claim so far.
 10. Read sections 14–17 (cost, ADRs, case studies, principal lens).
 11. Answer the interview questions out loud, then do the exercises.
 
-Redraw the pictures with `python architecture/make_figures.py`; run scripts from the repo root.
+Redraw the pictures with `./run architecture/make_figures`.
 
 ---
 
@@ -75,19 +81,26 @@ transaction). This section prices that trade.
 | **Microservices** | Many independently deployable services, each owning its data, talking over the network | Independent deploys, scaling, tech choices and failure isolation; team autonomy at hundreds of engineers | Network latency and partial failure; no cross-service transactions (section 6); distributed debugging; per-service operational floor | Many teams that must ship independently; parts with very different scaling or reliability needs |
 
 **Availability multiplies.** A request succeeds only if every service on its *required* path is up.
-With independent failures, $n$ services each at availability $a$ give $a^n$:
+Of 1,000 requests, 999 get through the first service (99.9% available); 99.9% of those get through the
+second, and so on. If the services fail independently, each one multiplies the share of requests that
+survive by its own availability, so $n$ services at availability $a$ give $a^n$ ($\prod$ means
+"multiply them all"):
 
 ```math
 A_{\text{request}} = \prod_{i \in \text{required}} a_i \qquad 0.999^{10} = 0.990045 \;\Rightarrow\; 5{,}232 \text{ minutes down per year instead of } 526
 ```
 
-`service_graph.py` checks this against brute force. The checkout call tree in `example_tree` has 6
+`service_graph.hpp` checks this against brute force. The checkout call tree in `example_tree` has 6
 required services (gateway, auth, cart, pricing, tax, payments) and 4 *optional* ones
 (recommendations, reviews, ads, loyalty) that have a fallback:
 
-```python
-def tree_availability(node: Node) -> float:
-    return node.availability * math.prod(tree_availability(c) for c in node.required)
+```cpp
+/// P(the request succeeds): the node itself and every required subtree must be up.
+inline double tree_availability(const Node& node) {
+    double below = 1;
+    for (const Node& c : node.required) below *= tree_availability(c);
+    return node.availability * below;
+}
 ```
 
 Enumerating all $2^{10}$ up/down states gives the same 0.994015 as the closed form. Were the 4
@@ -95,9 +108,11 @@ optional services required, it would drop to 0.990045: **graceful degradation is
 availability as removing four services.** Every dependency is either on the critical path (and must
 be far more available than your SLO) or has a fallback (cached value, default, hide the widget).
 
-**Latency adds, and the tail compounds.** `chain_latency` runs the same work (lognormal, median 2 ms
-per step) in one process or with a remote hop between steps (median 0.6 ms of serialization, network
-and sidecar proxies, plus a 0.2% chance of a 50 ms slow hop: a GC pause, a retransmission).
+**Latency adds, and the tail compounds.** `chain_latency` runs the same work in one process or with a
+remote hop between steps. Most steps take about 2 ms and a few take several times longer (a *lognormal*
+distribution with median 2 ms). A remote hop adds a median 0.6 ms of serialization, network and sidecar
+proxies, plus a 0.2% chance of a 50 ms slow hop: a GC pause, a retransmission. In the table, p50 is the
+median (half of the requests are faster) and p99 is the time that 99% of the requests stay under.
 20,000 requests each:
 
 | Sequential hops | Monolith p50 / p99 | Microservices p50 / p99 |
@@ -107,12 +122,15 @@ and sidecar proxies, plus a 0.2% chance of a 50 ms slow hop: a GC pause, a retra
 | 5 | 13.3 / 22.2 ms | 16.6 / **61.5** ms |
 | 10 | 24.6 / 35.9 ms | 31.1 / **80.8** ms |
 
-The median barely notices the hops (+0.6 ms each). The p99 jumps from 24.7 ms at 4 hops to 61.5 ms
-at 5 because $1-(1-0.002)^5 = 0.996\%$: once roughly 1% of requests hit at least one slow hop, the
-slow hop *is* the p99. That is the fan-out law of [`../estimation/`](../estimation/) applied to
-depth, and it is why deep synchronous call chains are a smell.
+The median barely notices the hops (+0.6 ms each). The p99 jumps from 24.7 ms at 4 hops to 61.5 ms at
+5. Why there? Sort 1,000 requests by latency: the p99 is the 990th, and the requests that hit a slow hop
+sit at the very end. If fewer than 10 hit one, the 990th is a normal request; if more than 10 did, it is
+a slow one. A request escapes every slow hop with probability $0.998^5$, so at 5 hops the share that
+hits at least one is $1 - 0.998^5 = 0.00996$, about 10 in 1,000: from there on the slow hop *is* the p99.
+That is the fan-out law of [`../estimation/`](../estimation/) applied to depth, and it is why deep
+synchronous call chains are a smell.
 
-![Availability and latency of a call path](images/composition.png)
+![Availability and latency of a call path](images/composition.svg)
 
 **What to look at:** left, availability falls multiplicatively with each required
 service; at 99.9% each, 50 services in series give 95.12% (25,646 minutes of downtime a
@@ -140,7 +158,7 @@ the benefits of neither. Boundaries should follow the *domain*, so most changes 
   Catalog has descriptions and photos; in Inventory, stock per warehouse; in Pricing, price rules. One
   shared `Product` table is the root of most coupling. Each context gets its own model and storage.
 - **Aggregate**: a cluster of objects kept consistent in *one* transaction. `BankAccount` in
-  `event_sourcing.py` is one: "balance never negative" is enforced inside `withdraw`, and the stream
+  `event_sourcing.hpp` is one: "balance never negative" is enforced inside `withdraw`, and the stream
   version serializes its updates. A transfer between two accounts is not an aggregate but a process
   (a saga, section 6). Keep aggregates small, reference others by ID, update one per transaction.
 - **Context map**: how contexts relate: *shared kernel* (co-owned model, tight coupling),
@@ -247,13 +265,16 @@ sourcing stores the operations and derives the state.
 
 **The event store** is an append-only log of immutable events grouped into *streams* (one per
 aggregate, e.g. `acct-042`), each with a version. Appending is a compare-and-set on that version
-(`event_sourcing.py`):
+(`event_sourcing.hpp`):
 
-```python
-def append(self, stream, new, expected_version, schema=2):
-    current = self.version(stream)
-    if expected_version is not None and expected_version != current:
-        raise ConcurrencyError(f"{stream}: expected v{expected_version}, store has v{current}")
+```cpp
+int append(const std::string& stream, const std::vector<NewEvent>& events, std::optional<int> expected_version,
+           int schema = 2) {
+    int current = version(stream);
+    if (expected_version && *expected_version != current)
+        throw ConcurrencyError(f("{}: expected v{}, store has v{}", stream, *expected_version, current));
+    // ... write the events as versions current + 1, current + 2, ..., then notify the subscribers
+}
 ```
 
 This is **optimistic concurrency** on one stream: two clients load `acct-1` at v2 (balance \$100) and
@@ -271,23 +292,38 @@ scratch and gets exactly the live projection (3 seeds, 4,473 events, 20% in a le
 cost: read models lag the writes, so a writer may need read-your-writes (return the new state from
 the command, or wait until the checkpoint passes the write's position).
 
-**Snapshots.** Loading a stream of $k$ events costs $k$ applies, about $n/2$ on average over a
-stream's life (2,500.5 for 5,000 events). A snapshot every $N$ events cuts a load to $k \bmod N$,
-about $N/2$: 4.5 for $N = 10$, 24.5 for $N = 50$, 99.5 for $N = 200$, exactly what
-`Repository.load` measures. Each snapshot is a write of cost $C$; with $r$ loads per appended event:
+**Snapshots.** Loading a stream of $k$ events costs $k$ applies. While a stream grows from 1 to $n$
+events, the average load costs $(1 + 2 + \dots + n)/n = (n+1)/2$ applies: 2,500.5 for 5,000 events. A
+snapshot every $N$ events leaves only the events after the last one to replay, $k \bmod N$ (the
+remainder of $k$ divided by $N$). The remainders 0, 1, ..., $N-1$ come round equally often, so the
+average is $(N-1)/2$: 4.5 for $N = 10$, 24.5 for $N = 50$, 99.5 for $N = 200$, exactly what
+`Repository::load` measures.
+
+How often should you take one? Each snapshot is itself a write, with cost $C$ (counted in event
+applies), and the stream is loaded $r$ times for every event appended to it. With $C = 50$ and $r = 1$,
+the work per appended event is:
+
+| Snapshot every $N$ events | Replay, about $rN/2$ | Snapshot writes, $C/N$ | Total |
+|---|---|---|---|
+| 5 | 2.5 | 10 | 12.5 |
+| **10** | 5 | 5 | **10** |
+| 20 | 10 | 2.5 | 12.5 |
+
+A larger $N$ makes the first cost grow and the second shrink, and the sum is smallest where the two are
+equal, $rN/2 = C/N$. Solving for $N$ gives the best interval $N^{\ast}$:
 
 ```math
 \text{work per event} \approx r \cdot \frac{N}{2} + \frac{C}{N} \quad\Rightarrow\quad N^* = \sqrt{\frac{2C}{r}} \qquad (C = 50,\; r = 1 \Rightarrow N^* = 10)
 ```
 
-![Replay cost vs snapshot interval](images/replay_snapshot.png)
+![Replay cost vs snapshot interval](images/replay_snapshot.svg)
 
 **What to look at:** left, replay cost per load is a line of slope 1 in log-log space ($\approx N/2$),
-the dots measured by `Repository.load` sit exactly on the closed form, and the red dotted line is the
+the dots measured by `Repository::load` sit exactly on the closed form, and the red dotted line is the
 no-snapshot cost of a 5,000-event stream (2,500 applies). Right, total work per appended event is
-minimized at $N^* = \sqrt{2C/r}$: about 32 for 0.1 loads per event, 10 for 1, about 3 for 10. Most
-streams are short (an order has tens of events) and need no snapshots at all: add them when you
-measure slow loads.
+smallest at the stars, $N^{\ast} = \sqrt{2C/r}$: about 32 for 0.1 loads per event, 10 for 1, about 3 for
+10. The curves are flat near the star, so a round number close to it is fine. Most streams are short
+(an order has tens of events) and need no snapshots at all: add them when you measure slow loads.
 
 **Schema evolution.** v1 of `Deposited` stored `{"amount": "12.50"}`; v2 stores integer cents. Never
 rewrite the log: `upcast` converts v1 to v2 *on read*, so aggregates and projections only know v2; the
@@ -325,7 +361,7 @@ business reason to fail, which is why the holds come *before* the pivot).
 | **Choreography** | Each service reacts to the previous event and emits the next | No central component | The flow is implicit across services; hard to change, test, and decide who compensates | 2–3 stable steps, one team |
 | **Orchestration** | An orchestrator commands each step and records progress in a durable log | Explicit flow, timeouts, visibility, one owner | One more component; risk of business logic creeping into it | Most multi-step processes |
 
-**Three ingredients make it correct.** `saga.py` attacks an orchestrator with lost requests (nothing
+**Three ingredients make it correct.** `saga.hpp` attacks an orchestrator with lost requests (nothing
 executed), lost responses (executed, but the caller can't know) and crashes after any log write.
 
 1. **A durable log written before acting.** Every decision (`step_started`, `step_done`,
@@ -340,12 +376,16 @@ executed), lost responses (executed, but the caller can't know) and crashes afte
    A *definitive refusal* (sold out, insufficient funds) needs no compensation: thanks to the
    idempotency key, nothing happened.
 
-```python
-except (BusinessError, GiveUp) as e:
-    # A refusal is definitive: thanks to the idempotency key, nothing happened.
-    # Giving up after timeouts is not: the step may have executed.
-    self.log.append(self.crash, saga=saga_id, type="step_failed", step=i,
-                    reason=str(e) or "gave up", definitive=isinstance(e, BusinessError))
+```cpp
+try {
+    call(step, step.op, saga, s.trip, step.retry_forever);
+} catch (const StepFailed& e) {  // refused (BusinessError) or timed out too often (GiveUp)
+    // A refusal is definitive: thanks to the idempotency key, nothing happened.
+    // Giving up after timeouts is not: the step may have executed.
+    const LogRecord why{.saga = saga, .type = "step_failed", .step = i, .reason = e.what(), .definitive = e.definitive};
+    log_.append(crash_, why);
+    // ... log "compensating", then undo every step that was started and not refused
+}
 ```
 
 ```mermaid
@@ -372,19 +412,20 @@ sequenceDiagram
     O->>L: compensated
 ```
 
-That is part 1 of `saga_visual.py`. Over 1,000 random sagas in the check (10% lost requests, 10%
+That is part 1 of `saga_visual.cpp`. Over 1,000 random sagas in the check (10% lost requests, 10%
 lost responses, 354 orchestrator crashes), 688 commit, 312 compensate and **0** violate the
 invariants: a committed trip has exactly one confirmed seat, one confirmed room and one charge; a
 compensated trip has none; customers' plus merchant's money is conserved; no seat is held by nobody.
 
-![Saga outcomes vs fault rate](images/saga_outcomes.png)
+![Saga outcomes vs fault rate](images/saga_outcomes.svg)
 
 **What to look at:** left, with all three ingredients the committed/compensated split (about 60/40,
 from sold-out flights and insufficient funds) barely moves as timeouts go from 0% to 30%; only the
 work grows, from 4.92 to 6.59 network calls per saga. Right, remove one ingredient and money or
 seats leak: without idempotency keys, retried reserves and charges execute twice (6% of sagas
 violate the invariant at 5% timeouts, 35% at 30%); without a durable log, a 2% crash chance per log
-write abandons 62 of 300 sagas and leaves 16% with a seat or room held forever.
+write abandons 62 of 300 sagas and leaves 16% with a seat or room held forever. (Why so many? A saga
+writes about 11.5 records, so it meets at least one crash with probability $1 - 0.98^{11.5} = 0.21$.)
 
 **Isolation countermeasures** (Richardson), because other transactions see half-done sagas:
 **semantic lock** (the hold's `held` status says "taken, maybe"; it needs a TTL so a lost saga can't
@@ -482,28 +523,39 @@ flowchart TD
     CP -.-> Router
 ```
 
-`CellRouter` in `cells.py` is one table plus a placement rule (least-loaded cell with room; "all
+`CellRouter` in `cells.hpp` is one table plus a placement rule (least-loaded cell with room; "all
 cells full" means add a cell). Placing 1,000 tenants, 2% of them ten times bigger, into 20 cells of
 80 units gives loads between 57 and 67. The router is touched by every request, so it must be the
 simplest, most available thing in the system: a small replicated table cached at the edge, changing
 only when a tenant moves (section 12's recipe, for one tenant's data).
 
-**Deploying in waves.** Roll out to 1 canary cell, then 2, 4, 6 and 7 of 20, 60 minutes apart. If a
-bad change is detected after an exponential time $X$ with mean $D$ from the first wave and rolled
-back in $R$ minutes, wave $i$ (start $a_i$, weight $w_i$) is exposed iff $X > a_i$, and
-$\mathbb{E}[(X-a)^+] = D e^{-a/D}$, so:
+**Deploying in waves.** Roll out to 1 canary cell, then 2, 4, 6 and 7 of 20, 60 minutes apart. How many
+tenants does a bad change reach? That depends on how fast you notice it. Suppose the detection time $X$
+after the first wave is random with mean $D = 30$ minutes, *exponentially* distributed: the chance that
+nobody has noticed after $a$ minutes is $e^{-a/D}$, with $e \approx 2.718$. Then:
+
+- The canary cell (5% of tenants) always gets the bad change. The second wave (10%) starts at minute 60
+  and gets it only if nobody has noticed by then: probability $e^{-60/30} = e^{-2} = 0.135$. On average
+  it adds $0.10 \times 0.135 = 0.0135$, or 1.35% of tenants. The later waves add even less.
+- An exponential time has no memory: if the bug is still unnoticed at minute $a$, detection takes
+  another $D$ minutes on average, whatever $a$ is. After that the rollback takes $R$ minutes. So a wave
+  that is reached at all shows errors for $D + R$ minutes on average.
+
+In general wave $i$ starts at minute $a_i$ and holds the share $w_i$ of the tenants. With
+$\mathbb{E}[\cdot]$ for "the average of" and $\sum_i$ for "add up over all waves":
 
 ```math
 \mathbb{E}[\text{tenants affected}] = \sum_i w_i\, e^{-a_i/D} \qquad
 \mathbb{E}[\text{tenant-minutes}] = \sum_i w_i\, e^{-a_i/D}\,(D + R)
 ```
 
-With $D = 30$, $R = 15$: $0.05 + 0.1e^{-2} + 0.2e^{-4} + 0.3e^{-6} + 0.35e^{-8} = 0.0500 + 0.0135 +
-0.0037 + 0.0007 + 0.0001 = 6.8\%$ of tenants and 3.1 tenant-minutes per tenant, versus 100% and 45 for
-an all-at-once deploy. 20,000 Monte Carlo incidents give the same numbers (the check allows 2% error
-and measures 0.30%).
+With $D = 30$ and $R = 15$, the first sum is
+$0.05 + 0.1e^{-2} + 0.2e^{-4} + 0.3e^{-6} + 0.35e^{-8} = 0.068$ (the five terms: 0.0500, 0.0135, 0.0037,
+0.0007, 0.0001). So 6.8% of tenants and 3.1 minutes of errors per tenant, versus 100% and 45 for an
+all-at-once deploy. 20,000 simulated incidents give the same numbers (the check allows 2% error and
+measures 0.30%).
 
-![Blast radius](images/blast_radius.png)
+![Blast radius](images/blast_radius.svg)
 
 **What to look at:** left, one incident detected at minute 100. All-at-once and waves on a shared
 fleet both put *every* tenant in front of errors (each tenant's requests are spread over all hosts,
@@ -521,17 +573,25 @@ before adding waves.** Right, poison-tenant blast radius: everyone, one in 20, o
 $1.3 \times 10^{-8}$.
 
 **Shuffle sharding** (Amazon Builders' Library). Within a cell, tenants share fate. Instead give each
-tenant a random $k$ of $n$ workers. A poison tenant kills its $k$ workers; another tenant is fully
-down only if its $k$ workers are exactly those, and degraded if it shares at least one:
+tenant a random $k$ of $n$ workers, its *shard*. A poison tenant kills its $k$ workers; another tenant
+is fully down only if its $k$ workers are exactly those, and hit (at least degraded) if it shares one
+or more of them.
+
+Count the shards for $n = 4$ workers and $k = 2$. There are 6: {1,2}, {1,3}, {1,4}, {2,3}, {2,4} and
+{3,4}. If the poison tenant has {1,2}, one shard of the six is fully down ({1,2} itself), four share one
+worker, and one is untouched ({3,4}). In general $\binom{n}{k}$ ("n choose k") is the number of
+different sets of $k$ workers out of $n$, here $\binom{4}{2} = 6$, and the untouched shards are those
+chosen entirely from the $n - k$ healthy workers:
 
 ```math
-P(\text{fully down}) = 1 \Big/ \binom{n}{k} \qquad P(\text{degraded}) = 1 - \binom{n-k}{k} \Big/ \binom{n}{k} \qquad n = 100, k = 5:\ \frac{1}{75{,}287{,}520} \approx 1.3 \times 10^{-8}
+P(\text{fully down}) = 1 \Big/ \binom{n}{k} \qquad P(\text{hit}) = 1 - \binom{n-k}{k} \Big/ \binom{n}{k} \qquad n = 100, k = 5:\ \frac{1}{75{,}287{,}520} \approx 1.3 \times 10^{-8}
 ```
 
-For $n = 8, k = 2$: 28 shards, 1/28 fully down, 13/28 degraded. The check enumerates every shard for
-(8,2), (10,3) and (12,4) and matches both formulas exactly; with 20,000 random tenants on (100,5),
-4,595 share a worker with the poison tenant (4,608 expected) and none lose all five. Degraded tenants
-survive if clients retry another of their workers ([`../networking/`](../networking/)).
+For $n = 8$ and $k = 2$: 28 shards, 1/28 fully down, 13/28 hit (the fully-down one included). The check
+enumerates every shard for (8,2), (10,3) and (12,4) and matches both formulas exactly; with 20,000
+random tenants on (100,5), 4,595 share a worker with the poison tenant (4,608 expected) and none lose
+all five. Degraded tenants survive if clients retry another of their workers
+([`../networking/`](../networking/)).
 
 **Costs, and when not to.** Each cell carries fixed overhead (databases, caches, monitoring);
 cross-cell features (global search, global uniqueness) need a global service that reintroduces shared
@@ -545,38 +605,53 @@ country. Several regions fix this and create the hardest consistency problem in 
 copies, a speed-of-light delay, and writes on both sides. Two numbers frame it: **RTO** (time to
 recover) and **RPO** (recent data you may lose).
 
-**Active-passive.** One region takes writes and replicates them asynchronously. If each write
-arrives after a random delay with mean $L$, the writes in flight when the active region dies are
-lost; at rate $\lambda$, for *any* delay distribution:
+**Active-passive.** One region takes writes and replicates them asynchronously. The writes still in
+flight when the active region dies are lost. How many is that? At 1,000 writes/s, each in flight for
+0.5 s on average, about 1,000 × 0.5 = 500 writes are in flight at any moment: arrivals per second times
+the time each one stays (Little's law, [`../estimation/`](../estimation/)). For $\lambda$ writes per
+second and a mean delay $L$:
 
 ```math
 \mathbb{E}[\text{writes lost}] = \lambda \int_0^\infty P(\text{delay} > s)\, ds = \lambda L
 ```
 
-`regions.py` measures 49.8 at 100 writes/s with $L = 0.5$ s (formula 50) and 499.8 at 1,000 writes/s
-(500); even at 10 writes/s and 0.1 s, a failover loses something 65% of the time ($1 - e^{-1} = 63\%$).
-RPO = 0 needs synchronous replication (a cross-region RTT on every write) or cross-region consensus
-([`../consensus/`](../consensus/)).
+The middle term is the proof that this holds for *any* delay distribution. A write made $s$ seconds
+before the crash is lost only if its delay is longer than $s$; adding that up over all past moments
+gives the mean delay.
 
-**Active-active.** Both regions accept writes. Writes at $t_a, t_b$ are concurrent if
-$|t_a - t_b| < d$ (neither has seen the other). With Poisson rates $\lambda_A, \lambda_B$ on one key:
+`regions.hpp` measures 49.8 at 100 writes/s with $L = 0.5$ s (formula 50) and 499.8 at 1,000 writes/s
+(500). Even at 10 writes/s and 0.1 s, where only one write is in flight on average, a failover usually
+loses something. A count of many independent, individually unlikely events with mean $m$ is 0 with
+probability $e^{-m}$ (a *Poisson* count), here $e^{-1} = 0.37$, so 63% of failovers lose at least one
+write (measured: 65%; the gap is noise from 400 trials). RPO = 0 needs synchronous replication (a
+cross-region RTT on every write) or cross-region consensus ([`../consensus/`](../consensus/)).
+
+**Active-active.** Both regions accept writes, and each write takes $d$ seconds to reach the other
+region. Two writes, one in region A at time $t_a$ and one in region B at $t_b$, are concurrent if
+$\lvert t_a - t_b \rvert < d$: neither had seen the other. Say the regions write one key at random
+moments, $\lambda_A$ and $\lambda_B$ times per second on average. Each A write meets every B write made
+in the $d$ seconds before it and in the $d$ seconds after it, on average $2d\lambda_B$ of them; that is
+where the factor 2 comes from. Under last-writer-wins (LWW), an A write is silently overwritten if at
+least one B write lands in the $d$ seconds after it: probability $1 - e^{-\lambda_B d}$.
 
 ```math
 \text{concurrent pairs/s} = 2\,\lambda_A \lambda_B\, d \qquad
 \text{lost under LWW/s} = \lambda_A (1 - e^{-\lambda_B d}) + \lambda_B (1 - e^{-\lambda_A d})
 ```
 
-(an A write is silently overwritten iff a later B write lands within $d$). Ten simulated hours at 0.5
-writes/s per region: 3,609 pairs at 200 ms (formula 3,600) and 3,447 lost writes (3,425.9); at 1 s,
-17,991 pairs (18,000) and 14,233 lost (14,164.9).
+Ten simulated hours at 0.5 writes/s per region: 3,609 pairs at 200 ms (formula 3,600) and 3,447 lost
+writes (3,425.9); at 1 s, 17,991 pairs (18,000) and 14,233 lost (14,164.9).
 
-![Multi-region conflicts and failover loss](images/multi_region.png)
+![Multi-region conflicts and failover loss](images/multi_region.svg)
 
 **What to look at:** left, lost writes per hour on one key grow linearly with the delay and
-quadratically with the write rate: at 2 writes/s per region and 100 ms, about 2,600 writes an hour
-are silently discarded by last-writer-wins; at 0.1 writes/s, a handful. Hot keys conflict, cold keys
-almost never. Right, failover loses exactly rate $\times$ lag: 1,000 writes/s with 1 s of lag is 1,000
-writes gone, a number to write next to "async replication" in the design doc.
+quadratically with the write rate, as long as $\lambda d$ is small, because then
+$1 - e^{-\lambda d} \approx \lambda d$. At 2 writes/s per region and 100 ms, about 2,600 writes an hour
+are silently discarded by last-writer-wins; at 0.1 writes/s, 7. The red curve bends at the top right:
+at 2 writes/s and 1 s, 12,451 writes an hour are lost, not the 28,800 of the straight-line rule,
+because a write cannot be lost twice. Hot keys conflict, cold keys almost never. Right, failover loses
+rate $\times$ lag on average: 1,000 writes/s with 1 s of lag is 1,000 writes gone, a number to write
+next to "async replication" in the design doc.
 
 | Conflict option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -610,8 +685,10 @@ and a way back at every step.
   the old shape, drop it a release later. Every step is backward compatible, so each can be rolled
   back ([`../api_design/`](../api_design/) applies the same rule to APIs and event schemas).
 
-**Moving live data.** `migration.py`: 2,000 keys, 20 writes per tick (10% deletes, 80% to the hottest
-20% of keys), migration from tick 10, cutover at tick 90, 1% of writes to the new store fail.
+**Moving live data.** `migration.hpp`: 2,000 keys, 20 writes per tick (10% deletes), migration from
+tick 10, cutover at tick 90, 1% of writes to the new store fail. The hottest 20% of keys get 84% of the
+writes: 80% are aimed at a hot key, and the other 20% pick any key, so a fifth of those hit a hot one
+too ($0.8 + 0.2 \times 0.2 = 0.84$).
 
 *Naive: dual write + blind backfill.* The app writes old then new (a failed second write is logged
 and dropped); a job copies batches old to new. The simulator counts three bugs: **27 lost writes**
@@ -623,32 +700,35 @@ race where `v2` is a delete). After cutover 9 keys still differ, and every seed 
 consistent snapshot at log position (LSN) $s$, tails the change log from $s$, copies the snapshot in
 batches, and makes every write into the new store conditional on the version:
 
-```python
-def put_if_newer(self, key, value, version) -> bool:
-    cur = self.data.get(key)
-    if cur is not None and cur[1] >= version:
-        return False
-    self.put(key, value, version)
-    return True
+```cpp
+bool put_if_newer(int key, const Entry& e) {  // an Entry is a value (none = deleted) and its version
+    const auto cur = data.find(key);
+    if (cur != data.end() && cur->second.version >= e.version) return false;
+    put(key, e);
+    return true;
+}
 ```
 
 so backfill and CDC may arrive in any order, any number of times; deletes are versioned tombstones
 and can't be resurrected; a failed apply is retried, turning failures into **lag**, never divergence.
 Then **verify** (range hashes, then keys in mismatching ranges, repair from the source of truth),
 **cut over** (freeze writes for one tick, drain the lag to 0, switch), and keep **reverse CDC** new to
-old for the rollback window. The CDC consumer is also taken down for ticks 65–72: the backlog reaches
-160 changes and 139 keys diverge at tick 72, then it drains and divergence returns to 0 with no
-repair. Final divergence is 0 on every seed, also with 5% apply failures, and the old store stays
-identical after cutover.
+old for the rollback window. The CDC consumer is also taken down for ticks 65–72. The backlog grows by
+20 changes per tick, to 160 at tick 72. Only 139 keys diverge then, because hot keys repeat: 160 writes
+are expected to touch 139.6 different keys. Once back, the consumer applies up to 40 changes per tick
+while 20 new ones arrive, so the backlog shrinks by about 20 per tick: 160 changes need 8 ticks, 9 here
+because retries use up a few slots, and divergence is back to 0 at tick 81 with no repair. Final
+divergence is 0 on every seed, also with 5% apply failures, and the old store stays identical after
+cutover.
 
-![Migration divergence over time](images/migration.png)
+![Migration divergence over time](images/migration.svg)
 
-**What to look at:** left (log scale), both strategies start with all 2,000 keys missing and converge
-during the backfill; when it ends at tick 59, CDC drops to 0 while naive drops to 15 and then wanders
-between about 8 and 13 forever: each lost write or stale overwrite is permanent until that key is
-written again. Right (linear, after the backfill), the CDC divergence spike during the consumer
-outage tracks the backlog (dashed) exactly and heals itself. *Lag is a delay; dual-write loss is
-corruption.*
+**What to look at:** left (log scale, divergent keys + 1), both strategies start with all 2,000 keys
+missing and converge during the backfill. When it ends at tick 59, CDC drops to 0 while naive drops to
+15 and then wanders between 7 and 14 for good: each lost write or stale overwrite is permanent until that
+key is written again. Right (linear, after the backfill), the CDC divergence spike during the consumer
+outage follows the backlog (dashed) and heals itself; it stays a little lower because several changes to
+one hot key make only one divergent key. *Lag is a delay; dual-write loss is corruption.*
 
 **Shadow (dark) reads.** Before switching reads, serve a sample from both stores and compare. Naive:
 11 unexplained mismatches in 1,550 reads (0.71%), the signal not to cut over. CDC: 34 mismatches,
@@ -693,64 +773,83 @@ Flags come in four kinds with different lifetimes (Pete Hodgson's taxonomy, mart
 per user), **ops** toggles or **kill switches** (shed or disable a feature under load or failure;
 long-lived, and dead unless exercised) and **permission** toggles (per plan or tenant).
 
-**Evaluation** (`feature_flags.py`) is a pure function of the flag and a request context, run
+**Evaluation** (`feature_flags.hpp`) is a pure function of the flag and a request context, run
 in-process by an SDK: kill switch first, then targeting rules in order (deny list, internal users,
 a country, a minimum app version; first match wins), then the percentage rollout.
 
-```python
-def evaluate(flag, ctx, bucket_fn=bucket):
-    if flag.killed:
-        return False, "kill switch"
-    for i, rule in enumerate(flag.rules):
-        if rule.matches(ctx):
-            return rule.serve, f"rule {i}"
-    unit = ctx.get(flag.unit)
-    if unit is None:
-        return False, "no unit id"
-    return bucket_fn(flag.salt, str(unit)) < flag.percent / 100.0, "rollout"
+```cpp
+inline Decision evaluate(const Flag& flag, const Json& ctx, BucketFn bucket_fn = bucket) {
+    if (flag.killed) return {false, "kill switch"};
+    for (std::size_t i = 0; i < flag.rules.size(); ++i)
+        if (flag.rules[i].matches(ctx)) return {flag.rules[i].serve, f("rule {}", i)};
+    const Json unit = ctx.get(flag.unit);
+    if (unit.is_null()) return {false, "no unit id"};
+    const std::string id = unit.is_string() ? unit.str() : unit.dump();
+    return {bucket_fn(flag.salt, id) < flag.percent.value() / 100, "rollout"};
+}
 ```
 
 **Consistent bucketing.** `bucket(salt, unit_id)` hashes `"salt.unit_id"` with SHA-256 and maps the
-top 53 bits to $[0, 1)$ (53, because a float cannot hold 64 bits and $(2^{64}-1)/2^{64}$ rounds to
-exactly 1.0). It must be **deterministic everywhere**: the same user gets the same answer on every
-host, after every restart, in the Go backend and the Swift client. A per-request random number makes
-users flicker between variants; Python's built-in `hash()` of a string is randomized per process
-(`PYTHONHASHSEED`), so two servers disagree. And it must be **uniform**: 100,000 users in 100
-one-percent bins give a chi-square of 109.1 against a critical value of 148.3 (df 99, $p = 0.001$);
-a "hash" that sums the characters scores 3,168,479. The **unit** is a design choice: the account ID
-keeps a user consistent across devices, a device ID works before login, a tenant ID keeps a B2B
-customer's employees consistent with each other.
+top 53 bits to a number from 0 up to, but not including, 1. Why 53 and not 64? A `double` stores 53
+significant binary digits. The largest 64-bit hash would become 0.111…1 with 64 ones; that needs 64
+digits, so it rounds up to exactly 1.0, a bucket no rollout below 100% could reach.
 
-**Monotone staged rollout.** A user is in iff $\text{bucket} < p$. The bucket never changes and
-$p$ only grows, so $\{b < 0.05\} \subseteq \{b < 0.20\}$: raising 5% to 20% adds users and never takes
-the feature away from one, and rolling back from 20% to 5% removes exactly the users added. The check
-raises 1→5→20→50→100% over 20,000 users and removes 0 at every step. The tempting mistake is to
-re-roll at each stage (the stage inside the hash): then a user in the old cohort stays with
-probability $p_{\text{new}}$, so a raise removes $p_{\text{old}}(1-p_{\text{new}})N$ users:
-$0.20 \times 0.50 \times 50{,}000 = 5{,}000$ for 20→50%, and `feature_flags.py` measures 5,083.
+The bucket must be **deterministic everywhere**: the same user gets the same answer on every host, after
+every restart, in the Go backend and the Swift client. A per-request random number makes users flicker
+between variants. A language's built-in string hash is no better: C++ only promises that `std::hash`
+gives the same number within one run of a program, and Python's `hash()` of a string is randomized per
+process, so two servers disagree.
+
+And it must be **uniform**. The *chi-square* number measures how far counts are from equal: for every bin
+take (count − expected)² / expected, and add these up. With 40 users in 4 bins, 10 are expected in each:
+
+- counts 12, 8, 9, 11 give (4 + 4 + 1 + 1) / 10 = 1.0, ordinary luck;
+- counts 25, 5, 5, 5 give (225 + 25 + 25 + 25) / 10 = 30, a broken hash.
+
+A fair hash gives about "number of bins − 1" (the *degrees of freedom*, df: once 99 of 100 counts are
+known, the last one is fixed). With 100 bins that is 99, and a fair hash goes above 148.3, the
+*critical value*, only once in 1,000 tries ($p = 0.001$). Our 100,000 users in 100 one-percent bins give
+109.1: uniform. A "hash" that sums the characters scores 3,168,479.
+
+The **unit** is a design choice: the account ID keeps a user consistent across devices, a device ID
+works before login, a tenant ID keeps a B2B customer's employees consistent with each other.
+
+**Monotone staged rollout.** A user is in iff their bucket $b$ is below $p$, the rollout as a fraction.
+The bucket never changes and $p$ only grows, so everyone whose bucket is below 0.05 is also below 0.20:
+raising 5% to 20% adds users and never takes the feature away from one, and rolling back from 20% to 5%
+removes exactly the users added. The check raises 1→5→20→50→100% over 20,000 users and removes 0 at
+every step. The tempting mistake is to
+re-roll at each stage (the stage inside the hash). Then a user in the old cohort stays with
+probability $p_{\text{new}}$, so a raise removes $p_{\text{old}}(1-p_{\text{new}})N$ of $N$ users:
+0.20 × 0.50 × 50,000 = 5,000 for 20→50%, and `./run architecture/feature_flags` measures 5,083.
 Multi-variant flags follow the same rule: give each variant a fixed range of $[0, 1)$ and ramp an
 "eligible" percentage, because moving a boundary (50/50 → 60/40) reassigns the users in between.
 
 **A salt per flag.** With one hash for every flag, a 10% flag and another 10% flag pick the *same*
-10% of users: $P(B \mid A) = 100\%$, $\phi = 1$ (0.663 when B is at 20%). Every risky rollout lands on
-the same unlucky users and every experiment is confounded with every other (a metric moved by A
-shows up in B's results). With a per-flag salt, $P(B \mid A) = 10.23\%$ and $\phi = +0.002$, as
-independence predicts. LaunchDarkly's documentation describes the same recipe: the hash includes the
-flag key and a flag-specific salt with the context key, into 100,000 buckets. `validate` rejects a
-salt reused by two flags.
+10% of users. Two numbers show it. $P(B \mid A)$, "the probability of B given A", is the share of A's
+users who are also in B: 100% here. $\phi$ is the correlation of the two yes/no answers "in A" and "in
+B": 0 when they are independent, 1 when they always agree. It is 1 here. When B is at 20%, all of A (10%
+of the users) is in B although chance would put only 0.1 × 0.2 = 2% in both; divided by the two standard
+deviations, $\sqrt{0.1 \cdot 0.9} = 0.3$ and $\sqrt{0.2 \cdot 0.8} = 0.4$, that is
+$\phi = 0.08/0.12 = 0.67$ (measured: 0.663). Every risky rollout lands on the same unlucky users and
+every experiment is confounded with every other (a metric moved by A shows up in B's results). With a
+per-flag salt, $P(B \mid A)$ is 10.23% and $\phi = +0.002$, as independence predicts. LaunchDarkly's
+documentation describes the same recipe: the hash includes the flag key and a flag-specific salt with
+the context key, into 100,000 buckets. `validate` rejects a salt reused by two flags.
 
-![Feature flags](images/feature_flags.png)
+![Feature flags](images/feature_flags.svg)
 
 **What to look at:** top left, SHA-256 buckets sit inside the $\pm 3$ sd band around 1,000 users
 per bucket while the character-sum hash piles 41,712 users into one bucket. Top right, the users who
 *lose* the feature at each raise: 0 every time with a fixed bucket, 453 / 1,976 / 5,083 of 50,000 when
 each stage re-hashes (the closed form gives 475 / 2,000 / 5,000). Bottom left, flag A at 10%: with a
-salt, A's users are in B exactly as often as anyone (green on the grey diagonal); without one, B
+salt, A's users are in B as often as anyone (green on the dotted grey line); without one, B
 contains all of A as soon as B ≥ 10%. Bottom right, how fast a kill switch reaches 10,000 clients:
-polling every 30 s gives a uniform delay (mean 15 s, p99 29.7 s); push gives 0.2 s for most clients
-but a p99 of 58.6 s, because the 2% whose stream is down only learn on reconnect; push with a poll
-as backstop has p99 11.6 s and nobody later than 30 s. **The tail of the slowest client, not the
-median, is the kill switch's SLO.**
+polling every 30 s gives a uniform delay (mean 15 s, p99 29.7 s). Push gives 0.2 s for most clients but
+a p99 of 58.6 s: the 2% whose stream is down only learn when they reconnect, at a random moment within
+120 s, and the slowest 1% of all clients is the slower half of that 2%, so the cut lies near 60 s. Push
+with a poll as backstop has p99 11.6 s and nobody later than 30.1 s. **The tail of the slowest client,
+not the median, is the kill switch's SLO.**
 
 **Distribution: getting config to the fleet.**
 
@@ -768,18 +867,24 @@ path, so it must never turn a control-plane problem into a data-plane outage. `F
 disk and boots from it**, so a restart during a control-plane outage does not fall back to
 compiled-in defaults.
 
-```python
-def poll(self, now):
-    text = self.server.fetch(now)          # raises Unavailable: keep serving what we have
-    try:
-        payload = json.loads(text)
-    except ValueError:
-        payload = None
-    if validate(payload):                  # any error: reject, keep the last-known-good
-        self.rejected += 1
-        return
-    if self.version == "defaults" or payload["version"] > self.version:
-        self._apply(payload, text)         # parse, swap, write to disk as the new LKG
+```cpp
+void poll(double now) {  // throws Unavailable if the server is down: the caller keeps serving what it has
+    const std::string text = server_->fetch(now);
+    Json payload;
+    try {
+        payload = Json::parse(text);
+    } catch (const std::invalid_argument&) {
+        // not even JSON: leave it null, which validate() refuses
+    }
+    if (!validate(payload).empty()) {  // any error: reject it and keep the last-known-good
+        ++rejected;
+        return;
+    }
+    if (!version || payload["version"].integer() > *version) {
+        use(payload);
+        *disk_ = text;  // the new last-known-good
+    }
+}
 ```
 
 `run_fleet` drives 20 clients through 130 minutes: 5%, then 20%, then a generator bug that publishes
@@ -844,9 +949,11 @@ system to run and bin-packing waste. **Serverless** bills per request and comput
 to zero: ideal for spiky or low-volume work, expensive at sustained volume, with cold starts. Busy
 most of the day: reserved capacity; idle most of the day: pay-per-use.
 
-**Cost is an architecture property.** `service_graph.monthly_bill` prices 2,000 req/s with 30 KB
-responses (5.18 billion requests a month) at approximate list prices (vCPU-hour \$0.048, inter-AZ
-\$0.01/GB each direction, internet egress \$0.09/GB, storage \$0.10/GB-month; check current prices):
+**Cost is an architecture property.** `monthly_bill` in `service_graph.hpp` prices 2,000 req/s with
+30 KB responses (5.18 billion requests a month) at approximate list prices (vCPU-hour \$0.048, inter-AZ
+\$0.01/GB each direction, internet egress \$0.09/GB, storage \$0.10/GB-month; check current prices).
+CPU is a rate times a time: each second brings 2,000 × 0.010 s = 20 seconds of work, so 20 vCPU are busy
+at any moment, and keeping them only half busy takes 40:
 
 | Line item | Modular monolith | 12 microservices | 12 microservices, 50% target | Arithmetic |
 |---|---|---|---|---|
@@ -859,13 +966,13 @@ responses (5.18 billion requests a month) at approximate list prices (vCPU-hour 
 
 **The utilization assumption.** The monolith autoscales one big pool at a 50% CPU target. The 12
 services are assumed to average 35%, because each keeps its own headroom: N+1 replicas, spikes that
-don't cancel out across small pools, per-service autoscaling lag (`MICRO` in `service_graph.py`).
+don't cancel out across small pools, per-service autoscaling lag (`MICRO` in `service_graph.hpp`).
 That assumption is worth only \$440 of the \$4,880 premium. At an equal 50% target
 (`MICRO_EQUAL_UTIL`) the services need 59.2 vCPU, but the per-service floor of 12 x 6 = 72 vCPU binds,
 so compute is \$2,523 instead of \$2,963 and the premium is still \$4,439 (+28%): three quarters of it
 is cross-AZ traffic, which no utilization target touches.
 
-![Cost breakdown](images/cost_breakdown.png)
+![Cost breakdown](images/cost_breakdown.svg)
 
 **What to look at:** left, egress is 88% of the monolith's bill: **egress is the surprise** in most
 cloud bills, and its lever is a CDN, compression and smaller payloads
@@ -1032,7 +1139,7 @@ local choices; write them for decisions that are expensive to reverse or cross t
 - **What they did:** per the incident report: require changes to critical binaries to be feature-flag
   protected and off by default, propagate globally replicated data incrementally with time to
   validate, modularize Service Control to fail open, audit for randomized exponential backoff
-  (sections 10 and 13; the staged-rollout and LKG mechanics in `feature_flags.py` and `cells.py`).
+  (sections 10 and 13; the staged-rollout and LKG mechanics in `feature_flags.hpp` and `cells.hpp`).
 - **Trade-off / what it cost:** slower propagation of global policy data, and a flag per change to
   carry and later delete.
 - **Lesson for your interviews:** "A staged binary rollout proves nothing about a path that only
@@ -1110,7 +1217,7 @@ local choices; write them for decisions that are expensive to reverse or cross t
   a percentage that went down and up. Log the evaluation `reason` and bucket with every exposure
   (section 13); the same user must get the same answer on every host.
 - **Two experiments "both" moved the same metric.** Check whether their flags share a salt (or no
-  salt): correlated cohorts confound them, $P(B \mid A) = 100\%$ instead of $P(B)$.
+  salt): correlated cohorts confound them, and $P(B \mid A)$ is 100% instead of $P(B)$.
 - **Interview mistakes:** proposing microservices before knowing the team size; drawing a box per
   noun; "use a distributed transaction" across services; dual writes to a database and a queue; no
   answer for "what happens if this call times out?"; multi-region active-active with no conflict
@@ -1143,8 +1250,9 @@ Answer each one out loud in under two minutes, then open the answer.
    dependencies, add fallbacks that make them optional, move work off the synchronous path.
 
    **Follow-up:** The ten services all share one database and one network. Does $a^n$ still hold? —
-   Their own failures overlap, so $a^n$ now overstates the downtime they cause; but the shared
-   database is a required node of every path and caps the request at its own availability. Model
+   Their failures now overlap: two services down in the same hour cost one bad hour, not two, so $a^n$
+   overstates the downtime they cause. But the shared database is a required node of every path and
+   caps the request at its own availability. Model
    shared dependencies as explicit nodes of the tree and spend there (replicas, cells, section 10),
    not on the ten services.
 
@@ -1219,7 +1327,7 @@ Answer each one out loud in under two minutes, then open the answer.
    <details><summary>Answer</summary>
 
    Append is a compare-and-set on the stream version; a stale writer gets a conflict, reloads,
-   re-decides and appends again. In `event_sourcing.py`: 300 races, 0 overdrafts with the check, 300
+   re-decides and appends again. In `event_sourcing.hpp`: 300 races, 0 overdrafts with the check, 300
    without.
 
    **Follow-up:** One stream takes 500 appends a second and conflicts dominate. Now what? — The
@@ -1245,7 +1353,8 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     A load costs $k$ applies without snapshots, about $N/2$ with one every $N$ events. Work per event
-    $r N/2 + C/N$ is minimized at $N^* = \sqrt{2C/r}$ (10 for $C = 50$, $r = 1$). Short streams need none.
+    $r N/2 + C/N$ is smallest where the two terms are equal, at $N^{\ast} = \sqrt{2C/r}$ (10 for $C = 50$,
+    $r = 1$). Short streams need none.
 
     **Follow-up:** You change the aggregate's state shape. What happens to existing snapshots? —
     Snapshots are a cache: version them and drop or migrate them on load, falling back to a full
@@ -1372,7 +1481,7 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     A failure between the writes leaves them inconsistent with no record. Use a transactional outbox
-    or CDC. In `migration.py`, dual writes with 1% failures lose 27 writes and leave 9 keys divergent.
+    or CDC. In `migration.hpp`, dual writes with 1% failures lose 27 writes and leave 9 keys divergent.
 
     **Follow-up:** The outbox grows 50 GB a day, the single relay lags 10 minutes at peak, and
     consumers need per-aggregate order. Scale the relay without breaking order. — Partition the
@@ -1402,14 +1511,14 @@ Answer each one out loud in under two minutes, then open the answer.
     tenants hit by a bad deploy?
     <details><summary>Answer</summary>
 
-    $\sum_i w_i e^{-a_i/D} = 0.05 + 0.1e^{-2} + 0.2e^{-4} + 0.3e^{-6} + 0.35e^{-8} \approx 6.8\%$, vs
+    $\sum_i w_i e^{-a_i/D} = 0.05 + 0.1e^{-2} + 0.2e^{-4} + 0.3e^{-6} + 0.35e^{-8} = 0.068$, so 6.8%, vs
     100% all at once. With a 240-minute mean time-to-detect it is about 52%: detection matters most.
 
     **Follow-up:** The bug hits only 1% of requests in a cell, so detection is slow. What helps
     most? — Shrink $D$: alert on cell-relative error rates, compare the new cell against an old one
     statistically (canary analysis), and drive synthetic traffic through the risky path; then
-    lengthen only the first bake. More waves without a smaller $D$ barely help (52% exposed at $D =
-    240$ min).
+    lengthen only the first bake. More waves without a smaller $D$ barely help (52% exposed at
+    $D = 240$ min).
 
     </details>
 23. [Staff] Shuffle sharding, 100 workers, 5 per tenant: who does a poison tenant take down?
@@ -1457,10 +1566,10 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Bucket each user once: $b = \text{hash}(\text{flag salt}, \text{user ID})$ mapped to $[0, 1)$ with
     a stable hash (SHA-256, never a per-process `hash()` or a per-request random number), and serve the
-    feature iff $b < p$. The bucket never changes, so $\{b < 0.05\} \subseteq \{b < 0.20\}$: the raise
-    adds the users with $0.05 \le b < 0.20$ and removes nobody (0 in the check). Re-hashing at each
+    feature iff $b < p$. The bucket never changes, so everyone with $b < 0.05$ also has $b < 0.20$: the
+    raise adds the users with $0.05 \le b < 0.20$ and removes nobody (0 in the check). Re-hashing at each
     stage would remove $p_{\text{old}}(1 - p_{\text{new}})N$ users, 5,083 of 50,000 for 20→50%. Salt
-    per flag so two flags' cohorts are independent: $P(B \mid A) = 10.2\%$ with salts, 100% without.
+    per flag so two flags' cohorts are independent: $P(B \mid A)$ is 10.2% with salts, 100% without.
 
     **Follow-up:** Users see different variants on their phone and their laptop. Why, and what changes?
     — The randomization unit is the device or an anonymous ID instead of the account. Hash the account
@@ -1491,8 +1600,12 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 20. Exercises
 
-1. **Break it (event store).** In `EventStore.append`, delete the `expected_version != current`
-   comparison. Predict which checks fail and why, then run `architecture_check.py`.
+The "Break it" exercises edit the module's own code; `git restore architecture/` brings it back. To
+write its core functions from scratch, use `./run tools/build_mode start architecture`.
+
+1. **Break it (event store).** In `EventStore::append`, delete the `if` that compares
+   `*expected_version` with the current version. Predict which checks fail and why, then run
+   `./run architecture/architecture_check`.
 
    <details><summary>Observed</summary>
 
@@ -1502,7 +1615,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-2. **Break it (saga).** In `Orchestrator.resume`, compensate only steps in `s.done` instead of
+2. **Break it (saga).** In `Orchestrator::resume`, compensate only steps in `s.done` instead of
    `s.started`. Predict which invariant breaks under lost responses, then confirm with the saga checks.
 
    <details><summary>Observed</summary>
@@ -1515,8 +1628,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-3. **Break it (migration).** In `run_cdc`, make the backfill write blindly (`new.put` instead of
-   `new.put_if_newer`). Predict whether any check fails. Then also disable the `verify_and_repair`
+3. **Break it (migration).** In `run_cdc`, make the backfill write blindly (`fresh.put` instead of
+   `fresh.put_if_newer`). Predict whether any check fails. Then also disable the `verify_and_repair`
    call and predict again.
 
    <details><summary>Observed</summary>
@@ -1530,15 +1643,14 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-4. **Break it (feature flags).** In `FlagClient.poll`, delete the `if validate(payload):` block so
-   the client applies whatever parses (what many hand-rolled SDKs do). Predict which check fails and
-   what lands on the client's disk during the bad push.
+4. **Break it (feature flags).** In `FlagClient::poll`, delete the `if (!validate(payload).empty())`
+   block so the client applies whatever parses (what many hand-rolled SDKs do). Predict which check
+   fails and what lands on the client's disk during the bad push.
 
    <details><summary>Observed</summary>
 
    Only the last-known-good line fails ("0 bad polls rejected"): 19,790 errors and 20,000 requests
-   served by the bad version 3,
-   the same numbers as the naive client. The restart at minute 80 still boots cleanly only because
+   served by the bad version 3, the same numbers as the naive client. The restart at minute 80 still boots cleanly only because
    version 4 overwrote the bad file on disk at minute 60; had the outage started during the bad push,
    every restarted client would have booted from the bad config. Validation must come before
    persistence.
@@ -1562,26 +1674,30 @@ Answer each one out loud in under two minutes, then open the answer.
    always reads its own write. Success: 0 read-your-writes violations in 10,000 write-then-read pairs
    at a lag of 50 events, and a negative control without `wait_for` whose violation rate is close to
    the fraction of reads issued while their write is still inside the lag (report both).
-8. **Per-tenant migration.** Extend `CellRouter.move` to drive `migration.run_cdc` for one tenant's
-   keys and flip the pointer only after verification; check no write is lost while 20 tenants move.
+8. **Per-tenant migration.** Extend `CellRouter::move` to drive `run_cdc` for one tenant's keys and
+   flip the pointer only after verification; check no write is lost while 20 tenants move.
    Success: `divergence` is 0 for every moved tenant, no write is acknowledged and then missing, and
    every cell stays at or under its capacity of 80 throughout (reference loads before the moves:
-   57-67 units in `python architecture/cells.py`).
-9. **Cost lever.** Add a CDN with hit ratio $h$ to `monthly_bill` (egress cost x $(1-h)$ plus a CDN
-   price per GB) and same-AZ routing for internal calls. Find the hit ratio at which the microservices
-   bill drops below today's monolith bill. Reference (CDN at an assumed \$0.02/GB, origin-to-CDN
-   free): the microservices bill excluding egress is \$6,781, so it beats the monolith's \$15,898 at
-   $h \ge 0.45$; with 90% same-AZ routing (cross-AZ share 0.1 instead of 2/3) it is \$3,961 and
-   $h \ge 0.19$ suffices. Success: your break-evens match these to 0.01 under the same assumptions,
-   and you name what same-AZ routing costs (uneven load across AZs, failover capacity).
+   57-67 units in `./run architecture/cells`).
+9. **Cost lever.** Add a CDN with hit ratio $h$ to `monthly_bill`: a byte served from the CDN's cache
+   (a hit) costs an assumed \$0.02/GB, a miss still pays the full \$0.09/GB egress price. Also add
+   same-AZ routing for internal calls. Find the hit ratio at which the microservices bill drops below
+   today's monolith bill. Reference: egress is 155,520 GB, so it costs \$13,997 without a CDN and
+   \$3,110 if every byte is a hit. The microservices bill without egress is \$6,781, so it equals the
+   monolith's \$15,898 when $6781 + 13997(1-h) + 3110h = 15898$, i.e. at $h = 0.45$. With 90% same-AZ
+   routing (cross-AZ share 0.1 instead of 2/3) the rest of the bill is \$3,961 and $h = 0.19$ is enough.
+   Success: your break-evens match these to 0.01, and you name what same-AZ routing costs (uneven load
+   across AZs, failover capacity).
 10. **Multi-variant flags and sample-ratio mismatch.** Extend `Flag` with weighted variants, each
     owning a fixed range of $[0, 1)$, plus an "eligible" percentage. Add checks that (a) ramping
     eligibility from 10% to 50% never moves a user between variants, (b) re-weighting 50/50 to
-    60/40 by moving the boundary reassigns exactly 10% of eligible users, and (c) a chi-square test
-    on the observed variant counts flags a deliberately biased assignment (a sample-ratio mismatch).
-    Reference: with 100,000 eligible users and a 50/50 split, a 51/49 bias gives
-    $\chi^2 = 2 \times 1{,}000^2 / 50{,}000 = 40$, far above the $p = 0.001$ critical value 10.83
-    (1 degree of freedom); an unbiased assignment must stay below it.
+    60/40 by moving the boundary reassigns about 10% of eligible users (within ±0.3 percentage points,
+    3 standard errors, for 100,000 users), and (c) a chi-square test on the observed variant counts
+    flags a deliberately biased assignment (a sample-ratio mismatch). Reference: with 100,000 eligible
+    users and a 50/50 split, a 51/49 bias gives $\chi^2 = 2 \times 1000^2 / 50000 = 40$, far above the
+    $p = 0.001$ critical value 10.83 (1 degree of freedom); an unbiased assignment must stay below it.
+    For so few bins compute the p-value with `chi2_sf` from `common/stats.hpp`; the approximation in
+    `chi2_critical` is only good for many bins (it gives 11.16 here).
 11. **Design: payment ledger.** Write a one-page design (template in [`../principal/`](../principal/))
     for a ledger service with event sourcing, double-entry invariants inside one aggregate, a refund
     saga with a payment provider that has no idempotency keys of its own, and a migration from a
@@ -1591,8 +1707,9 @@ Answer each one out loud in under two minutes, then open the answer.
     Success criteria:
     - Names the aggregate that holds the double-entry invariant and shows why a transfer is one
       append, with the expected conflict rate at peak (appends/s per stream). Reference: a hot
-      merchant stream at 50 appends/s with a 5 ms read-decide-append window conflicts with
-      probability $1 - e^{-50 \times 0.005} \approx 22\%$ per attempt: retry, or split the stream.
+      merchant stream at 50 appends/s with a 5 ms read-decide-append window: 50 × 0.005 = 0.25 other
+      appends are expected in the window, so the chance of none is $e^{-0.25} = 0.78$ and 22% of the
+      attempts conflict: retry, or split the stream.
     - The refund saga names its pivot, every compensation, and how a lost response is resolved
       without provider idempotency keys (query by your own reference before retrying).
     - The migration from `balances` is phased (snapshot at an LSN, versioned backfill, verify,
