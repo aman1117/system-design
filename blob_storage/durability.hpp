@@ -108,8 +108,9 @@ inline double rate_from_afr(double afr) { return -std::log(1.0 - afr) / HOURS_PE
 /// Why not solve the linear system of the README directly? Repairs are ~100,000 times faster than
 /// failures, so elimination subtracts numbers that agree in their first 5 digits, once per state.
 /// In double precision that makes its answer for RS(10,4) at MTTR 6 h mostly rounding error (wrong by
-/// 85% on x86, by 71% on an Apple processor, which fuses a multiplication with an addition). Here every
-/// number is a sum of positive terms, so the result is right to about 15 digits.
+/// 85%, or by 71% if the compiler fuses x * y + z into one operation with one rounding, as it does on
+/// Apple processors and on x86 with FMA). Here every number is a sum of positive terms, so the result is
+/// right to about 15 digits.
 inline double mttdl(const Scheme& s, double afr, double mttr_h) {
     const double lam = rate_from_afr(afr), mu = 1.0 / mttr_h;
     const int states = static_cast<int>(s.survive.size());

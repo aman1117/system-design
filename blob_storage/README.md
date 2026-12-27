@@ -240,9 +240,11 @@ T_0 \cdot \frac{\lambda}{\lambda + \mu} = \frac{1}{2\lambda} + \frac{1}{\lambda 
 `mttdl` in `durability.hpp` does this for any scheme. It adds up the expected time of every climb
 from $i$ to $i + 1$ lost shards, and it only adds and multiplies positive numbers. That matters:
 repairs are ~100,000 times faster than failures, so solving the equations by elimination subtracts
-numbers that are almost equal, and in normal floating point the answer for RS(10,4) would be mostly
-rounding error: wrong by 85% on an x86 processor and by 71% on an Apple one, with the same code
-([why](https://github.com/aman1117/math/blob/main/numerics/README.md#rounding-errors-that-grow)). The check confirms the closed form for 2 replicas to $10^{-9}$, and a Monte-Carlo run of
+numbers that are almost equal, and in normal floating point the answer for RS(10,4) with a repair in 6 h
+would be mostly rounding error: wrong by 85%, or by 71% with the same code if the processor calculates
+$x \cdot y + z$ with one rounding instead of two
+([why](https://github.com/aman1117/math/blob/main/numerics/README.md#rounding-errors-that-grow)).
+The check confirms the closed form for 2 replicas to $10^{-9}$, and a Monte-Carlo run of
 the same chain gives 442,779 h where the exact value is 447,239 h (3x replication, failure-prone
 disks). The difference is $z = -0.55$ standard errors (one standard error is 8,100 h for these
 3,000 runs), and up to 3 of them is ordinary noise.
