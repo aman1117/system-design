@@ -659,7 +659,7 @@ infrastructure. **Hidden cost:** agents at ~1% of a core on 100,000 hosts are 1,
 1. **Cross-AZ bytes.** Run Kafka AZ-local for standard and debug classes (agents, gateways, brokers
    and ingesters of a zone stay in it). An AZ loss then loses only unconsumed records of hosts that
    died with the AZ, typically seconds. Keep cross-AZ replication for the 2% audit class: the line
-   falls to ~\$1,300 and the total to **~\$124,000, \$0.020/GB**.
+   falls to ~\$1,300 and the total to **\~\$124,000, \$0.020/GB**.
 2. **Volume.** Every 10% of bytes not logged saves ~10% of nearly every line: collapse repeats,
    sample busy `INFO` templates, `DEBUG` off by default with runtime toggles, bills per team.
 3. **Retention classes.** Extended class from 23% to 10% of volume saves

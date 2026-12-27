@@ -601,7 +601,7 @@ not on CPU.
 
 Approximate list-price assumptions, labelled: cache RAM all-in **\$10 per GB-month** (the
 [`caching`](../caching/) cost model); a 16-vCPU general compute box **\$500/month** (this doc's own assumption: about four of the [cheat sheet's](README.md) ~\$140 4-vCPU VMs, less a modest commitment discount); SSD block storage
-**\$0.10 per GB-month**; CDN egress at very high volume **~\$0.01 per GB** (negotiated; list
+**\$0.10 per GB-month**; CDN egress at very high volume **\~\$0.01 per GB** (negotiated; list
 prices are several times higher).
 
 | Item | Arithmetic | \$/month |

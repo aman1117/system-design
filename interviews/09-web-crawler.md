@@ -418,7 +418,7 @@ and change-notification protocols (IndexNow, 2021) turn polling into push for si
 | Content-addressed chunks | Store by SHA-256, dedup identical bodies | Exact dups stored once | Extra indirection | Combine with WARC |
 
 **The arithmetic:** at ~\$0.005 per 1,000 PUT requests (approximate S3 Standard list price),
-one object per page is 333,000 thousand-request units × \$0.005 ≈ \$1,665 per day, **~\$50k a
+one object per page is 333,000 thousand-request units × \$0.005 ≈ \$1,665 per day, **\~\$50k a
 month in request fees alone**. Packed into 1 GB files, 8.3 TB/day is ~8,300 PUTs/day, about
 \$1.25 a month: the Haystack lesson of [`blob_storage`](../blob_storage/), decouple the object
 from the unit of storage.
@@ -498,7 +498,7 @@ Approximate on-demand list prices; reserved or spot capacity cuts compute 30–6
 | **Total** | | **~\$55,000** |
 
 Two traps that would dominate if missed: **per-object PUT fees** (~\$50k/month, section 6.5)
-and **managed NAT processing** (~\$0.045/GB list) if fetchers sit in private subnets: at
+and **managed NAT processing** (\~\$0.045/GB list) if fetchers sit in private subnets: at
 ~40 KB on the wire per page, 333M × 40 KB × 30 ≈ 400 TB/month adds ~\$18k, although transfer
 into the cloud is typically free. Give fetchers public addresses in an isolated segment. The
 ongoing lever is **not fetching unchanged bytes**: conditional GETs, better change-rate

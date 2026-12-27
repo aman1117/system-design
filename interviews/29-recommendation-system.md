@@ -141,7 +141,7 @@ row. Training keeps all positives (~10% of impressions, 7.5B) and 10% of negativ
 2. **Feature fetch, not model FLOPs, is the latency risk**: 130 GB/s of item features forces an
    in-process cache, and user features are one 20 KB read that must not miss its 10 ms budget.
 3. **ANN vs exact is a cost and growth decision**: ~55 CPU boxes (\$27.5k/month) at ~95% recall
-   against ~56 GPUs (~\$102k/month, 3.7x more), both at 60% load and on the same
+   against ~56 GPUs (\~\$102k/month, 3.7x more), both at 60% load and on the same
    3-year-commitment price basis (section 11), plus top-k selection that scales with corpus × QPS.
    The HNSW index fits in RAM: replicate, do not shard, until the corpus grows ~10x (variant 4).
 4. **The log streams (5.2M records/s) are the system's training data**: impression logging is on

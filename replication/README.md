@@ -1605,8 +1605,8 @@ Answer each one out loud in under two minutes, then open the answer.
     invariant-confluent, so withdrawals need a leader, escrow (pre-split balance) or consensus.
     Deposits can stay coordination-free.
 
-    **Follow-up:** Design the escrow. — Split the balance into per-replica allowances (100 as 50
-    + 50); each replica spends locally up to its share with no coordination, and only a replica
+    **Follow-up:** Design the escrow. — Split the balance into per-replica allowances (100 as
+    50 + 50); each replica spends locally up to its share with no coordination, and only a replica
     that runs low coordinates to borrow from another (a bounded counter). The invariant holds
     and the fast path stays local; the cost is occasional coordination and stranded allowance.
 

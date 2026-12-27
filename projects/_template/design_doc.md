@@ -1,6 +1,6 @@
-# Design doc (one page): <project name>
+# Design doc (one page): \<project name>
 
-> **Author:** <name> · **Date:** YYYY-MM-DD · **Status:** draft / reviewed / built
+> **Author:** \<name> · **Date:** YYYY-MM-DD · **Status:** draft / reviewed / built
 > **Long form:** when the system crosses teams or needs a real review, expand this into
 > [`../../principal/templates/design_doc.md`](../../principal/templates/design_doc.md) and record
 > each big decision as an ADR ([`../../principal/templates/adr.md`](../../principal/templates/adr.md)).

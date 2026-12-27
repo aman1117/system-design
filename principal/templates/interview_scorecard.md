@@ -6,8 +6,8 @@ minute), then run `./run principal/mock_interview --grade s1,s2,s3,s4,s5,s6,s7` 
 level signal. Evidence beats adjectives: "picked fan-out on write after computing 231k
 inserts/s at minute 14" is useful; "good trade-offs" is not.
 
-> **Problem:** <interviews/NN-name.md> · **Format:** 45 / 60 min · **Date:** <date>
-> **Interviewer:** <name> · **Candidate:** <name> · **Target level:** senior / staff / principal
+> **Problem:** \<interviews/NN-name.md> · **Format:** 45 / 60 min · **Date:** \<date>
+> **Interviewer:** \<name> · **Candidate:** \<name> · **Target level:** senior / staff / principal
 
 Anchors: **1** missed or needed rescue · **2** adequate with prompting · **3** solid without
 prompting · **4** insightful: changed the framing of the problem. A 4 is rare and specific: use

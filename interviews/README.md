@@ -313,7 +313,7 @@ own assumption next to its cost table.
 
 | Item | Canonical price | Note |
 |---|---|---|
-| General-purpose VM, 4 vCPU / 16 GiB | ~\$0.19/hour on demand, **~\$140/month** | 1-year commitment ~0.62x, 3-year ~0.40x (`COMMITMENT_FACTOR`) |
+| General-purpose VM, 4 vCPU / 16 GiB | ~\$0.19/hour on demand, **\~\$140/month** | 1-year commitment ~0.62x, 3-year ~0.40x (`COMMITMENT_FACTOR`) |
 | Cache RAM | **~\$10 per GB-month** all-in | Managed nodes list at ~\$10–12 per GiB-month (e.g. a 26 GiB `cache.r7g.xlarge` at ~\$0.35–0.44/hour); self-run memory-optimized VMs are ~\$6/GB raw, before replicas and headroom. The [`../caching/`](../caching/) cost model uses \$10 |
 | Object storage | ~\$0.023/GB-month | Infrequent access is ~half that; archive tiers roughly 6–20x cheaper, with retrieval fees and delays |
 | Internet egress | ~\$0.09/GB for the first 10 TB/month, falling to ~\$0.05/GB above 150 TB | Tiered like a tax bracket; CDN commits at PB scale go far lower |

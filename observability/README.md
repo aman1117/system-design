@@ -441,8 +441,9 @@ context, typed, with consistent field names and the `trace_id`:
  "flag_new_cart": false, "trace_id": "db5b5fab8f4d3e27...", "retry_count": 1, "sample_rate": 1}
 ```
 
-High-cardinality fields are welcome; a **columnar** store makes `GROUP BY customer_id WHERE status
->= 500` read two columns (the lineage of Facebook's Scuba, Honeycomb and ClickHouse-style stores).
+High-cardinality fields are welcome; a **columnar** store makes
+`GROUP BY customer_id WHERE status >= 500` read two columns (the lineage of Facebook's Scuba, Honeycomb
+and ClickHouse-style stores).
 
 **Dynamic sampling.** Uniform 1-in-N throws away rare events with the common ones. Instead pick a
 rate per key: rare keys and errors at 1, busy keys at $\text{count}/\text{target}$. Each kept event

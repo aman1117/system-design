@@ -468,7 +468,7 @@ Approximate list prices (labelled): 128 GiB memory-optimized instance ~\$580/mon
 | **Total** | | **~150,000** |
 
 **Levers, in order:** (1) **topology**: AZ-unaware placement would cost ~\$245,000; (2) reserved
-instances for the steady baseline (~\$36,000/month off the RAM line); (3) memory efficiency (a
+instances for the steady baseline (\~\$36,000/month off the RAM line); (3) memory efficiency (a
 better policy or compression can remove 10–20% of nodes at the same hit ratio); (4) flash for the
 tail; (5) per-tenant showback, so teams see the cost of their keys and TTLs. Compare against the
 alternative: the 450,000 reads/s that miss today would be 9 M/s without the cache, a database fleet

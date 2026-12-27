@@ -1,4 +1,4 @@
-# Project NN: <name>
+# Project NN: \<name>
 
 One sentence: what the system does, for whom, and the promise it keeps (e.g. "a 3-node
 replicated KV store that never loses an acknowledged write and serves linearizable reads").

@@ -1012,7 +1012,7 @@ The platform's own infrastructure is a rounding error; argue for it in units of 
    The gateway's 60 ms guardrail budget is now a quarter of the total, so the injection scan runs in
    parallel with the model call and can cancel it, and output moderation shrinks its hold-back window
    to a sentence. Hedging flips from rare to default for this route: at a p95 TTFT of 400 ms you hedge
-   at ~200 ms, near the median, so about half the calls send a second copy (~+50% input spend on
+   at ~200 ms, near the median, so about half the calls send a second copy (\~+50% input spend on
    the route) but the tail fits
    ([`reliability`](../reliability/) section 11, `simulate_hedging`). Region pinning beats provider
    diversity (a 100 ms cross-region hop is unaffordable), and prefix caching matters for latency as

@@ -472,7 +472,7 @@ age, not just depth.
   80th-percentile accept latency, well under 1.5 s, unless both are slow. The price is duplicates:
   ~5% of OTPs are hedged and A usually delivers its copy too, so **~5% of users get the same code
   twice** (harmless, because the auth service generated one code), and SMS spend on OTPs rises ~5%
-  (~\$120 k/month at section 11's volume; hedging later, at A's p98, cuts both to ~2% but adds that
+  (\~\$120 k/month at section 11's volume; hedging later, at A's p98, cuts both to ~2% but adds that
   later hedge delay to every hedged send). Track the hedge rate and the duplicate-OTP rate as SLIs;
   once A's breaker opens, sends go straight to B and the hedge rate returns to zero.
 - **Token hygiene.** Invalid tokens are a large fraction of a mature app's device table; deleting
@@ -517,14 +517,17 @@ bypass quiet hours by policy, and that policy lives in one place.
 
 The orchestrator applies an ordered pipeline, cheapest and most decisive checks first:
 
-1. **Expired?** drop. 2. **Suppressed / unsubscribed / category off?** drop (bloom filter first).
-3. **Quiet hours?** defer. 4. **Aggregation:** if an aggregation key is open (e.g.
-`replies:{post}` within 5 min), add the actor and stop; a timer flushes "Ana and 12 others
-replied" once. 5. **Frequency cap:** sliding-window counter per user × category (e.g. ≤ 3 social
-pushes/hour, ≤ 1 marketing push/day; `SlidingWindowCounter` in
-[`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)); over the cap → in-app only or
-digest. 6. **Channel selection and device fan-out.** 7. **Render** (template version pinned at
-intake, locale fallback chain `en-IN → en → default`).
+1. **Expired?** Drop.
+2. **Suppressed / unsubscribed / category off?** Drop (bloom filter first).
+3. **Quiet hours?** Defer.
+4. **Aggregation:** if an aggregation key is open (e.g. `replies:{post}` within 5 min), add the
+   actor and stop; a timer flushes "Ana and 12 others replied" once.
+5. **Frequency cap:** sliding-window counter per user × category (e.g. ≤ 3 social pushes/hour, ≤ 1
+   marketing push/day; `SlidingWindowCounter` in
+   [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)); over the cap → in-app only
+   or digest.
+6. **Channel selection and device fan-out.**
+7. **Render** (template version pinned at intake, locale fallback chain `en-IN → en → default`).
 
 Aggregation and caps need per-user state and order, which is why topics are keyed by
 `user_id`: one consumer owns a user's partition, so counters and aggregation windows have a

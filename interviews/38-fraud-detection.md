@@ -732,7 +732,7 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
 
 1. **Precision at the same recall.** Raising block precision from 50% to 60% cuts false
    positives from 146k to $146\text{k} \times 0.4 / 0.6 \approx 97\text{k}$ a day: ~49k more good
-   customers served, **~\$2.9M/day** of sales and ~\$0.9M/day of merchant margin at 30%: one
+   customers served, **\~\$2.9M/day** of sales and ~\$0.9M/day of merchant margin at 30%: one
    day of that margin is more than two years of this infrastructure bill.
 2. **Per-merchant thresholds** from the expected-cost rule (6.4) instead of one global cut.
 3. **Challenge instead of block** in the middle band where 3-D Secure is available.
@@ -749,7 +749,7 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
 | Data & storage | A features table recomputed nightly | Online feature store with streaming windows, decision log, labels table | Hot/long split sized from state arithmetic; the decision log (features, versions, propensities) as the training set and audit trail; one feature definition compiled to three paths |
 | Scaling | Bigger model servers | Partition counters by entity, hot keys, edge limits before scoring | Shed by tier under attack; graph features in batch; region-local counters with CRDT merges instead of cross-region calls |
 | Failure handling | Fail open | Fallback model, deadlines | Per-tier fail-open/closed chosen in advance, never attacker-selectable; degraded mode tightens limits; training refuses abnormal label partitions |
-| Cost / operability | Server count | Infra bill, reviewer count | Infra is ~\$35k against \$110M of fraud and \$260M of falsely declined sales (~\$79M of lost margin) a month; precision and thresholds are the levers |
+| Cost / operability | Server count | Infra bill, reviewer count | Infra is ~\$35k against \$110M of fraud and \$260M of falsely declined sales (\~\$79M of lost margin) a month; precision and thresholds are the levers |
 | Evolution | Retrain monthly | Weekly retraining, shadow mode | Three speeds (rules minutes, fast model days, main model weekly with maturity weighting); exploration data to escape the feedback loop |
 
 **Principal-only insights**

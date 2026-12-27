@@ -1,7 +1,7 @@
-# Design doc: <system or change name>
+# Design doc: \<system or change name>
 
-> **Author(s):** <name> · **Reviewers:** <names, one per affected team> · **Status:** draft / in review / approved / superseded
-> **Last updated:** <date> · **Decision needed by:** <date> · **Related ADRs:** <links>
+> **Author(s):** \<name> · **Reviewers:** \<names, one per affected team> · **Status:** draft / in review / approved / superseded
+> **Last updated:** \<date> · **Decision needed by:** \<date> · **Related ADRs:** \<links>
 
 A design doc is a tool for *thinking* and for *getting the decision right before the code
 exists*. Keep it as short as the decision allows: 1–3 pages for a mini doc, up to ~10 for a
@@ -17,8 +17,8 @@ cross-team system. Delete every section that does not help a reviewer decide.
 
 | Goals (measurable) | Non-goals (explicitly out of scope, and why) |
 |---|---|
-| <e.g. p99 < 300 ms at 3x today's peak> | <e.g. multi-region writes: no customer need in the next 18 months> |
-| <e.g. zero lost orders across a zone failure> | <e.g. replacing the billing system> |
+| <e.g. p99 < 300 ms at 3x today's peak> | \<e.g. multi-region writes: no customer need in the next 18 months> |
+| \<e.g. zero lost orders across a zone failure> | \<e.g. replacing the billing system> |
 
 ## 3. Requirements and constraints
 

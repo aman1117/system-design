@@ -579,7 +579,7 @@ growth per tier, egress by rendition and codec (the cost dashboard), signed-URL 
 Assumptions (approximate, labelled): own-fleet storage **\$5 per raw TB-month** fully loaded;
 public object storage **\$0.023/GB-month** (S3 Standard list price, for comparison); CDN egress at
 multi-exabyte scale **~\$0.005/GB** (deeply negotiated or self-built edge; list prices are many
-times higher); compute **~\$22 per core-month** (~\$0.03 per core-hour).
+times higher); compute **\~\$22 per core-month** (\~\$0.03 per core-hour).
 
 | Item | Arithmetic | \$/month |
 |---|---|---|

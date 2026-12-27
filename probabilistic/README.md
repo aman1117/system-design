@@ -765,8 +765,8 @@ replacement, from the right geometric-like distribution. It needs random numbers
 items that enter: item $i$ enters with probability $k/i$, and
 $\frac{k}{k+1} + \frac{k}{k+2} + \dots + \frac{k}{n} \approx k \ln(n/k)$. So $O(k(1 + \log(n/k)))$
 random numbers are enough instead of $n$; a large win when $n \gg k$. **A-Res** (Efraimidis &
-Spirakis 2006) samples with weights: give item $i$ the key $u_i^{1/w_i}$ with $u_i$ uniform in (0,
-1) and keep the $k$ largest keys. Why that power? $P(u^{1/w} \le t) = P(u \le t^w) = t^w$, which
+Spirakis 2006) samples with weights: give item $i$ the key $u_i^{1/w_i}$ with $u_i$ uniform in
+(0, 1) and keep the $k$ largest keys. Why that power? $P(u^{1/w} \le t) = P(u \le t^w) = t^w$, which
 is also the probability that the best of $w$ ordinary draws is at most $t$: an item of weight 3
 holds three lottery tickets. Because the sample is "the $k$ largest keys", per-shard samples
 **merge exactly**: take the $k$ largest keys of the union of shard samples (`merge_weighted`; the

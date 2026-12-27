@@ -1,6 +1,6 @@
-# Design <X>
+# Design \<X>
 
-> **Asked at:** <types of companies> · **Difficulty:** ★☆☆ / ★★☆ / ★★★ · **Time:** 45–60 min
+> **Asked at:** \<types of companies> · **Difficulty:** ★☆☆ / ★★☆ / ★★★ · **Time:** 45–60 min
 > **Concepts:** <links to the modules used, e.g. [`caching`](../caching/), [`partitioning`](../partitioning/)>
 > **Prerequisite reading:** <module sections to know first, e.g. [`../messaging/`](../messaging/) on delivery semantics>
 
@@ -16,12 +16,12 @@ where will you spend the deep-dive time?
 
 | Minutes | What you do | What the interviewer wants to see |
 |---|---|---|
-| 0–5 | Clarify: users, top 3–4 features, non-goals, scale, NFRs | <the requirement that shapes this design> |
-| 5–9 | Estimate: QPS avg/peak, storage, bandwidth, cache, machines | <the number that drives a decision here> |
-| 9–15 | API and data model: critical calls, keys, access patterns | <the key choice that matters> |
-| 15–25 | High-level design: walk one write and one read | <the core flow working end to end> |
-| 25–40 | Deep dives: <hard part 1>, <hard part 2> | <options, numbers, choice, revisit trigger> |
-| 40–45 | Wrap-up: failures, SLOs, cost, 10x, migration | <top risk and first alert> |
+| 0–5 | Clarify: users, top 3–4 features, non-goals, scale, NFRs | \<the requirement that shapes this design> |
+| 5–9 | Estimate: QPS avg/peak, storage, bandwidth, cache, machines | \<the number that drives a decision here> |
+| 9–15 | API and data model: critical calls, keys, access patterns | \<the key choice that matters> |
+| 15–25 | High-level design: walk one write and one read | \<the core flow working end to end> |
+| 25–40 | Deep dives: \<hard part 1>, \<hard part 2> | \<options, numbers, choice, revisit trigger> |
+| 40–45 | Wrap-up: failures, SLOs, cost, 10x, migration | \<top risk and first alert> |
 
 ## 1. Clarify the problem
 
@@ -137,7 +137,7 @@ then walk one write and one read end to end with the numbers from section 2.
 
 Pick the 2–3 genuinely hard parts (not the load balancer). For each:
 
-### 6.1 <Hard part 1>
+### 6.1 \<Hard part 1>
 
 **The problem** in one sentence, with the number that makes it hard.
 
@@ -150,11 +150,11 @@ Pick the 2–3 genuinely hard parts (not the load balancer). For each:
 **Choice:** "A gives us ... at the cost of ...; we accept that because ...; we would revisit
 if ...". Include the arithmetic.
 
-### 6.2 <Hard part 2>
+### 6.2 \<Hard part 2>
 
 Same structure: problem, options table, choice with the trade-off sentence and numbers.
 
-### 6.3 <Hard part 3, if time>
+### 6.3 \<Hard part 3, if time>
 
 Same structure.
 
@@ -237,17 +237,17 @@ the general list).
 Write 8–12 follow-ups an interviewer would ask, answer each out loud in under 90 seconds, then
 write the short answer.
 
-1. <Follow-up question>
+1. \<Follow-up question>
    <details><summary>Answer</summary>
 
-   <Short answer with the mechanism and a number.>
+   \<Short answer with the mechanism and a number.>
 
    </details>
 
-2. <Follow-up question>
+2. \<Follow-up question>
    <details><summary>Answer</summary>
 
-   <Short answer.>
+   \<Short answer.>
 
    </details>
 

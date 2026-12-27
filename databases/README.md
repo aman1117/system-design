@@ -569,8 +569,9 @@ numbers within ~2%.)
 
 **The toolbox for "check, then act"**, cheapest first:
 
-1. **One atomic statement:** `UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance
-   >= 100`, check the row count ("Lost update, fixed" in section 5: never red).
+1. **One atomic statement:**
+   `UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance >= 100`, check the row
+   count ("Lost update, fixed" in section 5: never red).
 2. **Version column (compare-and-set):** `UPDATE ... SET v = ?, version = version + 1 WHERE id = ?
    AND version = ?`; 0 rows means retry. OCC (Kung & Robinson 1981) by hand; HTTP's `ETag`/
    `If-Match` ([`../api_design/`](../api_design/)).

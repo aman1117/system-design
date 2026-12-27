@@ -1,7 +1,7 @@
-# ADR-<number>: <short decision title, imperative, e.g. "Use Postgres for the payments ledger">
+# ADR-\<number>: \<short decision title, imperative, e.g. "Use Postgres for the payments ledger">
 
-> **Status:** proposed / accepted / deprecated / superseded by ADR-<n> · **Date:** <date>
-> **Deciders:** <names/roles> · **Consulted:** <teams> · **Door type:** one-way / two-way
+> **Status:** proposed / accepted / deprecated / superseded by ADR-\<n> · **Date:** \<date>
+> **Deciders:** \<names/roles> · **Consulted:** \<teams> · **Door type:** one-way / two-way
 
 An Architecture Decision Record captures *one* decision, the context that forced it and the
 consequences you accepted, so that someone joining in two years understands why the system is
@@ -15,18 +15,18 @@ expected growth, team skills, deadlines, what we tried before. No solution yet.
 
 ## Decision
 
-"We will <decision>." One paragraph. Include the scope (which services/teams it applies to).
+"We will \<decision>." One paragraph. Include the scope (which services/teams it applies to).
 
 ## Options considered
 
 | Option | Summary | Key pro | Key con |
 |---|---|---|---|
-| <chosen> | | | |
-| <alternative 1> | | | |
-| <alternative 2> | | | |
+| \<chosen> | | | |
+| \<alternative 1> | | | |
+| \<alternative 2> | | | |
 
 Decision-matrix weights and the flip point, if one was used (see `principal/tradeoff_matrix.hpp`):
-"<chosen> wins unless <criterion> is weighted above <value>."
+"\<chosen> wins unless \<criterion> is weighted above \<value>."
 
 ## Consequences
 

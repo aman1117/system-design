@@ -378,7 +378,7 @@ one copy of each distant shard (two per node) for remote queries and failover:
 **27 nodes** instead of 24, and the extra copies sit exactly on the hot shards; the 60% target
 lets a hot shard lose one of three copies and run at ~70%. A **region loss** sends, say, the
 Americas' 7,800/s to Europe, which holds one copy of each Americas shard (2,000/s flat out against
-a 2,600/s hottest shard). Rather than pre-provisioning a neighbour's hot shards everywhere (~+9
+a 2,600/s hottest shard). Rather than pre-provisioning a neighbour's hot shards everywhere (\~+9
 nodes per region), add replicas on failover: a 19 GB shard copies from a peer in well under a
 minute at 10 Gbit/s, and meanwhile the candidate cache (6.5) and smaller default radii absorb the
 hottest cells, with the extra 50–150 ms the failover already costs.

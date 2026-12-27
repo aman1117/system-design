@@ -1444,8 +1444,8 @@ sequenceDiagram
 
 - **The question behind the question:** "Design Yelp" is about the read/write ratio (places
   rarely change: precompute and replicate) and about ranking and freshness, not quadtree math.
-- **Fan-out is a compounding tax:** before adding shards, consider replicas, routing (fan-out
-  1) or tiering (search the best documents first).
+- **Fan-out is a compounding tax:** before adding shards, consider replicas, routing (a fan-out
+  of 1) or tiering (search the best documents first).
 - **Reindexing is the migration you run every quarter:** design aliases, dual indexing and
   verification from day one.
 - **Cost at scale.** 1 TB of source documents typically becomes on the order of 1–2 TB of

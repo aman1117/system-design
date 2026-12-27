@@ -1,4 +1,4 @@
-# Past-project deep dive: <project name>
+# Past-project deep dive: \<project name>
 
 Many staff+ loops include a round where *you* bring the system: "tell me about the most complex
 system you designed or significantly changed". There is no problem to solve, so the interviewer
@@ -7,8 +7,8 @@ real problem, make the hard decision with alternatives, ship it safely, and can 
 impact in numbers? Fill this in **before** the loop for two or three projects, then rehearse each
 against the clock with `./run principal/mock_interview --deep-dive`.
 
-> **Your role:** <tech lead / main designer / one of N engineers> · **Team size:** <n> ·
-> **Duration:** <months> · **When:** <year> · **Still running?** yes / no / replaced by <x>
+> **Your role:** \<tech lead / main designer / one of N engineers> · **Team size:** \<n> ·
+> **Duration:** \<months> · **When:** \<year> · **Still running?** yes / no / replaced by \<x>
 
 ## 0. Choosing the project
 
@@ -23,7 +23,7 @@ A smaller project you drove end to end beats a famous project where you owned on
 
 ## 1. One-sentence frame (minute 0–3)
 
-"<System> does <what> for <whom> at <scale>; I <role> and it was hard because <the constraint>."
+"\<System> does \<what> for \<whom> at \<scale>; I \<role> and it was hard because \<the constraint>."
 
 ## 2. Context in numbers (minute 3–8)
 
@@ -45,12 +45,12 @@ What would have happened if nobody did this for a year?
 
 | Option | How it works | Pros | Cons | Why rejected / chosen |
 |---|---|---|---|---|
-| <chosen> | | | | |
-| <alternative 1> | | | | |
-| <alternative 2 or "do nothing / buy"> | | | | |
+| \<chosen> | | | | |
+| \<alternative 1> | | | | |
+| \<alternative 2 or "do nothing / buy"> | | | | |
 
-The trade-off sentence: *"<X> gave us <A> at the cost of <B>; we accepted it because <C>; we
-would have revisited if <D>."* Who disagreed, what their argument was, how it was resolved
+The trade-off sentence: *"\<X> gave us <A> at the cost of <B>; we accepted it because \<C>; we
+would have revisited if \<D>."* Who disagreed, what their argument was, how it was resolved
 (data, a prototype, a disagree-and-commit).
 
 ## 5. Execution and failure (minute 26–34)
@@ -63,8 +63,8 @@ would have revisited if <D>."* Who disagreed, what their argument was, how it wa
 
 | Metric | Before | After | How measured |
 |---|---|---|---|
-| <latency / availability / cost / throughput / toil> | | | |
-| <business metric it moved, if any> | | | |
+| \<latency / availability / cost / throughput / toil> | | | |
+| \<business metric it moved, if any> | | | |
 
 Quantifying impact well: state the baseline and the measurement window; attribute honestly
 ("the cache cut p99 from 900 to 250 ms; half of the cost saving came from the reserved-instance

@@ -644,7 +644,7 @@ to be exactly at cap − 1 and the same ad set to win both auctions, which puts 
   1-byte count, 1-byte pending) = 240 B of payload per user; 1B users = 240 GB. A RAM KV adds
   ~80 B per user (key, hash-table entry, allocator), so ~320 GB per copy and 640 GB with two
   replicas; provisioned at ~50% fill (fragmentation, snapshot forks) that is ~1.3 TB = 50 nodes ×
-  ~26 GB, **~\$13k/month** at \$10/GB (section 11). The shard count is set by operations (2.1M
+  ~26 GB, **\~\$13k/month** at \$10/GB (section 11). The shard count is set by operations (2.1M
   writes/s ÷ ~100k ops/s per shard ≈ 21–25 shards, × 2 replicas = 50 nodes), and bytes happen
   to fit the same 50 nodes.
 - **One global Count-Min sketch** over (user, ad set) pairs ([`probabilistic/cms.hpp`](../probabilistic/cms.hpp)):

@@ -1305,7 +1305,7 @@ when it is down (static stability).
   the slow-server result (load-blind algorithms turn one 5x slow instance into a 30 s p99) and
   fail-open rules.
 - **Egress dominates network cost.** At an assumed \$0.05/GB, 1 PB/month from the origin is
-  ~\$50,000/month; a 95% CDN byte hit ratio leaves 50 TB (~\$2,500) at origin prices, the rest at
+  ~\$50,000/month; a 95% CDN byte hit ratio leaves 50 TB (\~\$2,500) at origin prices, the rest at
   the CDN's (negotiated, usually lower) price. At 95%, each point of hit ratio is 20% of the
   remaining origin egress.
 - **The proxy tax compounds.** A 0.25 vCPU sidecar on 4,000 pods is 1,000 vCPUs plus two hops per
