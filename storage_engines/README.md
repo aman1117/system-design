@@ -471,10 +471,13 @@ For $f = 10$ that is 12–22 with 3 levels and 17–32 with 4. Space is cheap: t
 probe every L0 file plus one file per level.
 
 **Size-tiered** (Cassandra STCS, RocksDB "universal"): merge $T$ similar-size runs into one run of
-the next tier. Each byte is rewritten once per tier. The number of tiers is how often you must
-multiply one memtable by $T$ to get the whole data size $N$: that is the logarithm with base $T$.
-In the figure below, 2 MB of writes are 500 memtables of 4 KB; with $T = 4$ that makes
-$\log_4 500 = 4.5$ tiers, so WA = 2 + 4.5 = 6.5, exactly the measured value.
+the next tier. Each byte is rewritten once per tier. The number of tiers is at most how often you
+must multiply one memtable by $T$ to get the whole data size $N$: that is the logarithm with base $T$.
+In the figure below, 2 MB of writes fill 570 memtables of 4 KB; with $T = 4$ that makes at most
+$\log_4 570 = 4.6$ tiers. Measured, a record was rewritten only 3.3 times: the newest runs have not
+climbed to the top yet, and overwritten keys disappear on the way. On the other side every copy also
+stores headers, an index and a filter, 1.22 times the data. Together: 1.25 (WAL) + 1.22 (flush) +
+3.3 × 1.22 (merges) = 6.5.
 
 ```math
 \text{WA}_{\text{tiered}} \approx 2 + \log_T\frac{N}{\text{memtable}}, \qquad \text{runs to probe} \le (T - 1) \cdot \log_T\frac{N}{\text{memtable}}

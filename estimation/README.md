@@ -147,7 +147,7 @@ cross-region writes, every write pays it (the cost of consensus across regions i
 - A hit in process memory (~100 ns) vs a network cache (~200 µs round trip) is a factor of
   2,000: that is why hot keys get a local cache ([`../caching/`](../caching/)).
 - Sequential beats random by orders of magnitude on every medium. 1 MB sequential from an HDD
-  (~5 ms at 200 MB/s) costs the same as *one* seek. That single fact gives you log-structured
+  (~5 ms at 200 MB/s) costs no more than *one* seek (5–10 ms). That single fact gives you log-structured
   storage engines ([`../storage_engines/`](../storage_engines/)) and Kafka's append-only log
   ([`../messaging/`](../messaging/)).
 
