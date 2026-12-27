@@ -22,6 +22,10 @@ Markov-chain math behind "11 nines". No S3 SDK, no ISA-L, no zfec: you see every
 > (artifacts and caches, content addressing) and
 > [`../interviews/03-key-value-store.md`](../interviews/03-key-value-store.md).
 
+<!-- maths -->
+> **Maths for this module:** [Choices: combinations](https://github.com/aman1117/math/blob/main/counting/README.md#choices-combinations) (which disks fail) · [Finite fields](https://github.com/aman1117/math/blob/main/coding/README.md#finite-fields) (arithmetic on bytes) · [Polynomials through points](https://github.com/aman1117/math/blob/main/coding/README.md#polynomials-through-points) (the idea behind erasure coding) · [Reed-Solomon: any k of n](https://github.com/aman1117/math/blob/main/coding/README.md#reed-solomon-any-k-of-n) (any k of n) · [Linear equations and inverses](https://github.com/aman1117/math/blob/main/matrices/README.md#linear-equations-and-inverses) (decoding) · [Durability: failure against repair](https://github.com/aman1117/math/blob/main/reliability/README.md#durability-failure-against-repair) (eleven nines) · [The price of repair](https://github.com/aman1117/math/blob/main/coding/README.md#the-price-of-repair) (repair traffic) · [Cost models](https://github.com/aman1117/math/blob/main/units/README.md#cost-models) (the bill). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#blob_storage).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

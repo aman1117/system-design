@@ -23,6 +23,10 @@ a check proves each error bound on real runs.
 > (admission and hot keys), [`../interviews/03-key-value-store.md`](../interviews/03-key-value-store.md)
 > (Bloom filter per SSTable).
 
+<!-- maths -->
+> **Maths for this module:** [Hashing as fair throwing](https://github.com/aman1117/math/blob/main/sketches/README.md#hashing-as-fair-throwing) (what a good hash does) · [Bloom filters](https://github.com/aman1117/math/blob/main/sketches/README.md#bloom-filters) (is it in the set?) · [Counting frequencies: Count-Min and heavy hitters](https://github.com/aman1117/math/blob/main/sketches/README.md#counting-frequencies-count-min-and-heavy-hitters) (how often?) · [Counting distinct things: HyperLogLog](https://github.com/aman1117/math/blob/main/sketches/README.md#counting-distinct-things-hyperloglog) (how many different?) · [Quantile sketches](https://github.com/aman1117/math/blob/main/sketches/README.md#quantile-sketches) (which percentile?) · [Similar sets and vectors: MinHash and LSH](https://github.com/aman1117/math/blob/main/sketches/README.md#similar-sets-and-vectors-minhash-and-lsh) (how similar?) · [The standard error](https://github.com/aman1117/math/blob/main/averages_tails/README.md#the-standard-error) (how large the error is) · [Guarantees without knowing the shape](https://github.com/aman1117/math/blob/main/averages_tails/README.md#guarantees-without-knowing-the-shape) (promises that always hold). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#probabilistic).
+<!-- /maths -->
+
 ## Files
 
 Each header holds all the logic and is meant to be read; the program of the same name measures it.

@@ -22,6 +22,10 @@ no OpenTelemetry SDK: you see every line, and `observability_check.cpp` proves e
 > (section 16 is its statistics), [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md),
 > and section 10 ("Observability and SLOs") of every interview design.
 
+<!-- maths -->
+> **Maths for this module:** [Percentiles](https://github.com/aman1117/math/blob/main/statistics/README.md#percentiles) (p99) · [Histograms](https://github.com/aman1117/math/blob/main/statistics/README.md#histograms) (buckets) · [Quantile sketches](https://github.com/aman1117/math/blob/main/sketches/README.md#quantile-sketches) (percentiles from many machines) · [Error budgets and burn rates](https://github.com/aman1117/math/blob/main/reliability/README.md#error-budgets-and-burn-rates) (SLO alerts) · [Bayes' rule with counts](https://github.com/aman1117/math/blob/main/probability/README.md#bayes-rule-with-counts) (is this alert real?) · [Errors, power and sample size](https://github.com/aman1117/math/blob/main/inference/README.md#errors-power-and-sample-size) (how long an A/B test runs) · [Peeking](https://github.com/aman1117/math/blob/main/inference/README.md#peeking) (looking too early) · [Less noise: pairs, strata and control variates](https://github.com/aman1117/math/blob/main/inference/README.md#less-noise-pairs-strata-and-control-variates) (CUPED). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#observability).
+<!-- /maths -->
+
 ## Files
 
 Each topic is a header with all the logic, for example `metrics.hpp`, and a small program that shows

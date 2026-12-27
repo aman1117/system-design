@@ -21,6 +21,10 @@ MySQL, no ORM: you see every line, and every cell of the isolation tables below 
 > [`../caching/`](../caching/), [`../partitioning/`](../partitioning/),
 > [`../replication/`](../replication/), [`../consensus/`](../consensus/).
 
+<!-- maths -->
+> **Maths for this module:** [Percent and percentage points](https://github.com/aman1117/math/blob/main/notation/README.md#percent-and-percentage-points) (selectivity) · [Straight lines](https://github.com/aman1117/math/blob/main/functions/README.md#straight-lines) (what a plan costs) · [Independence and when it fails](https://github.com/aman1117/math/blob/main/probability/README.md#independence-and-when-it-fails) (why the planner guesses wrong) · [Reachability and cycles](https://github.com/aman1117/math/blob/main/graphs/README.md#reachability-and-cycles) (serialisable or not) · [Invariants](https://github.com/aman1117/math/blob/main/logic_proof/README.md#invariants) (write skew) · [Many servers and pooling](https://github.com/aman1117/math/blob/main/queueing/README.md#many-servers-and-pooling) (connection pools) · [Orders: permutations and factorials](https://github.com/aman1117/math/blob/main/counting/README.md#orders-permutations-and-factorials) (join orders). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#databases).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

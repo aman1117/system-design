@@ -22,6 +22,10 @@ rubric. No spreadsheet, no vendor calculator: you see every line.
 > and [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md); the
 > decision matrix in [`../interviews/17-payment-system.md`](../interviews/17-payment-system.md).
 
+<!-- maths -->
+> **Maths for this module:** [Fermi estimates](https://github.com/aman1117/math/blob/main/units/README.md#fermi-estimates) (estimates) · [Cost models](https://github.com/aman1117/math/blob/main/units/README.md#cost-models) (the cost model) · [Break-even points](https://github.com/aman1117/math/blob/main/decisions/README.md#break-even-points) (build or buy) · [Exponential growth](https://github.com/aman1117/math/blob/main/exponents_logs/README.md#exponential-growth) (growth) · [Least squares](https://github.com/aman1117/math/blob/main/eigen_svd/README.md#least-squares) (trends) · [Budgets: splitting a total](https://github.com/aman1117/math/blob/main/units/README.md#budgets-splitting-a-total) (budgets) · [Expected loss](https://github.com/aman1117/math/blob/main/decisions/README.md#expected-loss) (risk). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#principal).
+<!-- /maths -->
+
 ## Files
 
 Each calculator is a header with the documented functions and a small program of the same name that

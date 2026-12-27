@@ -29,6 +29,10 @@ all plain C++, you see every line, and a check tests every claim.
 > (CRDT vs OT), [`../interviews/25-distributed-cache.md`](../interviews/25-distributed-cache.md)
 > (replica reads and failover).
 
+<!-- maths -->
+> **Maths for this module:** [The pigeonhole principle](https://github.com/aman1117/math/blob/main/counting/README.md#the-pigeonhole-principle) (why quorums overlap) · [Partial orders and happens-before](https://github.com/aman1117/math/blob/main/sets_orders/README.md#partial-orders-and-happens-before) (vector clocks) · [Merges that always agree](https://github.com/aman1117/math/blob/main/sets_orders/README.md#merges-that-always-agree) (CRDTs) · [Trees](https://github.com/aman1117/math/blob/main/graphs/README.md#trees) (Merkle trees) · [The fastest, the slowest, the k-th](https://github.com/aman1117/math/blob/main/distributions/README.md#the-fastest-the-slowest-the-k-th) (waiting for a quorum) · [Feedback, growth and epidemics](https://github.com/aman1117/math/blob/main/stochastic/README.md#feedback-growth-and-epidemics) (gossip) · [The normal distribution](https://github.com/aman1117/math/blob/main/distributions/README.md#the-normal-distribution) (failure detectors). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#replication).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

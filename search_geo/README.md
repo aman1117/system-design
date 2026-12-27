@@ -25,6 +25,10 @@ fast path against brute force.
 > [`../interviews/29-recommendation-system.md`](../interviews/29-recommendation-system.md),
 > [`../interviews/33-vector-search-rag.md`](../interviews/33-vector-search-rag.md).
 
+<!-- maths -->
+> **Maths for this module:** [Sorting and merging](https://github.com/aman1117/math/blob/main/complexity/README.md#sorting-and-merging) (posting lists) · [Shared information and rare words](https://github.com/aman1117/math/blob/main/information/README.md#shared-information-and-rare-words) (rare words) · [Curves that saturate or blow up](https://github.com/aman1117/math/blob/main/functions/README.md#curves-that-saturate-or-blow-up) (BM25) · [Ranking](https://github.com/aman1117/math/blob/main/metrics/README.md#ranking) (nDCG) · [Distances on a map](https://github.com/aman1117/math/blob/main/geometry/README.md#distances-on-a-map) (distance on a globe) · [Grids, quadtrees and space-filling curves](https://github.com/aman1117/math/blob/main/geometry/README.md#grids-quadtrees-and-space-filling-curves) (cells) · [Nearest neighbours](https://github.com/aman1117/math/blob/main/geometry/README.md#nearest-neighbours) (vector search) · [Halving: logarithmic time](https://github.com/aman1117/math/blob/main/complexity/README.md#halving-logarithmic-time) (skip lists and trees). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#search_geo).
+<!-- /maths -->
+
 ## Files
 
 Each topic is a header with all the code and a small program that runs it and prints the numbers

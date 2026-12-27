@@ -24,6 +24,10 @@ see every line, and `architecture_check.cpp` checks every claim.
 > [`../interviews/36-feature-flags.md`](../interviews/36-feature-flags.md) (section 13 at fleet
 > scale), and the strategy in [`../principal/`](../principal/).
 
+<!-- maths -->
+> **Maths for this module:** [Series and parallel](https://github.com/aman1117/math/blob/main/reliability/README.md#series-and-parallel) (call chains) · [At least one](https://github.com/aman1117/math/blob/main/probability/README.md#at-least-one) (fan-out) · [State machines](https://github.com/aman1117/math/blob/main/graphs/README.md#state-machines) (sagas) · [Commutative, associative, idempotent](https://github.com/aman1117/math/blob/main/sets_orders/README.md#commutative-associative-idempotent) (retries of a step) · [Counting links and pairs](https://github.com/aman1117/math/blob/main/counting/README.md#counting-links-and-pairs) (services and teams) · [Errors, power and sample size](https://github.com/aman1117/math/blob/main/inference/README.md#errors-power-and-sample-size) (canaries) · [Rates: amount, time and rate](https://github.com/aman1117/math/blob/main/units/README.md#rates-amount-time-and-rate) (sizing). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#architecture).
+<!-- /maths -->
+
 ## Files
 
 Each header (`saga.hpp`) holds the code; the program next to it (`saga.cpp`) runs that code and prints

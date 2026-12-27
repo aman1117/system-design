@@ -23,6 +23,10 @@ see every line, and a check proves each claim next to a deliberately broken vari
 > [`../interviews/06-chat-system.md`](../interviews/06-chat-system.md) (cursor pagination),
 > [`../interviews/28-ci-cd-platform.md`](../interviews/28-ci-cd-platform.md) (webhooks in, long-running operations out).
 
+<!-- maths -->
+> **Maths for this module:** [Commutative, associative, idempotent](https://github.com/aman1117/math/blob/main/sets_orders/README.md#commutative-associative-idempotent) (safe retries) · [Hash functions](https://github.com/aman1117/math/blob/main/number_theory/README.md#hash-functions) (request fingerprints) · [The birthday problem](https://github.com/aman1117/math/blob/main/probability/README.md#the-birthday-problem) (random keys) · [Geometric: waiting for a success](https://github.com/aman1117/math/blob/main/distributions/README.md#geometric-waiting-for-a-success) (how many attempts) · [Adding 1 + 2 + ... + n](https://github.com/aman1117/math/blob/main/sequences_sums/README.md#adding-1--2----n) (the price of OFFSET) · [Budgets: splitting a total](https://github.com/aman1117/math/blob/main/units/README.md#budgets-splitting-a-total) (deadlines) · [Public keys](https://github.com/aman1117/math/blob/main/number_theory/README.md#public-keys) (signed webhooks). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#api_design).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

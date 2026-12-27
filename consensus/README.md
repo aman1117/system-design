@@ -24,6 +24,10 @@ rule prevents which failure, what it costs in milliseconds, and when you need no
 > [`../interviews/15-distributed-message-queue.md`](../interviews/15-distributed-message-queue.md),
 > [`../interviews/03-key-value-store.md`](../interviews/03-key-value-store.md).
 
+<!-- maths -->
+> **Maths for this module:** [The pigeonhole principle](https://github.com/aman1117/math/blob/main/counting/README.md#the-pigeonhole-principle) (majorities overlap) · [Total orders](https://github.com/aman1117/math/blob/main/sets_orders/README.md#total-orders) (one order for everybody) · [For all, there exists](https://github.com/aman1117/math/blob/main/logic_proof/README.md#for-all-there-exists) (safety and liveness) · [Proof by contradiction](https://github.com/aman1117/math/blob/main/logic_proof/README.md#proof-by-contradiction) (two leaders are impossible) · [Induction](https://github.com/aman1117/math/blob/main/logic_proof/README.md#induction) (logs that agree) · [The fastest, the slowest, the k-th](https://github.com/aman1117/math/blob/main/distributions/README.md#the-fastest-the-slowest-the-k-th) (commit latency) · [Jitter](https://github.com/aman1117/math/blob/main/randomness/README.md#jitter) (election timeouts). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#consensus).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

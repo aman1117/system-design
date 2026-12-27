@@ -29,6 +29,10 @@ exact formula or an invariant.
 > [`../interviews/25-distributed-cache.md`](../interviews/25-distributed-cache.md).
 > Next module: [`../replication/`](../replication/) (each partition is then copied N times).
 
+<!-- maths -->
+> **Maths for this module:** [Remainders and modular arithmetic](https://github.com/aman1117/math/blob/main/number_theory/README.md#remainders-and-modular-arithmetic) (hash mod n) · [Consistent hashing](https://github.com/aman1117/math/blob/main/sketches/README.md#consistent-hashing) (moving few keys) · [Balls into bins](https://github.com/aman1117/math/blob/main/probability/README.md#balls-into-bins) (how uneven it gets) · [Standard deviation](https://github.com/aman1117/math/blob/main/expectation/README.md#standard-deviation) (the spread between nodes) · [Harmonic sums](https://github.com/aman1117/math/blob/main/sequences_sums/README.md#harmonic-sums) (jump hash) · [Zipf, Pareto and the 80/20 rule](https://github.com/aman1117/math/blob/main/distributions/README.md#zipf-pareto-and-the-8020-rule) (hot keys) · [The birthday problem](https://github.com/aman1117/math/blob/main/probability/README.md#the-birthday-problem) (unique ids). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#partitioning).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

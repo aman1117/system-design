@@ -27,6 +27,10 @@ against a simulation.
 > [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md) and
 > [`../interviews/25-distributed-cache.md`](../interviews/25-distributed-cache.md).
 
+<!-- maths -->
+> **Maths for this module:** [Powers of ten and powers of two](https://github.com/aman1117/math/blob/main/notation/README.md#powers-of-ten-and-powers-of-two) (bytes and requests) · [Rates: amount, time and rate](https://github.com/aman1117/math/blob/main/units/README.md#rates-amount-time-and-rate) (per day to per second) · [Fermi estimates](https://github.com/aman1117/math/blob/main/units/README.md#fermi-estimates) (good guesses) · [Little's law](https://github.com/aman1117/math/blob/main/queueing/README.md#littles-law) (how many at once) · [Why waiting explodes near full load](https://github.com/aman1117/math/blob/main/queueing/README.md#why-waiting-explodes-near-full-load) (why 90% load is too much) · [Many servers and pooling](https://github.com/aman1117/math/blob/main/queueing/README.md#many-servers-and-pooling) (many servers) · [At least one](https://github.com/aman1117/math/blob/main/probability/README.md#at-least-one) (fan-out) · [Percentiles and tail latency](https://github.com/aman1117/math/blob/main/averages_tails/README.md#percentiles-and-tail-latency) (p99) · [Availability and nines](https://github.com/aman1117/math/blob/main/reliability/README.md#availability-and-nines) (nines) · [Durability: failure against repair](https://github.com/aman1117/math/blob/main/reliability/README.md#durability-failure-against-repair) (data loss). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#estimation).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

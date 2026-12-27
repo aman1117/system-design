@@ -28,6 +28,10 @@ watermark".) No Kafka client, no broker, no outside library: you see every line.
 > [`28-ci-cd-platform`](../interviews/28-ci-cd-platform.md). Next:
 > [`../stream_processing/`](../stream_processing/), which consumes these logs.
 
+<!-- maths -->
+> **Maths for this module:** [Rates: amount, time and rate](https://github.com/aman1117/math/blob/main/units/README.md#rates-amount-time-and-rate) (throughput) · [Backlogs: queues as water tanks](https://github.com/aman1117/math/blob/main/queueing/README.md#backlogs-queues-as-water-tanks) (lag) · [Little's law](https://github.com/aman1117/math/blob/main/queueing/README.md#littles-law) (messages in flight) · [Commutative, associative, idempotent](https://github.com/aman1117/math/blob/main/sets_orders/README.md#commutative-associative-idempotent) (at-least-once delivery) · [Monotone sequences and limits](https://github.com/aman1117/math/blob/main/sequences_sums/README.md#monotone-sequences-and-limits) (offsets) · [Ratios and amplification](https://github.com/aman1117/math/blob/main/units/README.md#ratios-and-amplification) (fan-out and replication) · [The Poisson process](https://github.com/aman1117/math/blob/main/stochastic/README.md#the-poisson-process) (random arrivals). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#messaging).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

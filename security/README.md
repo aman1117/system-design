@@ -32,6 +32,10 @@ proves each claim next to a deliberately broken variant.
 > deletion), [`../interviews/07-notification-system.md`](../interviews/07-notification-system.md)
 > (signed webhooks).
 
+<!-- maths -->
+> **Maths for this module:** [Surprise in bits](https://github.com/aman1117/math/blob/main/information/README.md#surprise-in-bits) (password strength) · [Hash functions](https://github.com/aman1117/math/blob/main/number_theory/README.md#hash-functions) (passwords and tokens) · [Public keys](https://github.com/aman1117/math/blob/main/number_theory/README.md#public-keys) (TLS) · [The birthday problem](https://github.com/aman1117/math/blob/main/probability/README.md#the-birthday-problem) (collisions) · [Expected value](https://github.com/aman1117/math/blob/main/expectation/README.md#expected-value) (how long guessing takes) · [Trees](https://github.com/aman1117/math/blob/main/graphs/README.md#trees) (transparency logs). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#security).
+<!-- /maths -->
+
 ## Files
 
 Each header holds the logic of one topic, and a small program of the same name prints its results:

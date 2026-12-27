@@ -23,6 +23,10 @@ see every line of the C++, and a check compares every engine with a brute-force 
 > [`../interviews/15-distributed-message-queue.md`](../interviews/15-distributed-message-queue.md).
 > Approximate streaming (sketches) lives in [`../probabilistic/`](../probabilistic/).
 
+<!-- maths -->
+> **Maths for this module:** [Fenceposts and windows](https://github.com/aman1117/math/blob/main/counting/README.md#fenceposts-and-windows) (windows) · [Monotone sequences and limits](https://github.com/aman1117/math/blob/main/sequences_sums/README.md#monotone-sequences-and-limits) (watermarks) · [Percentiles](https://github.com/aman1117/math/blob/main/statistics/README.md#percentiles) (how late is late) · [Commutative, associative, idempotent](https://github.com/aman1117/math/blob/main/sets_orders/README.md#commutative-associative-idempotent) (partial aggregates) · [Backlogs: queues as water tanks](https://github.com/aman1117/math/blob/main/queueing/README.md#backlogs-queues-as-water-tanks) (backpressure and catch-up) · [Zipf, Pareto and the 80/20 rule](https://github.com/aman1117/math/blob/main/distributions/README.md#zipf-pareto-and-the-8020-rule) (skewed keys). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#stream_processing).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

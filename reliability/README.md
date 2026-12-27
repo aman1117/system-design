@@ -26,6 +26,10 @@ every line, and a check tests every claim.
 > [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md),
 > and the cell-based architecture in [`../architecture/`](../architecture/).
 
+<!-- maths -->
+> **Maths for this module:** [Series and parallel](https://github.com/aman1117/math/blob/main/reliability/README.md#series-and-parallel) (chains and copies) · [Retries and storms](https://github.com/aman1117/math/blob/main/reliability/README.md#retries-and-storms) (retry storms) · [Geometric sums](https://github.com/aman1117/math/blob/main/sequences_sums/README.md#geometric-sums) (retries across layers) · [Little's law](https://github.com/aman1117/math/blob/main/queueing/README.md#littles-law) (concurrency limits) · [Why waiting explodes near full load](https://github.com/aman1117/math/blob/main/queueing/README.md#why-waiting-explodes-near-full-load) (overload) · [Jitter](https://github.com/aman1117/math/blob/main/randomness/README.md#jitter) (backoff) · [Failures that come together](https://github.com/aman1117/math/blob/main/reliability/README.md#failures-that-come-together) (one cause, many failures). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#reliability).
+<!-- /maths -->
+
 ## Files
 
 The headers hold the code; the program with the same name is short and prints what the code

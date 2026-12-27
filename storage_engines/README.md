@@ -31,6 +31,10 @@ see every line.
 > [`../interviews/22-search-engine.md`](../interviews/22-search-engine.md) (immutable index
 > segments merged in the background, exactly like SSTables).
 
+<!-- maths -->
+> **Maths for this module:** [Ratios and amplification](https://github.com/aman1117/math/blob/main/units/README.md#ratios-and-amplification) (write, read and space amplification) · [Halving: logarithmic time](https://github.com/aman1117/math/blob/main/complexity/README.md#halving-logarithmic-time) (the height of a tree) · [Geometric sums](https://github.com/aman1117/math/blob/main/sequences_sums/README.md#geometric-sums) (LSM levels) · [Sorting and merging](https://github.com/aman1117/math/blob/main/complexity/README.md#sorting-and-merging) (compaction) · [Amortized cost](https://github.com/aman1117/math/blob/main/complexity/README.md#amortized-cost) (work that is paid later) · [Bloom filters](https://github.com/aman1117/math/blob/main/sketches/README.md#bloom-filters) (skipping files) · [Check digits and CRC](https://github.com/aman1117/math/blob/main/number_theory/README.md#check-digits-and-crc) (finding torn writes). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#storage_engines).
+<!-- /maths -->
+
 ## Files
 
 The `*.hpp` files hold the code. The `*.cpp` file of the same name is a small program that shows it at

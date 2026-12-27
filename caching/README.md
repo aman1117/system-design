@@ -32,6 +32,10 @@ It is all plain C++: no Redis, no Memcached client, no cache library. You see ev
 > [`../interviews/27-instagram.md`](../interviews/27-instagram.md) and
 > [`../interviews/02-rate-limiter.md`](../interviews/02-rate-limiter.md).
 
+<!-- maths -->
+> **Maths for this module:** [Weighted averages and interpolation](https://github.com/aman1117/math/blob/main/functions/README.md#weighted-averages-and-interpolation) (average latency) · [Zipf, Pareto and the 80/20 rule](https://github.com/aman1117/math/blob/main/distributions/README.md#zipf-pareto-and-the-8020-rule) (which keys are hot) · [Cycles: renewal-reward](https://github.com/aman1117/math/blob/main/stochastic/README.md#cycles-renewal-reward) (hit ratio with a TTL) · [The Poisson process](https://github.com/aman1117/math/blob/main/stochastic/README.md#the-poisson-process) (random arrivals) · [Feedback, growth and epidemics](https://github.com/aman1117/math/blob/main/stochastic/README.md#feedback-growth-and-epidemics) (stampedes) · [Harmonic sums](https://github.com/aman1117/math/blob/main/sequences_sums/README.md#harmonic-sums) (Zipf sums) · [Undoing the derivative](https://github.com/aman1117/math/blob/main/integrals/README.md#undoing-the-derivative) (early refresh). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#caching).
+<!-- /maths -->
+
 ## Files
 
 | File | What it teaches |

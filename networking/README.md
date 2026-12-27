@@ -27,6 +27,10 @@ nginx, no Envoy, no WebRTC stack: you see every line, and a check proves each on
 > [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md) and
 > [`../interviews/07-notification-system.md`](../interviews/07-notification-system.md).
 
+<!-- maths -->
+> **Maths for this module:** [Rates: amount, time and rate](https://github.com/aman1117/math/blob/main/units/README.md#rates-amount-time-and-rate) (bandwidth and delay) · [Exponential growth](https://github.com/aman1117/math/blob/main/exponents_logs/README.md#exponential-growth) (slow start) · [Geometric: waiting for a success](https://github.com/aman1117/math/blob/main/distributions/README.md#geometric-waiting-for-a-success) (retransmits) · [Counting links and pairs](https://github.com/aman1117/math/blob/main/counting/README.md#counting-links-and-pairs) (calls with many people) · [Consistent hashing](https://github.com/aman1117/math/blob/main/sketches/README.md#consistent-hashing) (load balancers that remember) · [Two choices](https://github.com/aman1117/math/blob/main/sketches/README.md#two-choices) (picking a server) · [Jitter](https://github.com/aman1117/math/blob/main/randomness/README.md#jitter) (reconnect storms). [Every section, with the lessons that explain it](https://github.com/aman1117/math/blob/main/where_used/system-design.md#networking).
+<!-- /maths -->
+
 ## Files
 
 Each `*.hpp` holds the code, with its explanation at the top; the `*.cpp` of the same name is a small
