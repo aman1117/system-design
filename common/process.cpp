@@ -154,7 +154,7 @@ RunResult run_program(const std::vector<std::string>& command, const std::string
     const auto t0 = std::chrono::steady_clock::now();
     int fd[2];
     pid_t p;
-    std::fflush(nullptr);
+    std::fflush(stdout), std::fflush(stderr);  // or the new process would print our unwritten text again
     {
         const std::lock_guard lock(starting);
         if (pipe(fd) != 0) throw std::runtime_error("pipe failed");
@@ -182,7 +182,7 @@ RunResult run_program(const std::vector<std::string>& command, const std::string
     return r;
 }
 Child::Child(const std::vector<std::string>& command, const std::map<std::string, std::string>& env, bool quiet) {
-    std::fflush(nullptr);
+    std::fflush(stdout), std::fflush(stderr);  // or the new process would print our unwritten text again
     const std::lock_guard lock(starting);
     const int null = quiet ? open("/dev/null", O_WRONLY) : -1;
     handle_ = launch(command, "", env, null, false);

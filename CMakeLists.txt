@@ -41,7 +41,7 @@ else()
 endif()
 
 add_custom_target(checks)  # every *_check program: what CI builds and runs
-file(GLOB programs RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS */*.cpp)
+file(GLOB programs RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS */*.cpp projects/*/*.cpp)
 foreach(source ${programs})
   if(source MATCHES "^(common|build[^/]*|mine)/")
     continue()

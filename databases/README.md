@@ -25,35 +25,48 @@ MySQL, no ORM: you see every line, and every cell of the isolation tables below 
 
 | File | What it teaches |
 |------|-----------------|
-| `scheduler.py` | The harness. A transaction is a generator that yields statements (`("read", k)`, `("write", k, v)`, `("scan", lo, hi)`, `("increment", k, d)`, `("read_for_update", k)`) and receives results. `run()` interleaves them, lets blocked statements wait, breaks wait-for cycles (`find_cycle`) by aborting the youngest. `find_serial_order` is the **oracle**: does any serial order of the committed transactions reproduce every read and the final state? `random_history` makes random tests. |
-| `mvcc.py` | `MVCCStore`: version chains, visibility for READ UNCOMMITTED, READ COMMITTED, InnoDB-style REPEATABLE READ, SNAPSHOT (PostgreSQL REPEATABLE READ, first-updater-wins) and SERIALIZABLE (SSI: rw-antidependency edges from key and range reads, pivot detection); row locks; `vacuum()`. |
-| `twopl.py` | `LockManager` (S/X, upgrades, range locks, wait-for graph, `detect_deadlock`) and `TwoPLStore` (strict 2PL, undo log); knobs `short_read_locks`, `range_locks=False`, `locking=False` for negative controls. |
-| `anomalies.py` | 13 scripted interleavings (dirty write ... read-only anomaly, plus three fixes) on 6 engines; `matrix()` measures the anomaly table, `documented()` is the expected one. |
-| `isolation_visual.py` | Terminal walkthrough: one lost update, write skew and double booking under several engines, statement by statement, with versions, locks, aborts, SSI edges and the verdict. |
-| `contention.py` | Closed-loop simulator (8 clients, hot rows, retries): throughput, aborts, blocking, deadlocks and **lost increments** for 2PL, SI, SSI, READ COMMITTED (± `FOR UPDATE`); the long-transaction bloat experiment. |
-| `query_plan.py` | Heap pages, a B+tree-shaped `Index`, `seq_scan` and `index_scan(mode=index/bitmap/index_only)` counting sequential and random page reads, the planner (`estimate`, `choose_plan`, Cardenas' formula), composite column order, nested-loop / hash / sort-merge / index nested-loop joins. |
-| `pooling.py` | M/M/c simulation of a connection pool, Erlang C, session vs transaction pooling. |
-| `transactions_check.py` | 34 checks vs the oracle: anomaly table == documented, 250 random histories, lost updates, locks, vacuum, negative controls, contention. ~2 s. |
-| `query_check.py` | 18 checks: access paths == full scan, page I/O == formulas, planner choice, composite rules, joins, Little's law and Erlang C, a rule-based-planner negative control. ~4 s. |
-| `make_figures.py` → `images/` | The 8 figures of this README, computed from the code above (~40 s). |
+| `scheduler.hpp` | The harness. A transaction is a coroutine that sends statements (`co_await read(k)`, `write(k, v)`, `scan(lo, hi)`, `increment(k, d)`, `read_for_update(k)`) and gets each answer back. `run()` interleaves them, lets blocked statements wait, breaks wait-for cycles (`find_cycle`) by aborting the youngest. `find_serial_order` is the **oracle**: does any serial order of the committed transactions reproduce every read and the final state? `random_history` makes random tests. |
+| `mvcc.hpp` | `MVCCStore`: version chains, visibility for READ UNCOMMITTED, READ COMMITTED, InnoDB-style REPEATABLE READ, SNAPSHOT (PostgreSQL REPEATABLE READ, first-updater-wins) and SERIALIZABLE (SSI: rw-antidependency edges from key and range reads, pivot detection); row locks; `vacuum()`. |
+| `twopl.hpp` | `LockManager` (S/X, upgrades, range locks, wait-for graph, `detect_deadlock`) and `TwoPLStore` (strict 2PL, undo log); the options `short_read_locks`, `range_locks` and `locking` switch parts of it off for negative controls. |
+| `anomalies.hpp` | 13 scripted interleavings on 6 engines: 9 anomalies (dirty write ... read-only anomaly) and 4 fixes, one of which fails under SI; `matrix()` measures the anomaly table, `documented()` is the expected one. |
+| `contention.hpp` | Closed-loop simulator (8 clients, hot rows, retries): throughput, aborts, blocking, deadlocks and **lost increments** for 2PL, SI, SSI, READ COMMITTED (± `FOR UPDATE`); the long-transaction bloat experiment. |
+| `query_plan.hpp` | Heap pages, a B+tree-shaped `Index`, `seq_scan` and `index_scan` (index, bitmap or index-only) counting sequential and random page reads, the planner (`estimate`, `choose_plan`, Cardenas' formula), composite column order, nested-loop / hash / sort-merge / index nested-loop joins. |
+| `pooling.hpp` | M/M/c simulation of a connection pool, Erlang C, session vs transaction pooling. |
+| `scheduler.cpp`, `mvcc.cpp`, `twopl.cpp`, `anomalies.cpp`, `contention.cpp`, `query_plan.cpp`, `pooling.cpp` | The programs: each one demonstrates the header with the same name. |
+| `isolation_visual.cpp` | Terminal walkthrough: one lost update, write skew and double booking under several engines, statement by statement, with versions, locks, aborts, SSI edges and the verdict. |
+| `transactions_check.cpp` | 34 checks vs the oracle: anomaly table == documented, 250 random histories, lost updates, locks, vacuum, negative controls, contention. ~2 s. |
+| `query_check.cpp` | 18 checks: access paths == full scan, page I/O == formulas, planner choice, composite rules, joins, Little's law and Erlang C, a rule-based-planner negative control. < 1 s. |
+| `make_figures.cpp` → `images/` | The 8 figures of this README, computed from the code above (~5 s). |
 
 ### Suggested order
 
-1. Read sections 1–3, then run `python databases/query_plan.py` (~4 s) and find the row where
-   the planner switches from the index to the sequential scan.
-2. Read sections 4–5 and run `python databases/anomalies.py` (< 1 s): the anomaly table, measured.
-3. Run `python databases/isolation_visual.py` (Enter between scenarios).
-4. Read sections 6–9 with `mvcc.py` and `twopl.py` open; run `python databases/mvcc.py` and
-   `python databases/twopl.py` (< 1 s each).
-5. Run `python databases/transactions_check.py` (~2 s): every claim so far, against the oracle.
-6. Read section 10 and run `python databases/contention.py` (~5 s).
-7. Read section 11, run `python databases/pooling.py` (~1 s) and `python databases/query_check.py`
-   (~4 s).
+1. Read sections 1–3, then run `./run databases/query_plan` and find the row where the planner
+   switches from the index to the sequential scan.
+2. Read sections 4–5 and run `./run databases/anomalies`: the anomaly table, measured.
+3. Run `./run databases/isolation_visual` (Enter between scenarios).
+4. Read sections 6–9 with `mvcc.hpp` and `twopl.hpp` open; run `./run databases/mvcc` and
+   `./run databases/twopl`.
+5. Run `./run databases/transactions_check` (~2 s): every claim so far, against the oracle.
+6. Read section 10 and run `./run databases/contention` (~2 s).
+7. Read section 11, run `./run databases/pooling` and `./run databases/query_check`.
 8. Read sections 12–15, then answer the interview questions out loud (16) and do the exercises (17).
 
-Redraw the pictures with `python databases/make_figures.py` (~40 s). Run scripts from the repo
-root (PowerShell: set `$env:PYTHONIOENCODING="utf-8"`). Standard library only, seeded and
-deterministic; `make_figures.py` also needs matplotlib and numpy.
+Redraw the pictures with `./run databases/make_figures` (~5 s). Run everything from the repo root;
+`./run` builds a program first if it needs to. On Windows, type `.\run.ps1` instead of `./run`.
+There is no library to install, and every run is seeded: you get the numbers printed here.
+
+**Symbols, for looking back.** Each one is explained where it first appears.
+
+| Symbol | Meaning |
+|---|---|
+| $N$ | rows of a table, or entries of its index; in section 10, the number of hot rows |
+| $E$ and $F$ | entries per leaf page, and children per internal page, of a B-tree (section 2) |
+| $P$ and $m$ | pages of a table, and rows that match a query (section 2) |
+| $s$ | selectivity, the share of the rows that a query returns (sections 2–3); in section 8, the time of a snapshot |
+| $\lvert L \rvert$ and $\lvert R \rvert$ | number of rows of the left and of the right input of a join (section 3) |
+| $h$ | height of a B-tree: pages read from the root to a leaf (section 3) |
+| $\lambda$ (lambda) and $W$ | arrivals per second, and the seconds that each one holds a connection (section 11) |
+| $a$ and $c$ | connections busy on average (the $L$ of Little's law), and connections in the pool (section 11) |
 
 ---
 
@@ -94,22 +107,28 @@ writes/s, blobs ([`../blob_storage/`](../blob_storage/)), full-text search.
 
 ## 2. Indexes: from "read every page" to "read four pages"
 
-**The problem.** The `orders` table in `query_plan.py` has 100,000 rows in 1,000 heap pages.
+**The problem.** The `orders` table in `query_plan.hpp` has 100,000 rows in 1,000 heap pages.
 `WHERE amount < 10` without an index reads all 1,000 pages to find 8 rows. An index is a sorted
 copy of some columns plus a pointer to the row (PostgreSQL: the tuple id; InnoDB secondary
 indexes: the primary key), organized as a B+tree ([`../storage_engines/`](../storage_engines/)).
 
-**Height.** With fan-out $F$ and $L$ entries per leaf,
+**Height.** One root page points to 200 pages below it, these point to 200 × 200 = 40,000 pages,
+and those to 8,000,000. So count how many times you must multiply by 200 until every leaf page is
+reached: that is what $\log_{200}$ (rounded up) means. With $N$ entries in the index, $E$ entries
+per leaf page and $F$ children per internal page (the fan-out),
 
 ```math
-\text{height} = 1 + \left\lceil \log_F \left\lceil \frac{N}{L} \right\rceil \right\rceil
+\text{height} = 1 + \left\lceil \log_F \left\lceil \frac{N}{E} \right\rceil \right\rceil
 ```
 
-`btree_height` with $L = F = 200$: 3 levels for 100,000 entries and **4 for a billion**
-($5 \times 10^6$ leaves $\leq 200^3$). The top levels stay cached: 1–2 disk reads per lookup.
+where $\lceil x \rceil$ rounds up and the 1 is the leaf level. `btree_height` uses $E = F = 200$.
+100,000 entries fill 500 leaves; one multiplication reaches only 200, two reach 40,000, so the height
+is 1 + 2 = 3. A billion entries fill 5,000,000 leaves and need three: height **4**. The top levels stay
+cached: 1–2 disk reads per lookup.
 
-**Cost.** `query_plan.py` charges 1 per sequential page and 4 per random page (PostgreSQL's
-default `seq_page_cost` and `random_page_cost`). Measured on the 100,000-row table:
+**Cost.** `query_plan.hpp` charges 1 per sequential page and 4 per random page (PostgreSQL's
+default `seq_page_cost` and `random_page_cost`). **Selectivity** is the share of the rows that a
+query returns; the smaller it is, the more an index helps. Measured on the 100,000-row table:
 
 | selectivity | rows | seq scan | index scan (random column) | bitmap scan | index scan (correlated column) | planner picks |
 |---|---|---|---|---|---|---|
@@ -119,35 +138,50 @@ default `seq_page_cost` and `random_page_cost`). Measured on the 100,000-row tab
 | 1% | 1,022 | 1,000 | 4,098 | 2,509 | 29 | seq scan |
 | 20% | 19,884 | 1,000 | 79,444 | 4,111 | 314 | seq scan |
 
-An uncorrelated index pays one random heap read per match, so it wins only while
+The first row by hand: 3 index pages from the root to a leaf, then 8 rows on 8 different pages, are
+11 random reads, cost 44. An uncorrelated index pays one random heap read per match, so with $m$
+matching rows it wins only while
 
 ```math
 m \cdot \text{random\_page\_cost} < \text{pages} \cdot \text{seq\_page\_cost}
-\;\Rightarrow\; m < 1000 / 4 = 250 \text{ rows} = 0.25\%
+\quad\Rightarrow\quad 4m < 1000
+\quad\Rightarrow\quad m < 250 \text{ rows} = 0.25\%
 ```
 
-`query_check.py` measures the crossover at 49 rows on a 200-page table (formula: 50). **A
-secondary index stops paying at a fraction of a percent of the table** (SSDs lower
-`random_page_cost`, the shape stays).
+The 0.25% is not a constant of nature: it comes from 100 rows per page, $m/N < (1/4)/100 = 1/400$.
+With 10 wide rows per page the limit would be 2.5%. `query_check.cpp` measures the crossover at 49
+rows on a 200-page table (formula: 50). **On a table like this a secondary index stops paying at a
+fraction of a percent of the rows** (SSDs lower `random_page_cost`, the shape stays).
 
-![Index vs scan cost](images/index_vs_scan.png)
+![Index vs scan cost](images/index_vs_scan.svg)
 
-**What to look at:** the red index scan on the random `amount` column crosses the flat black seq
-scan at ~0.25% and ends 400× above it. The orange bitmap scan (sort row ids, read each page once)
-flattens at ~4× the scan because there are only 1,000 pages to hit; its dotted twin is Cardenas'
-formula $P(1 - (1 - 1/P)^m)$, matched to 0.2% by `query_check.py`. The green index on
-`created_day`, which follows insertion order, finds matches on consecutive pages and beats the
-scan up to ~60% selectivity; purple index-only scans never touch the heap. *Correlation*, not just
-selectivity, decides (PostgreSQL keeps a per-column `correlation` statistic for this).
+**What to look at:** single points are measured, dotted lines are the planner's formulas. The red
+index scan on the random `amount` column crosses the flat black seq scan at ~0.25% and ends 400×
+above it. The orange bitmap scan (sort row ids, read each page once) flattens at ~4× the scan
+because there are only 1,000 pages to hit. The green index on `created_day`, which follows insertion
+order, finds matches on consecutive pages and beats the scan up to about 66% selectivity: for a
+share $s$ of the rows it costs about $14 + 1500 s$ (500 $s$ leaf pages and 1,000 $s$ table pages, read
+in order), which is less than 1,000 while $s < 0.657$. Purple index-only scans never touch the heap.
+*Correlation*, not just selectivity, decides (PostgreSQL keeps a per-column `correlation` statistic
+for this).
+
+**How many pages do random rows touch?** Fewer than one page per row, because some rows share a
+page: 200 random rows on 200 pages touch about 127 pages. For $m$ rows on $P$ pages, one row misses
+a given page with probability $1 - 1/P$, and all $m$ rows miss it with probability $(1 - 1/P)^m$. So
+the page is hit with probability $1 - (1 - 1/P)^m$, and with $P$ pages the average number of pages
+touched is **Cardenas' formula** $P(1 - (1 - 1/P)^m)$. It is the orange dotted line, and the
+measurements of `query_check.cpp` agree with it to 0.2%. You will meet it again in
+[`../partitioning/`](../partitioning/) and [`../replication/`](../replication/).
 
 **Composite indexes.** `(customer_id, created_day)` is sorted by customer, then day. For
 `customer_id = 4242 AND created_day IN [100, 400)` it seeks to `(4242, 100)` and examines exactly
 the 4 matching entries (cost 28). `(created_day, customer_id)` can seek only on the day range and
-examines all 30,000 entries in it (cost 177). Rules (`query_plan._seek_plan`): **leftmost prefix**
-(a query on `created_day` alone cannot seek `(customer_id, created_day)`: all 20,000 entries
-examined in `query_check.py`), and **equality columns first, then at most one range column**.
+examines all 30,000 entries in it (cost 177). Rules (`seek_plan` in `query_plan.hpp`): **leftmost
+prefix** (a query on `created_day` alone cannot seek `(customer_id, created_day)`: all 20,000
+entries examined in `query_check.cpp`), and **equality columns first, then at most one range
+column**.
 
-![Composite index column order](images/composite_order.png)
+![Composite index column order](images/composite_order.svg)
 
 **What to look at:** left, the right order (green) examines exactly the rows returned (dotted, at
 most ~10) while the wrong order (red) examines 100 entries per day of window, 100,000 for the full
@@ -166,8 +200,9 @@ hot query needs: ideal for queue-like tables.
 row version at a new location, so *every* index gets a new entry unless it is a HOT (heap-only
 tuple) update: no indexed column changed and the version fits on the same page (a key point of
 Uber's 2016 post, section 13). **Justify every index with a named query; drop the ones
-`pg_stat_user_indexes` shows are never scanned.** Do not index low-selectivity columns queried
-alone, rarely-read write-heavy tables, or tiny tables.
+`pg_stat_user_indexes` shows are never scanned.** Do not index columns with few distinct values that
+are queried alone (each of the 5 values of `status` returns about 20% of the table), rarely-read
+write-heavy tables, or tiny tables.
 
 ## 3. Query execution: plans, statistics and joins
 
@@ -176,27 +211,32 @@ costs differ by orders of magnitude. The planner (System R's cost-based optimize
 1979, is still the template) estimates each step's row count from statistics (histograms,
 distinct counts, correlation), prices plans with a cost model like section 2's, and picks the
 cheapest. `choose_plan` is that loop in miniature: within 3.7% of the measured-cheapest plan over
-60 random selectivities (`query_check.py`).
+60 random selectivities (`query_check.cpp`).
 
 **Most bad plans are bad estimates:** stale statistics after a bulk load, correlated columns
-treated as independent ($s_a \cdot s_b$), parameters unknown at plan time. The negative control
-shows the price of a wrong choice: always using the index at 20% selectivity is **79× slower**
-than the scan (cost 15,857 vs 200). In production compare *estimated* and *actual* rows at every
-node of `EXPLAIN (ANALYZE, BUFFERS)`; a 10× mismatch is your bug.
+treated as independent, parameters unknown at plan time. "Independent" means that the planner
+multiplies the selectivities of two conditions, $s_a \cdot s_b$. Example: 1% of the customers live in
+some town and 1% have its postcode. The product says 0.01%, but they are the same customers, so the
+truth is 1%: a 100× error. The negative control shows the price of a wrong choice: always using the
+index at 20% selectivity is **79× slower** than the scan (cost 15,857 vs 200). In production compare
+*estimated* and *actual* rows at every node of `EXPLAIN (ANALYZE, BUFFERS)`; a 10× mismatch is your
+bug.
 
-| Join | How | Work (2,000 × 500 rows, `query_plan.py`) | Use when |
+| Join | How | Work (2,000 × 500 rows, `query_plan.cpp`) | Use when |
 |---|---|---|---|
 | Nested loop | each left row scans the right side | $\lvert L \rvert \cdot \lvert R \rvert$ = 1,000,000 | one side is tiny |
-| Index nested loop | each left row seeks a B-tree on the right | $\lvert L \rvert \cdot h$ pages = 4,000 | OLTP: small outer side, index on the join key |
+| Index nested loop | each left row seeks a B-tree on the right | $\lvert L \rvert \cdot h$ pages = 4,000 (height $h$ = 2) | OLTP: small outer side, index on the join key |
 | Hash join | build a hash table on the smaller side, probe | $\lvert L \rvert + \lvert R \rvert$ = 2,500 (memory: build side) | large unsorted inputs, equality joins |
-| Sort-merge | sort both, merge | $O(n \log n)$ = 22,107 | inputs already sorted, range joins |
+| Sort-merge | sort both, merge | about $n \log_2 n$ = 2,000 × 11 = 22,000 comparisons (measured with both sorts and the merge: 22,107) | inputs already sorted, range joins |
 
-![Join cost](images/join_cost.png)
+![Join cost](images/join_cost.svg)
 
-**What to look at:** on log-log axes the nested loop has slope 2 ($10^8$ comparisons at
-$n = 10{,}000$), hash and index nested loop slope 1 (20,000), sort-merge just above them: a
-5,000× gap. Hash and index nested loop overlap because at this size the B-tree has height 2,
-i.e. 2 page reads per row, the same as the hash join's 2 operations per row.
+**What to look at:** on log-log axes a power becomes a slope, because $\log n^2 = 2 \log n$: ten
+times more rows move the nested loop up by two factors of ten (slope 2), hash and index nested loop
+by one (slope 1). At $n = 10{,}000$ that is $10^8$ comparisons against 20,000, a 5,000× gap;
+sort-merge needs about ten times the work of a hash join. Hash and index nested loop overlap because
+at this size the B-tree has height 2, i.e. 2 page reads per row, the same as the hash join's 2
+operations per row.
 
 ## 4. Transactions and ACID, precisely
 
@@ -206,7 +246,7 @@ are four different guarantees:
 
 | Letter | Guarantee | Mechanism | Not to be confused with |
 |---|---|---|---|
-| **A**tomicity | all of a transaction's writes or none, on abort or crash | undo + WAL (`MVCCStore._abort`, `TwoPLStore.abort`) | concurrency |
+| **A**tomicity | all of a transaction's writes or none, on abort or crash | undo + WAL (`MVCCStore::roll_back`, `TwoPLStore::abort`) | concurrency |
 | **C**onsistency | the application's invariants hold before and after | *your* logic, helped by `UNIQUE`, `CHECK`, foreign keys, exclusion constraints | the C of CAP (linearizability, [`../consensus/`](../consensus/)) |
 | **I**solation | concurrent transactions behave like *some* serial order (ideally) | locks, MVCC, SSI (sections 7–9) | the default: almost every database runs weaker |
 | **D**urability | committed data survives a crash | WAL fsync before the commit is acknowledged, group commit, replicas | surviving disk loss (needs replication) |
@@ -228,9 +268,11 @@ concurrent commits, and PostgreSQL's `synchronous_commit = off` trades the last 
 second of acknowledged commits for latency.
 
 **Serializability** means the result equals running the committed transactions one at a time in
-*some* order. `find_serial_order` checks exactly that by brute force; `transactions_check.py`
-validates the oracle (200 serial schedules on 5 engines accepted with zero aborts; a lost update
-rejected). It says nothing about real time: *strict* serializability adds "if T1 commits before
+*some* order. `find_serial_order` checks exactly that by brute force: it tries every order. Three
+transactions have 3! = 6 orders and four have 24, but ten already have 3.6 million, which is why the
+random histories below stay at 3 or 4. `transactions_check.cpp` validates the oracle (40 serial
+schedules on each of 5 engines, 200 runs, all accepted with zero aborts; a lost update rejected).
+Serializability says nothing about real time: *strict* serializability adds "if T1 commits before
 T2 starts, T1 comes first", which is Spanner's external consistency.
 
 ## 5. The anomalies, one interleaving at a time
@@ -240,7 +282,7 @@ T2 starts, T1 comes first", which is Spanner's external consistency.
 the formal G0/G1/G2 forms). Notation: `r1[x]=0` T1 reads 0, `w2[y]` T2 writes y, `c1` commit,
 `a1` abort.
 
-| Anomaly | Interleaving (`anomalies.py`) | What goes wrong |
+| Anomaly | Interleaving (`anomalies.hpp`) | What goes wrong |
 |---|---|---|
 | **Dirty write** (P0) | `w1[x=1] w2[x=2] w2[y=2] c2 w1[y=1] c1` | final x=2, y=1: a mix no serial order produces |
 | **Dirty read** (P1) | `w1[x=100] r2[x]=100 c2 a1` | T2 used a value that never existed |
@@ -254,27 +296,39 @@ the formal G0/G1/G2 forms). Notation: `r1[x]=0` T1 reads 0, `w2[y]` T2 writes y,
 
 Write skew is the one that bites: read an overlapping set, decide, write *disjoint* rows. Every
 multi-row "check, then act" has this shape ("seat free?", "balance sufficient across accounts?").
-`anomalies.py` runs every interleaving on six engines and asks the oracle; `transactions_check.py`
+
+In the code a transaction looks like the application that would send it. `co_await` sends one
+statement and pauses the function until the answer is there; during that pause the other
+transactions run. This one loses updates when two copies interleave:
+
+```cpp
+inline Transaction read_then_add(std::string key, i64 delta) {
+    const Value v = co_await read(key);
+    co_await write(key, v.number() + delta);
+}
+```
+
+`anomalies.cpp` runs every interleaving on six engines and asks the oracle; `transactions_check.cpp`
 compares the result cell by cell with the documented behaviour:
 
 ```
-                                              RU        RC  MySQL RR        SI       SSI       2PL
-Dirty write (P0)                            wait      wait      wait     abort     abort      wait
-Dirty read (P1)                          ANOMALY        ok        ok        ok        ok      wait
-Non-repeatable read (P2)                 ANOMALY   ANOMALY        ok        ok        ok      wait
-Phantom read (P3)                        ANOMALY   ANOMALY        ok        ok        ok      wait
-Lost update (P4)                         ANOMALY   ANOMALY   ANOMALY     abort     abort     abort
-Lost update, fixed: UPDATE x = x + 1        wait      wait      wait     abort     abort      wait
-Read skew (A5A)                          ANOMALY   ANOMALY        ok        ok        ok      wait
-Write skew (A5B)                         ANOMALY   ANOMALY   ANOMALY   ANOMALY     abort     abort
-Write skew via phantom (double booking)  ANOMALY   ANOMALY   ANOMALY   ANOMALY     abort     abort
-Read-only anomaly (Fekete 2004)          ANOMALY   ANOMALY   ANOMALY   ANOMALY     abort      wait
-Write skew, fixed: SELECT ... FOR UPDATE    wait      wait      wait     abort     abort      wait
-Double booking + FOR UPDATE on the room row wait      wait      wait   ANOMALY     abort      wait
-... + FOR UPDATE and UPDATE the room row    wait      wait      wait     abort     abort      wait
+                                                   RU        RC  MySQL RR        SI       SSI       2PL
+Dirty write (P0)                                 wait      wait      wait     abort     abort      wait
+Dirty read (P1)                               ANOMALY        ok        ok        ok        ok      wait
+Non-repeatable read (P2)                      ANOMALY   ANOMALY        ok        ok        ok      wait
+Phantom read (P3)                             ANOMALY   ANOMALY        ok        ok        ok      wait
+Lost update (P4)                              ANOMALY   ANOMALY   ANOMALY     abort     abort     abort
+Lost update, fixed: UPDATE x = x + 1             wait      wait      wait     abort     abort      wait
+Read skew (A5A)                               ANOMALY   ANOMALY        ok        ok        ok      wait
+Write skew (A5B)                              ANOMALY   ANOMALY   ANOMALY   ANOMALY     abort     abort
+Write skew via phantom (double booking)       ANOMALY   ANOMALY   ANOMALY   ANOMALY     abort     abort
+Read-only anomaly (Fekete 2004)               ANOMALY   ANOMALY   ANOMALY   ANOMALY     abort      wait
+Write skew, fixed: SELECT ... FOR UPDATE         wait      wait      wait     abort     abort      wait
+Double booking + FOR UPDATE on the room row      wait      wait      wait   ANOMALY     abort      wait
+... + FOR UPDATE and UPDATE the room row         wait      wait      wait     abort     abort      wait
 ```
 
-![Anomaly matrix](images/anomaly_matrix.png)
+![Anomaly matrix](images/anomaly_matrix.svg)
 
 **What to look at:** the red staircase: each level to the right removes a band of anomalies, and
 the colour is the *price*: yellow (wait) costs latency, blue (abort) a retry, green (ok) nothing,
@@ -298,7 +352,7 @@ reads from the snapshot it took before waiting (section 10 gives the fix in the 
 What the toy models and simplifies: `SNAPSHOT` reproduces PostgreSQL REPEATABLE READ's two rules
 (snapshot at the first statement, first-updater-wins; the SI paper's equivalent is
 *first-committer-wins*). `MYSQL REPEATABLE READ` reproduces InnoDB's split between consistent
-reads and current reads (`_current_read`) but **not gap locks**, so its `FOR UPDATE` over an empty
+reads and current reads (`current_read`) but **not gap locks**, so its `FOR UPDATE` over an empty
 range locks nothing, where InnoDB would block the other insert. `READ UNCOMMITTED` really reads
 uncommitted data (as InnoDB and SQL Server do). Independent testing agrees: Jepsen's 2020 analysis
 of PostgreSQL 12.3 described REPEATABLE READ as snapshot isolation (allowing G2-item, i.e. write
@@ -320,21 +374,29 @@ code that cannot retry.
 **The problem.** The oldest route to serializability is to stop transactions from touching the
 same data at once. **Strict 2PL** (Eswaran et al. 1976): S lock before reading, X lock before
 writing, release nothing until commit or abort. Acquire-only then release-only ("two phases") means
-the order of the transactions' *lock points* is a serial order consistent with every conflict.
+the order of the transactions' *lock points* is a serial order consistent with every conflict. Why?
+The lock point of a transaction is the moment it holds all its locks. Suppose a statement of T1
+conflicts with a later statement of T2. Then T1 released that lock before T2 got it. T1 releases
+only after its own lock point, and T2 gets locks only up to its lock point, so the lock point of T1
+comes before the lock point of T2. Follow such conflicts from one transaction to the next and the
+times only grow, so you can never come back to where you started: there is no cycle, and sorting by
+lock point gives the serial order.
 
-```python
-COMPATIBLE = {("S", "S"): True, ("S", "X"): False, ("X", "S"): False, ("X", "X"): False}
+```cpp
+/// COMPATIBLE[held][wanted]: may two transactions hold these locks on one row at the same time?
+static constexpr bool COMPATIBLE[2][2] = {{true, false},    // S is held: S yes, X no
+                                          {false, false}};  // X is held: S no,  X no
 ```
 
-`transactions_check.py`: 250 random histories under strict 2PL, all serializable (85 of 864
+`transactions_check.cpp`: 250 random histories under strict 2PL, all serializable (85 of 864
 transactions aborted as deadlock victims). Release each S lock right after the read (lock-based
 READ COMMITTED) and 91 of the same 250 become non-serializable. **Phantoms need range locks:** a
 scan that found nothing locks no row, so InnoDB locks gaps (next-key locks) and SQL Server key
-ranges; `LockManager.acquire_range` is the toy, and `TwoPLStore(range_locks=False)` lets the
-double booking through.
+ranges; `LockManager::acquire_range` is the toy, and `range_locks = false` lets the double booking
+through.
 
 **Deadlocks.** Two read-modify-writes of one row deadlock on the S→X upgrade
-(`python databases/twopl.py`):
+(`./run databases/twopl`):
 
 ```mermaid
 sequenceDiagram
@@ -360,7 +422,7 @@ sequenceDiagram
 | Ordered locking (app) | lock rows in a global order | needs all keys up front |
 
 Asking for the strongest lock first (`SELECT ... FOR UPDATE`) turns the upgrade deadlock into a
-plain wait. `transactions_check.py` checks that wait-for cycles of 2 to 6 transactions are broken
+plain wait. `transactions_check.cpp` checks that wait-for cycles of 2 to 6 transactions are broken
 by aborting exactly the youngest. **Avoid 2PL** for long readers mixed with writers (a report's S
 locks block every writer it touched; section 10) and for locks held across user think time. Its
 strength: conflicts that can wait do not abort, and work is rarely thrown away at commit.
@@ -382,37 +444,39 @@ flowchart LR
     W["T4 itself"] -.->|"sees its own write"| V2
 ```
 
-**Visibility** (`MVCCStore.visible`) for snapshot $s$: your own uncommitted write if any, else the
-version with the largest `commit_ts <= s`; other transactions' uncommitted versions and anything
-committed after $s$ are invisible. READ COMMITTED uses $s$ = now at every statement; snapshot
-isolation fixes $s$ at the first statement. (PostgreSQL stores `xmin`/`xmax` on each tuple;
+**Visibility** (`MVCCStore::visible`) for a snapshot taken at time $s$: your own uncommitted write if
+any, else the version with the largest `commit_ts <= s`; other transactions' uncommitted versions
+and anything committed after $s$ are invisible. READ COMMITTED uses $s$ = now at every statement;
+snapshot isolation fixes $s$ at the first statement. (PostgreSQL stores `xmin`/`xmax` on each tuple;
 InnoDB keeps the newest row in place and rebuilds old versions from undo logs: same idea.)
 
-**First-updater-wins** stops lost updates (`MVCCStore._lock_for_write`):
+**First-updater-wins** stops lost updates (`MVCCStore::lock_for_write`):
 
-```python
-if tx.level in FIRST_UPDATER_WINS:
-    newest = self._newest_committed(key)
-    if newest is not None and newest.commit_ts > self._snapshot(tx):
-        self._abort(tx)
-        raise Aborted("could not serialize access due to concurrent update")
+```cpp
+if (first_updater_wins(tx.level)) {
+    const Version* newest = newest_committed(key);
+    if (newest && *newest->commit_ts > snapshot(tx)) {
+        roll_back(tx);
+        throw Aborted("could not serialize access due to concurrent update");
+    }
+}
 ```
 
 A writer that finds the row committed by someone else after its snapshot aborts; if the other
-writer is still running it waits on the row lock first. `transactions_check.py` verifies the
+writer is still running it waits on the row lock first. `transactions_check.cpp` verifies the
 snapshot property on 250 random histories: every committed SI transaction read exactly what it
 would have read running alone on its snapshot (0 violations), so no dirty, non-repeatable or
 skewed reads. **But SI never checks reads**: transactions that read overlapping data and write
 disjoint rows both commit, and **67 of the 250 histories (27%) are not serializable** under SI,
 despite 216 of 864 transactions aborted by first-updater-wins.
 
-**Vacuum and bloat.** `MVCCStore.vacuum` computes the *horizon* (oldest active snapshot) and keeps,
+**Vacuum and bloat.** `MVCCStore::vacuum` computes the *horizon* (oldest active snapshot) and keeps,
 per row, the newest version at or before it plus everything newer; it never changes what an active
 snapshot sees (600 random steps, 89 versions reclaimed with transactions open). The catch: **one old
-snapshot pins every version created after it** (`python databases/mvcc.py`: 5 updates under an
+snapshot pins every version created after it** (`./run databases/mvcc`: 5 updates under an
 open snapshot leave 6 versions, vacuum removes 0; after it commits, 5).
 
-![Version bloat](images/version_bloat.png)
+![Version bloat](images/version_bloat.svg)
 
 **What to look at:** 8 clients updating 50 rows, vacuum every 25 ticks: green saw-tooths between 50
 and ~100 versions. One read-only transaction open from tick 200 to 1,200 (red) makes vacuum
@@ -420,7 +484,10 @@ useless: versions climb linearly to 1,313, 13× the normal peak of 102. In Postg
 are idle `BEGIN`s, long analytics queries, replicas with `hot_standby_feedback = on` and abandoned
 replication slots: bloat, slower scans and, in the extreme, the 32-bit transaction-id counter
 nearing wraparound, where PostgreSQL forces aggressive vacuuming and finally refuses new
-transactions. Watch `age(backend_xmin)` and set `idle_in_transaction_session_timeout`.
+transactions. (32 bits give $2^{32}$, about 4.3 billion ids, and PostgreSQL compares them on a circle:
+the 2.1 billion before the current one are "the past", the others "the future". An old row version
+that vacuum never froze would one day count as future, and vanish.) Watch `age(backend_xmin)` and set
+`idle_in_transaction_session_timeout`.
 
 ## 9. Serializable snapshot isolation: SI plus the missing read check
 
@@ -429,8 +496,9 @@ which pattern every non-serializable SI history contains; Cahill, Röhm & Fekete
 into an algorithm that PostgreSQL 9.1 shipped (Ports & Grittner, VLDB 2012).
 
 If T1 reads a version and a *concurrent* T2 writes a newer one T1 did not see, T1 must precede T2
-in any equivalent serial order: an **rw-antidependency** T1 →rw→ T2. Every cycle of a
-non-serializable SI history contains two consecutive ones:
+in any equivalent serial order: an **rw-antidependency** T1 →rw→ T2. A history is not serializable
+when such "must come before" arrows form a cycle, and the theorem of Fekete et al. (2005) says that
+under SI every such cycle contains two consecutive rw-antidependencies:
 
 ```mermaid
 flowchart LR
@@ -440,14 +508,18 @@ flowchart LR
 ```
 
 SSI records reads (non-blocking SIREAD locks on rows and on scanned ranges), turns read/write
-overlaps between concurrent transactions into edges (`_note_read`, `_note_write`), and aborts a
+overlaps between concurrent transactions into edges (`note_read`, `note_write`), and aborts a
 transaction that would become a pivot: at commit if it has a live incoming *and* outgoing edge,
 or immediately if a new edge completes the structure around an already committed pivot
-(`_rw_edge`, `_dangerous`). In write skew T1 and T2 are each other's T_in and T_out
-(`isolation_visual.py` prints `T1 -> T2, T2 -> T1`).
+(`rw_edge`, `dangerous`).
+
+Write skew is the smallest example. T1 read Bob's row and T2 overwrote it, so T1 → T2. T2 read
+Alice's row and T1 overwrote it, so T2 → T1. The cycle has only these two arrows; T1 and T2 are each
+other's T_in and T_out, so both are pivots, and aborting one of them breaks the cycle
+(`isolation_visual.cpp` prints `T1 -> T2, T2 -> T1`).
 
 **It works:** 0 of 250 random histories non-serializable (vs 67 under SI). Without range tracking
-(`track_ranges=False`) the double booking commits, exactly like 2PL without range locks. **It
+(`track_ranges = false`) the double booking commits, exactly like 2PL without range locks. **It
 costs false positives:** the pattern is necessary, not sufficient. SSI aborted 314 of 864
 transactions vs 216 under SI, and in **31 histories SI was already serializable but SSI aborted
 more**. Our "SSI-lite" is conservative; PostgreSQL cuts false positives (only abort if T_out
@@ -455,7 +527,7 @@ committed first, read-only optimizations, `SERIALIZABLE READ ONLY DEFERRABLE` wh
 snapshot and then cannot fail) and, under memory pressure, coarsens row locks to page or relation
 locks (more false positives, bounded memory).
 
-![Random histories](images/random_histories.png)
+![Random histories](images/random_histories.svg)
 
 **What to look at:** the trade-off of this module in two bars per engine. READ COMMITTED and InnoDB
 REPEATABLE READ almost never abort (1%) and are wrong in about half of the random interleavings
@@ -467,19 +539,22 @@ writers (they keep becoming pivots) and for code that cannot retry; always retry
 
 ## 10. Contention: who waits, who aborts, who lies
 
-**The problem.** Correct engines differ in *how* they pay for conflicts. `contention.py`: 8 clients,
+**The problem.** Correct engines differ in *how* they pay for conflicts. `contention.hpp`: 8 clients,
 $N$ hot rows; half the transactions read 6 rows, half do 2 read-modify-writes. Each committed
 update adds exactly 2 to the sum of all rows, so the final sum counts silently lost increments.
 
-![Contention](images/contention.png)
+![Contention](images/contention.svg)
 
-**What to look at:** at 1,000 rows every engine commits ~1,320 transactions per 1,000 ticks. At 20
-hot rows: 2PL falls to 700 (24% of attempts aborted, 40% of client time blocked, 449 deadlocks);
+**What to look at:** at 1,000 rows every engine commits ~1,320 transactions per 1,000 ticks. That is
+about the most this workload allows: a report needs 7 ticks (6 reads and a commit) and an update 5
+(2 reads, 2 writes, a commit), 6 on average, so 8 clients finish 8 / 6 = 1.33 transactions per tick.
+At 20 hot rows: 2PL falls to 700 (24% of attempts aborted, 40% of client time blocked, 449 deadlocks);
 SI and SSI keep ~1,050 (21–22% aborted, 5% blocked); READ COMMITTED leads with 1,270 **and silently
 loses 15.8% of its increments** (45% at 5 rows). READ COMMITTED with `SELECT ... FOR UPDATE`
 (dashed) is correct and fast (1,215): when you know which rows you will write, lock them first.
-(The figure is one seeded run; `python databases/contention.py` averages two seeds, so its table
-reads 715 / 1,046 / 1,266 / 1,210 for the same cells: same shape, numbers within ~2%.)
+(The figure uses seed 1. `./run databases/contention` uses seed 0, so its table reads 715 (2PL),
+1,046 (SI), 1,266 (READ COMMITTED) and 1,210 (with `FOR UPDATE`) for the same cells: same shape,
+numbers within ~2%.)
 
 | Strategy | Fails by | Best when | Example |
 |---|---|---|---|
@@ -515,10 +590,27 @@ counter) shard it into N rows and sum on read, or queue the increments
 
 **The problem.** PostgreSQL forks a process per connection with its own memory (megabytes, plus
 `work_mem` per sort/hash node) and per-connection bookkeeping; the default `max_connections` is
-100. 50 application servers × 100 threads want 5,000. **Little's law** says the connections *busy*
-at any moment are $L = \lambda W$ = 2,000 tx/s × 5 ms = **10**, however many clients exist.
-`pooling.py` simulates the pool as an M/M/c queue (Little's law within 1.0%, P(wait) within 0.013
-of Erlang C in `query_check.py`):
+100. 50 application servers × 100 threads want 5,000. But the connections *busy* at any moment are
+the transactions that arrive per second × the seconds that each one holds a connection:
+2,000 × 0.005 = **10**, however many clients exist. This is **Little's law**, usually written
+$L = \lambda W$ with $\lambda$ (lambda) for the arrival rate and $W$ for the holding time
+([`../estimation/`](../estimation/) section 5 derives it).
+
+How many more than 10 do we need? Arrivals come in bursts, so sometimes all $c$ connections are busy
+and a transaction must wait. **Erlang C** is the probability of that, for random (Poisson) arrivals
+and exponentially distributed transaction times, a so-called M/M/c queue. Write $a$ for the average
+number of busy connections, the 10 from above:
+
+```math
+P(\text{wait}) = \frac{T}{1 + a + \frac{a^2}{2!} + \dots + \frac{a^{c-1}}{(c-1)!} + T},
+\qquad T = \frac{a^c}{c!} \cdot \frac{c}{c - a}
+```
+
+For $a = 10$ and $c = 11$ this gives 0.682. `erlang_c` in `pooling.hpp` computes it, and
+[`../estimation/`](../estimation/) section 7 derives it. `simulate_pool` plays the same queue
+transaction by transaction (Little's law within 1.0%, P(wait) within 0.013 of Erlang C in
+`query_check.cpp`). In the table, "p99 wait" is the wait that 99% of the transactions stay at or
+below:
 
 | pool | utilization | P(wait) sim / Erlang C | mean wait | p99 wait |
 |---|---|---|---|---|
@@ -528,11 +620,12 @@ of Erlang C in `query_check.py`):
 | 16 | 62.0% | 0.052 / 0.057 | 0.05 ms | 1.50 ms |
 | 20 | 49.6% | 0.004 / 0.004 | 0.002 ms | 0 |
 
-![Pool sizing](images/pool_sizing.png)
+![Pool sizing](images/pool_sizing.svg)
 
-**What to look at:** p99 wait drops from 19 ms at 11 connections to 0 at 19; 20 → 50 buys nothing.
-The simulated P(wait) sits on the Erlang C curve. So 5,000 application threads need **19** server
-connections for P(wait) < 1%, not 5,000.
+**What to look at:** p99 wait drops from about 20 ms at 11 connections to 0 at 19; 20 → 50 buys
+nothing. The 0 is exact, not rounded: with 19 connections only 0.8% of the transactions wait at all,
+so the 99th of every 100 does not. The simulated P(wait) sits on the Erlang C curve. So 5,000
+application threads need **19** server connections for P(wait) < 1%, not 5,000.
 
 **PgBouncer** (or RDS Proxy, pgcat) multiplexes clients onto a small server pool: *session* mode
 (one server connection per client), *transaction* mode (lent per transaction: the 5,000 → 19
@@ -618,7 +711,7 @@ beyond them, and a badly indexed one falls over far below.
   still is): write skew allowed under the strongest name.
 - **Problem:** Users needed true serializability, but strict 2PL would bring back reader–writer
   blocking to an MVCC database whose users relied on readers never waiting.
-- **What they did:** Implemented Cahill et al.'s SSI (section 9; `_rw_edge`/`_dangerous` are the
+- **What they did:** Implemented Cahill et al.'s SSI (section 9; `rw_edge`/`dangerous` are the
   toy): non-blocking SIREAD locks on rows, pages or relations, rw-antidependency tracking, aborts
   of would-be pivots; plus read-only optimizations (`READ ONLY DEFERRABLE`) and bounded memory by
   summarizing old transactions and coarsening locks.
@@ -774,7 +867,7 @@ became a pivot; shorten it or use `READ ONLY DEFERRABLE`, and back off retries w
 ([`../api_design/`](../api_design/)). Invariants in the schema (`UNIQUE`, `CHECK`, foreign keys,
 exclusion constraints). Keyset pagination. Online DDL: nullable column, batched backfill,
 `NOT VALID` then `VALIDATE`, `CREATE INDEX CONCURRENTLY`. Test concurrency by replaying
-interleavings like `anomalies.py` with two sessions; single-threaded tests never find these bugs.
+interleavings like `anomalies.hpp` with two sessions; single-threaded tests never find these bugs.
 
 **Interview mistakes.** Saying "ACID" without naming the isolation level, or assuming the default
 is serializable. Treating PostgreSQL and MySQL REPEATABLE READ as equal. "Read availability, then
@@ -816,7 +909,7 @@ Answer each one out loud in under two minutes, then open the answer.
 4. [Senior] Estimate the page reads for a primary-key lookup in a 1-billion-row table.
    <details><summary>Answer</summary>
 
-   Fan-out 200–500 gives about 4 levels (`btree_height(10**9) == 4` at $F = 200$). The top two levels are cached, so 1–2 disk reads, plus one heap page if the index is not clustered or covering: well under a millisecond on SSD.
+   Fan-out 200–500 gives about 4 levels (`btree_height(1'000'000'000) == 4` at $F = 200$). The top two levels are cached, so 1–2 disk reads, plus one heap page if the index is not clustered or covering: well under a millisecond on SSD.
 
    **Follow-up:** The index is on a random UUID and the table is 10× RAM; how many reads per lookup now? — The internal levels are still small enough to cache, but the leaves are not, so expect ~1 random leaf read plus the heap page: ~2 I/Os. Inserts suffer more: each lands on a random leaf that must be read and later written back.
 
@@ -844,7 +937,7 @@ Answer each one out loud in under two minutes, then open the answer.
 7. [Senior] What is a covering index, and what is the PostgreSQL caveat for index-only scans?
    <details><summary>Answer</summary>
 
-   An index holding every column the query needs (`INCLUDE`), so the heap is skipped: cost 12 vs 68 in `query_plan.py`. PostgreSQL keeps visibility in the heap, so index-only scans check the visibility map and still fetch pages not marked all-visible: they shine on well-vacuumed tables.
+   An index holding every column the query needs (`INCLUDE`), so the heap is skipped: cost 12 vs 68 in `query_plan.cpp`. PostgreSQL keeps visibility in the heap, so index-only scans check the visibility map and still fetch pages not marked all-visible: they shine on well-vacuumed tables.
 
    **Follow-up:** On a busy table, index-only scans still read the heap; why, and what do you change? — Frequent updates keep pages from being marked all-visible until vacuum runs, so the visibility check falls back to the heap. Vacuum that table more aggressively (per-table autovacuum settings) or accept the heap reads.
 
@@ -862,7 +955,7 @@ Answer each one out loud in under two minutes, then open the answer.
 9. [Senior] Compare nested-loop, hash and sort-merge joins.
    <details><summary>Answer</summary>
 
-   Nested loop: $|L| \cdot |R|$ comparisons, no memory; with an index on the inner side it is the OLTP default ($|L| \cdot h$ pages). Hash: $|L| + |R|$ work, memory for the smaller side, equality only. Sort-merge: $O(n \log n)$, ideal when inputs arrive sorted and for range joins. At 10,000 × 10,000: $10^8$ vs 20,000 operations.
+   Nested loop: $\lvert L \rvert \cdot \lvert R \rvert$ comparisons, no memory; with an index on the inner side it is the OLTP default ($\lvert L \rvert \cdot h$ pages). Hash: $\lvert L \rvert + \lvert R \rvert$ work, memory for the smaller side, equality only. Sort-merge: $O(n \log n)$, ideal when inputs arrive sorted and for range joins. At 10,000 × 10,000: $10^8$ vs 20,000 operations.
 
    **Follow-up:** A hash join spills to disk and runs for minutes; options? — Give that query more memory (`work_mem`), shrink the build side (filter earlier, select fewer columns), fix the estimate that picked the wrong build side, or switch to an index nested loop if the outer side is small.
 
@@ -873,7 +966,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Dirty read: reading uncommitted data that is later rolled back. Non-repeatable read: the same row read twice gives two values. Phantom: a predicate query returns new rows. Lost update: two read-modify-writes, one overwrites the other. Read skew: reading parts of the data before and after another transaction's commit (x + y = 110). Write skew: both read an overlapping set, write disjoint rows, the invariant breaks (0 doctors on call).
 
-    **Follow-up:** Give a snapshot-isolation history in which only a *read-only* transaction observes an anomaly, and explain why SSI catches it. — Fekete et al. (2004), the `read_only` row of section 5: checking X = 0, savings Y = 0. The withdrawal T2 reads X = 0, Y = 0; the deposit T1 sets Y = 20 and commits; the report T3 reads X = 0, Y = 20 and commits; T2 then charges an overdraft fee (X = −11) because its snapshot had Y = 0. Without T3 the history is serializable (T2 before T1); T3 saw T1 but not T2, so it demands T1 → T3 → T2 while T2 must precede T1: a cycle. SSI sees two consecutive rw-antidependencies, T3 → T2 (T3 read X, T2 overwrote it) and T2 → T1 (T2 read Y, T1 overwrote it), so T2 is a pivot and is aborted at commit (`anomalies.py` aborts exactly T2). The lesson: SI anomalies are not only about writers' invariants; a report can publish a state no serial order produces.
+    **Follow-up:** Give a snapshot-isolation history in which only a *read-only* transaction observes an anomaly, and explain why SSI catches it. — Fekete et al. (2004), the `read_only` row of section 5: checking X = 0, savings Y = 0. The withdrawal T2 reads X = 0, Y = 0; the deposit T1 sets Y = 20 and commits; the report T3 reads X = 0, Y = 20 and commits; T2 then charges an overdraft fee (X = −11) because its snapshot had Y = 0. Without T3 the history is serializable (T2 before T1); T3 saw T1 but not T2, so it demands T1 → T3 → T2 while T2 must precede T1: a cycle. SSI sees two consecutive rw-antidependencies, T3 → T2 (T3 read X, T2 overwrote it) and T2 → T1 (T2 read Y, T1 overwrote it), so T2 is a pivot and is aborted at commit (`anomalies.cpp` aborts exactly T2). The lesson: SI anomalies are not only about writers' invariants; a report can publish a state no serial order produces.
 
     </details>
 
@@ -998,7 +1091,7 @@ Answer each one out loud in under two minutes, then open the answer.
     order?
     <details><summary>Answer</summary>
 
-    It hits 100% in $\ln(1/0.7)/\ln(1.05) \approx 7$ months. First `pg_stat_statements` top queries, indexes, N+1s, pooling (often 2× in weeks); then replicas and caches; one instance size up buys a doubling, ~14 months. Meanwhile start the long-lead work: vertical partitioning and a shard-aware data access layer; shard only if the trend outruns the biggest box.
+    After $t$ months the load is $0.70 \times 1.05^t$. Setting this to 1 and taking logarithms gives $t = \ln(1/0.7)/\ln(1.05) \approx 7$: it hits 100% in 7 months. First `pg_stat_statements` top queries, indexes, N+1s, pooling (often 2× in weeks); then replicas and caches; one instance size up buys a doubling, $\ln 2/\ln(1.05) \approx 14$ more months. Meanwhile start the long-lead work: vertical partitioning and a shard-aware data access layer; shard only if the trend outruns the biggest box.
 
     **Follow-up:** The 7-month runway assumed steady growth; a launch next quarter may triple writes. What changes? — The runway becomes weeks: load-test at 3×, move the launch's tables to their own database (vertical split), put non-critical writes behind a queue, add feature flags that throttle the launch, and pull the shard-aware data layer forward.
 
@@ -1035,9 +1128,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 17. Exercises
 
-1. **Break first-updater-wins.** In `mvcc.py`, `MVCCStore._lock_for_write`, delete the
-   `if tx.level in FIRST_UPDATER_WINS:` block and run `transactions_check.py`. Predict first:
-   which columns and checks fail, and does SSI still catch everything?
+1. **Break first-updater-wins.** In `mvcc.hpp`, `MVCCStore::lock_for_write`, delete the
+   `if (first_updater_wins(tx.level))` block and run `./run databases/transactions_check`. Predict
+   first: which columns and checks fail, and does SSI still catch everything?
    <details><summary>Observed</summary>
 
    Four lines fail. "SI allows exactly the documented anomalies" (8/13 instead of 4: lost_update,
@@ -1050,18 +1143,19 @@ Answer each one out loud in under two minutes, then open the answer.
    blind write-write conflicts in random histories are not rw-antidependencies.
 
    </details>
-2. **Break predicate tracking.** In `MVCCStore._note_write`, drop the `range_readers` union.
+2. **Break predicate tracking.** In `MVCCStore::note_write`, drop the loop over `range_readers_`.
    Predict what the SSI column and the random histories do.
    <details><summary>Observed</summary>
 
    Two lines fail: "SSI allows exactly the documented anomalies" (2/13: phantom_skew and
    booking_lock_row, the double booking) and "SERIALIZABLE (SSI): every history serializable"
    (5 of 250 random histories, those with scans). The predicate-tracking negative control still
-   passes (it already turns tracking off). The same bug as `TwoPLStore(range_locks=False)`.
+   passes (it already turns tracking off). The same bug as `range_locks = false` in `TwoPLStore`.
 
    </details>
-3. **Break victim selection.** In `scheduler.run`, `drain`, change `max(...)` to `min(...)` so the
-   oldest transaction in a cycle dies. Predict which checks fail, and explain why.
+3. **Break victim selection.** In `scheduler.hpp`, `Interleaver::drain`, change `std::max_element` to
+   `std::min_element` so the oldest transaction in a cycle dies. Predict which checks fail, and
+   explain why.
    <details><summary>Observed</summary>
 
    Only "deadlock broken by aborting the youngest; the others commit" fails; the other 33 lines,
@@ -1075,43 +1169,45 @@ Answer each one out loud in under two minutes, then open the answer.
    < 31 and total SSI aborts < 314 of 864 (SI alone aborts 216, the floor).
 5. **Optimistic concurrency control.** Add `OCCStore` (Kung & Robinson backward validation: buffer
    writes; at commit abort if a transaction committed since your start wrote a key you read). Add it
-   to `anomalies.ENGINES` and `contention.py`; predict its row and where its throughput falls
-   between SI and 2PL. *Success:* 0/13 anomalies in its row and 0 non-serializable histories of
-   250; in the contention run of `transactions_check.py` section 8 (8 clients, 20 hot rows, its
-   seed; baseline 2PL 747 vs SI 1,077 commits per 1k ticks) its commits land between the two,
-   with 0 time blocked (it never waits, it aborts). Section 10's table comes from a different
-   run (`contention.py`, 2,000 ticks), so compare against the check's numbers.
+   to `ENGINES` in `anomalies.hpp` and to `simulate` in `contention.hpp`; predict its column and
+   where its throughput falls between SI and 2PL. *Success:* 0/13 anomalies in its column and 0
+   non-serializable histories of 250; in the contention run of `transactions_check.cpp` section 8
+   (8 clients, 20 hot rows, its seed; baseline 2PL 747 vs SI 1,077 commits per 1k ticks) its
+   commits land between the two, with 0 time blocked (it never waits, it aborts). Section 10's
+   numbers come from a different run (`make_figures.cpp`, 2,000 ticks), so compare against the
+   check's numbers.
 6. **Deadlock prevention.** Implement wait-die and wound-wait in `TwoPLStore` (timestamps =
    `tx.seq`); compare deadlocks, aborts and throughput at 20 hot rows with detection, and check that
    no wait-for cycle ever forms. *Success:* `find_cycle` finds no cycle after any step, both in
-   250 random histories and in the contention run of `transactions_check.py` section 8 (8
+   250 random histories and in the contention run of `transactions_check.cpp` section 8 (8
    clients, 20 hot rows, its seed; baseline with detection: 747 commits per 1k ticks, 37% of
    time blocked, 290 deadlocks); every history still serializable; report your commits per 1k
    ticks and blocked time next to that baseline.
-7. **InnoDB gap locks.** Give the `MYSQL REPEATABLE READ` engine a `("scan_for_update", lo, hi)`
-   that takes a range lock. Add an anomaly row "double booking with `FOR UPDATE` over the range":
-   `wait` for InnoDB, still `ANOMALY` for PostgreSQL-style SI. *Success:* the new row reads
-   exactly that, and the 13 existing rows still match `documented()`.
-8. **PostgreSQL READ COMMITTED re-check.** Add `("update_if", key, min_value, delta)` that, like
-   `UPDATE ... WHERE balance >= 100`, re-evaluates its condition on the newest version after waiting.
-   Show with an anomaly row that the Flexcoin overdraft race disappears at READ COMMITTED.
+7. **InnoDB gap locks.** Give the `MYSQL REPEATABLE READ` engine a statement
+   `scan_for_update(lo, hi)` that takes a range lock. Add an anomaly row "double booking with
+   `FOR UPDATE` over the range": `wait` for InnoDB, still `ANOMALY` for PostgreSQL-style SI.
+   *Success:* the new row reads exactly that, and the 13 existing rows still match `documented()`.
+8. **PostgreSQL READ COMMITTED re-check.** Add a statement `update_if(key, min_value, delta)` that,
+   like `UPDATE ... WHERE balance >= 100`, re-evaluates its condition on the newest version after
+   waiting. Show with an anomaly row that the Flexcoin overdraft race disappears at READ COMMITTED.
    *Success:* the overdraft row is `ok` or `wait` at RC (never `ANOMALY`), and rewriting the
    contention increment as `update_if` takes RC from 459 of 1,770 increments lost (26%, the
-   negative control of `transactions_check.py` section 4: 8 clients, 10 hot rows, 1,500 ticks)
+   negative control of `transactions_check.cpp` section 4: 8 clients, 10 hot rows, 1,500 ticks)
    to 0.
-9. **Partial and hash indexes.** Add both to `query_plan.py`; measure size and lookup cost against a
+9. **Partial and hash indexes.** Add both to `query_plan.hpp`; measure size and lookup cost against a
    full B-tree for a `status = 0` queue query, with a correctness check against the full scan.
    *Success:* 0 mismatches over 100 random queries; with 1% of 20,000 rows at `status = 0`, the
    partial index holds 200 entries instead of 20,000 (height 1 vs 2 at fan-out 200) and reads ≥ 1
    fewer index page per query, while heap pages are unchanged (Cardenas, section 2); the hash
    index serves `status = 0` with one bucket page but cannot serve `status < 2` or an `ORDER BY`.
-10. **Bursty pools.** Add a 1-second burst at 2× the arrival rate to `pooling.py`; find the smallest
+10. **Bursty pools.** Add a 1-second burst at 2× the arrival rate to `pooling.hpp`; find the smallest
     pool keeping p99 wait under 5 ms and compare with the steady-state answer (19). Add a check.
     *Success:* Erlang C brackets the answer: at 2,000/s × 5 ms, 14 connections already keep the
     steady-state p99 wait under 5 ms (19 is the P(wait) < 1% answer) and 24 do at a sustained
-    4,000/s; with 19 the burst is overloaded ($\rho$ = 20/19). Your simulated answer must fall in
-    [20, 24]; `simulate_pool` at a sustained 4,000/s gives p99 2.1 ms with 25 connections and
-    448 ms with 19, a useful sanity check.
+    4,000/s; with 19 the burst is overloaded: it needs 20 connections, so the load per connection is
+    20/19, more than 1, and the queue grows until the burst ends. Your simulated answer must fall in
+    [20, 24]; `simulate_pool(4000, 5, c)` (a sustained 4,000/s) gives p99 2.6 ms with 25 connections
+    and 457 ms with 19, a useful sanity check.
 11. **Design: flash-sale inventory.** One-page design doc (templates in
     [`../principal/`](../principal/)) for 50,000 tickets sold in 10 minutes to 2 million users:
     seat model, reservation statement, isolation level, hold expiry, waiting room, primary failure
@@ -1132,8 +1228,8 @@ Answer each one out loud in under two minutes, then open the answer.
     compare it with moving to distributed SQL.
     Success criteria:
     - a CPU runway in months from the growth rate, with the arithmetic (reference: at 4% a month,
-      75% → 100% in $\ln(1/0.75)/\ln 1.04 \approx 7.3$ months; one instance size up adds
-      $\ln 2/\ln 1.04 \approx 17.7$);
+      solve $0.75 \times 1.04^t = 1$, so $t = \ln(1/0.75)/\ln 1.04 \approx 7.3$ months; one instance size
+      up doubles the capacity and adds $\ln 2/\ln 1.04 \approx 17.7$);
     - the shard key and the share of queries that stay single-shard;
     - \$/month before and after for both options (sharded PostgreSQL vs distributed SQL);
     - blast radius of one shard failing, and the rollback plan at every migration step;
