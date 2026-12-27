@@ -1,19 +1,21 @@
 # Messaging: queues, logs and delivery guarantees you can prove
 
 Large systems are held together by messages: a checkout publishing `OrderPlaced`, a job queue
-resizing photos, a change stream feeding a search index. Here you build the machinery from
-scratch: an SQS-like work queue with visibility timeouts and a DLQ; a Kafka-like partitioned log
-with segments, retention, compaction, Kafka's own murmur2 partitioner, an idempotent producer, and
+resizing photos, a change stream feeding a search index. Here you build the machinery from scratch:
+an SQS-like work queue with visibility timeouts and a DLQ; a Kafka-like partitioned log with
+segments, retention, compaction, Kafka's own murmur2 partitioner, an idempotent producer, and
 replication with an ISR, a high watermark, `acks` and leader epochs; a consumer-group coordinator
 with three assignors; Kafka-style transactions with zombie fencing; and the transactional outbox
-with polling and CDC relays and an inbox. `messaging_check.py` then proves, over thousands of
-random crashes, which configurations lose data, which duplicate it and which do neither. No Kafka
-client, no broker, no library: you see every line.
+with polling and CDC relays and an inbox. `messaging_check.cpp` then tests, over thousands of random
+crashes, which configurations lose data, which duplicate it and which do neither. (Random tests can
+show that a guarantee is broken, but not that it always holds. The proofs are the short arguments in
+the text, such as "the new leader comes from the ISR, so it has everything below the high
+watermark".) No Kafka client, no broker, no outside library: you see every line.
 
 > **Prerequisite:** [`../storage_engines/`](../storage_engines/) (logs, segments, compaction),
 > [`../partitioning/`](../partitioning/) (hashing keys), [`../replication/`](../replication/)
 > (leaders and quorums; the ISR is a dynamic quorum), [`../databases/`](../databases/)
-> (transactions, for the outbox), [`../estimation/`](../estimation/) (Little's law, queueing).
+> (transactions, for the outbox), [`../estimation/`](../estimation/) (arrival rates, queueing).
 > **Used by:** [`../interviews/15-distributed-message-queue.md`](../interviews/15-distributed-message-queue.md)
 > (the whole module), [`07-notification-system`](../interviews/07-notification-system.md),
 > [`06-chat-system`](../interviews/06-chat-system.md),
@@ -30,39 +32,48 @@ client, no broker, no library: you see every line.
 
 | File | What it teaches |
 |------|-----------------|
-| `work_queue.py` | **SQS-like queue**: `send` (with delay), `receive` (lend for a visibility timeout), `delete` with the latest receipt only, `change_visibility`, receive counts, **DLQ** after `max_receives`, `backoff()`; `simulate_workers()` (crashes, poison messages, short timeouts), `simulate_backlog()` (FIFO vs LIFO drain); **queue semantics on a log**: `OffsetTracker.ack()` (commit the lowest incomplete offset) and `simulate_parallel_partition()` (a worker pool on one partition, crashes). Not named `queue.py`, which would shadow the standard library. |
-| `log_broker.py` | **The log**: `murmur2()`/`partition_for()` (bit-exact with Kafka's partitioner), `PartitionLog` (segments + offset index, retention, compaction, tombstones, leader-epoch cache), `divergence_offset()` (KIP-101 truncation), `simulate_retries()` (**idempotent producer**), `ReplicatedPartition` (fetch, **ISR**, **high watermark**, `acks`, `min.insync.replicas`, clean/unclean election, disk loss), `simulate_failures()`. |
-| `consumer_group.py` | Range, round-robin and sticky assignors + `min_moves_bruteforce`; `GroupCoordinator` (heartbeats, generations, fenced commits); `simulate_consumption()` (at-least/at-most-once with crashes, per-key order); `simulate_lag()`. |
-| `transactions.py` | **Kafka transactions**: COMMIT/ABORT markers, last stable offset, `read_committed`, coordinator with producer epochs, offsets inside the transaction; `run_pipeline()` under crashes, `zombie_scenario()`. |
-| `outbox.py` | **Dual write vs transactional outbox**: a transactional `Database` with a WAL, both dual-write orders, `PollingRelay`, `CdcRelay` (WAL tailing, like Debezium), `InboxConsumer` (dedupe), `simulate()` with crash injection. |
-| `sizing.py` | Models: `partitions_needed()`, `size_cluster()`, `batching_throughput()`, `simulate_linger()`, `e2e_latency_samples()`. |
-| `messaging_check.py` | **54 checks** in ~7 s against brute force, formulas and invariants, with negative controls (acks=1, unclean election, at-most-once, keyless keys, dual write, no inbox, no transactions, no idempotence, short visibility timeout, committing the highest acked offset, retention that never deletes the active segment). |
-| `kafka_visual.py` | Terminal walkthrough: keyed appends, commits, a consumer dying, rebalance and redelivery, then LEO/HW/ISR and an acks=1 write lost. |
-| `make_figures.py` -> `images/` | The 9 figures below, from the simulations (~45 s). |
+| `work_queue.hpp` | **SQS-like queue**: `send` (with delay), `receive` (lend for a visibility timeout), `delete_message` with the latest receipt only, `change_visibility`, receive counts, **DLQ** after `max_receives`, `backoff()`; `simulate_workers()` (crashes, poison messages, short timeouts), `simulate_backlog()` (FIFO vs LIFO drain); **queue semantics on a log**: `OffsetTracker::ack()` (commit the lowest incomplete offset) and `simulate_parallel_partition()` (a worker pool on one partition, crashes). |
+| `log_broker.hpp` | **The log**: `murmur2()`/`partition_for()` (bit-exact with Kafka's partitioner), `PartitionLog` (segments + offset index, retention, compaction, tombstones, leader-epoch cache), `divergence_offset()` (KIP-101 truncation), `simulate_retries()` (**idempotent producer**), `ReplicatedPartition` (fetch, **ISR**, **high watermark**, `acks`, `min.insync.replicas`, clean/unclean election, disk loss), `simulate_failures()`. |
+| `consumer_group.hpp` | Range, round-robin and sticky assignors + `min_moves_bruteforce()`; `GroupCoordinator` (heartbeats, generations, fenced commits); `simulate_consumption()` (at-least/at-most-once with crashes, per-key order); `simulate_lag()`. |
+| `transactions.hpp` | **Kafka transactions**: COMMIT/ABORT markers, last stable offset, `read_committed`, coordinator with producer epochs, offsets inside the transaction; `run_pipeline()` under crashes, `zombie_scenario()`. |
+| `outbox.hpp` | **Dual write vs transactional outbox**: a transactional `Database` with a WAL, both dual-write orders, `PollingRelay`, `CdcRelay` (WAL tailing, like Debezium), `InboxConsumer` (dedupe), `simulate_outbox()` with crash injection. |
+| `crash.hpp` | The simulated crash that the last two share: `maybe_crash()` kills the process at a random point, `run_until_done()` restarts it. |
+| `sizing.hpp` | Models: `partitions_needed()`, `size_cluster()`, `batching_throughput()`, `simulate_linger()`, `e2e_latency_samples()`. |
+| `messaging_check.cpp` | **54 checks** in ~1 s against brute force, formulas and invariants, with negative controls (acks=1, unclean election, at-most-once, keyless keys, dual write, no inbox, no transactions, no idempotence, short visibility timeout, committing the highest acked offset, retention that never deletes the active segment). |
+| `kafka_visual.cpp` | Terminal walkthrough: keyed appends, commits, a consumer dying, rebalance and redelivery, then LEO/HW/ISR and an acks=1 write lost. |
+| `make_figures.cpp` -> `images/` | The 9 figures below, from the simulations (~2 s). |
+
+Each header holds all the code of its topic. Six of them have a small program with the same name that
+shows the code at work: `work_queue.cpp`, `log_broker.cpp`, `consumer_group.cpp`, `transactions.cpp`,
+`outbox.cpp` and `sizing.cpp`.
 
 ### Suggested order
 
-1. Read sections 1–3, run `python messaging/work_queue.py` (<1 s), read `WorkQueue.receive`.
-2. Read sections 4–5; run `python messaging/kafka_visual.py`, Enter through steps 1–4.
-3. Read sections 6–8; run `python messaging/consumer_group.py` (<1 s).
-4. Read sections 9–10; finish the visual (steps 5–6); run `python messaging/log_broker.py` (~14 s).
-5. Read section 11 with `python messaging/transactions.py`, section 12 with
-   `python messaging/outbox.py` (<1 s each).
-6. Run `python messaging/messaging_check.py` (~7 s), then the "break it" exercises (section 22).
-7. Read sections 13–17 with `python messaging/sizing.py` (~1 s) open.
+1. Read sections 1–3, run `./run messaging/work_queue`, read `WorkQueue::receive`.
+2. Read sections 4–5; run `./run messaging/kafka_visual`, Enter through steps 1–4.
+3. Read sections 6–8; run `./run messaging/consumer_group`.
+4. Read sections 9–10; finish the visual (steps 5–6); run `./run messaging/log_broker`.
+5. Read section 11 with `./run messaging/transactions`, section 12 with `./run messaging/outbox`.
+6. Run `./run messaging/messaging_check`, then the "break it" exercises (section 22).
+7. Read sections 13–17 with `./run messaging/sizing` open.
 8. Read the case studies (18) and the principal lens (19); answer the questions (21) out loud.
 
-Redraw the pictures with `python messaging/make_figures.py`. Run scripts from the repo root; all
-are standard-library Python 3.9+ and deterministic, except `make_figures.py` (matplotlib, NumPy).
+Redraw the pictures with `./run messaging/make_figures`. Run the commands from the repo root. The
+first run of a program compiles it; after that each one takes a second or two at most. Everything is
+standard C++20 plus the small library in [`../common/`](../common/), and deterministic: the seeds are
+fixed, so you get the numbers quoted here.
 
 ---
 
 ## 1. Why asynchronous messaging: decoupling, buffering, load leveling
 
 **The problem.** A checkout calls payment, inventory, email, analytics and loyalty synchronously.
-Each is 99.9% available, so the checkout is at most $0.999^5 \approx 99.5\%$ available: about 3.6
-hours of failed checkouts a month instead of 43 minutes. The slowest dependency sets the latency,
-and on Black Friday the email provider's rate limit becomes your checkout's rate limit.
+Each is up 99.9% of the time, and the checkout needs all five at the same moment. If they fail
+independently, multiply: $0.999^5 \approx 0.995$, so the checkout is up 99.5% of the time. Down 0.5%
+of a month's 720 hours is 3.6 hours of failed checkouts; one service alone is down for 43 minutes.
+(If the failures overlap, the total is smaller, but a checkout can never beat its worst dependency:
+99.9%.) The slowest dependency sets the latency, and on Black Friday the email provider's rate limit
+becomes your checkout's rate limit.
 
 **The mechanism.** Put a durable buffer between producers and consumers. The checkout commits
 the order and publishes one `OrderPlaced` event; email, analytics and loyalty consume it at
@@ -74,10 +85,11 @@ their own pace.
 | **Load leveling** | a burst becomes a backlog instead of an outage | backlog = (arrival − capacity) × duration |
 | **Fan-out** | one event, many independent readers | N consumer groups cost N × read bandwidth, no producer change |
 
-**The numbers.** Little's law ($L = \lambda W$, [`../estimation/`](../estimation/)): at 2,000
-events/s, a 10-minute consumer outage leaves $2{,}000 \times 600 = 1.2$ million events (1.2 GB at
-1 KB) to hold, and to drain at a rate *above* arrival. Section 7 shows why that margin, not the
-backlog size, decides whether you recover in minutes or hours.
+**The numbers.** During an outage nothing leaves the queue, so the backlog is simply events per
+second × seconds of outage. At 2,000 events/s, a 10-minute consumer outage leaves
+$2{,}000 \times 600 = 1{,}200{,}000$ events (1.2 GB at 1 KB) to hold, and to drain at a rate *above*
+arrival. Section 7 shows why that margin, not the backlog size, decides whether you recover in
+minutes or hours.
 
 **The trade-offs.** Downstream becomes **eventually consistent**; failures turn silent (lag, not
 500s) so you need lag monitoring and DLQs; ordering and duplicates become your problem (sections
@@ -133,24 +145,24 @@ anything you may want to replay or read with a second independent consumer next 
 charge is lost; never delete and two workers charge twice. The broker cannot know whether the
 worker finished.
 
-**The mechanism: lend, don't give.** `work_queue.py` implements the *visibility timeout*: a
+**The mechanism: lend, don't give.** `work_queue.hpp` implements the *visibility timeout*: a
 receive hides the message until a deadline instead of removing it.
 
-```python
-# work_queue.py, WorkQueue.receive
-            if self.max_receives is not None and m.receive_count >= self.max_receives:
-                self._to_dlq(m, now)                     # the redrive policy
-                continue
-            m.receive_count += 1
-            self._receipts += 1
-            m.receipt = f"r{self._receipts}"
-            m.visible_at = now + timeout                 # lent out, not removed
+```cpp
+// work_queue.hpp, WorkQueue::receive
+            if (max_receives && m->receive_count >= *max_receives) {
+                move_to_dlq(*m, now);  // the redrive policy
+                continue;
+            }
+            ++m->receive_count;
+            m->receipt = "r" + std::to_string(++receipts_);
+            m->visible_at = now + timeout.value_or(visibility_timeout);  // lent out, not removed
 ```
 
 The worker deletes with the receipt of *its* receive. If it crashes or stalls, the deadline
 passes and the message reappears: **at-least-once by construction**. A stale receipt (from a
-worker whose lease expired) deletes nothing. From `python messaging/work_queue.py` (30 s timeout,
-10 s delay on the email, `max_receives=3`):
+worker whose lease expired) deletes nothing. From `./run messaging/work_queue` (30 s timeout, 10 s
+delay on the email, at most 3 receives):
 
 ```text
 t=0  receive -> [('resize photo 17', 1)]
@@ -176,13 +188,13 @@ the p99.9 processing time, and for long jobs a heartbeat that calls `change_visi
 known failure, set the visibility to a backoff delay (`backoff()`: exponential with full jitter,
 [`../reliability/`](../reliability/)) and the queue becomes a retry scheduler.
 
-**Delay and priority.** `send(..., delay=10)` hides a new message (SQS `DelaySeconds`, up to 15
-minutes). Priority is usually separate queues polled high-first, capped against starvation. Many
-tenants sharing one queue need the same care: a single FIFO serves whoever enqueues most, so one
-tenant's bulk import delays everyone; give each tenant (or hash bucket of tenants) its own queue
-and poll them with deficit round robin ([`../reliability/`](../reliability/) section 6: quiet
-tenants keep 100% of their throughput next to a 40x flooder, versus about 23% behind a shared
-FIFO).
+**Delay and priority.** `send(body, now, delay)` hides a new message for `delay` seconds (SQS
+`DelaySeconds`, up to 15 minutes). Priority is usually separate queues polled high-first, capped
+against starvation. Many tenants sharing one queue need the same care: a single FIFO serves whoever
+enqueues most, so one tenant's bulk import delays everyone; give each tenant (or hash bucket of
+tenants) its own queue and poll them with deficit round robin ([`../reliability/`](../reliability/)
+section 6: quiet tenants keep 100% of their throughput next to a 40x flooder, versus about 23%
+behind a shared FIFO).
 
 **SQS facts.** Standard queues: at-least-once, best-effort order. FIFO queues: ordered per
 *message group ID*, sends deduplicated by ID within a 5-minute interval. Visibility timeout 30 s
@@ -199,14 +211,13 @@ messages kept cheaply, with every reader moving at its own pace.
 
 **The mechanism.** A **topic** is split into **partitions**; each is an append-only **log** where
 every record gets the next integer **offset**, never modified in place. `PartitionLog` in
-`log_broker.py`: `append()` writes to the **active segment** and rolls a new one past
+`log_broker.hpp`: `append()` writes to the **active segment** and rolls a new one past
 `segment_bytes` or `segment_ms` (Kafka keeps a file per segment plus a sparse offset index; ours
-bisects a sorted `offsets` list per segment, which is what the index is for).
+does a binary search in the sorted `offsets` of a segment, which is what the index is for).
 `read(offset, max_records, upto)` never returns past `upto` (the high watermark, section 9), and
-reading below the log start raises
-`OffsetOutOfRange` (the consumer must reset: `auto.offset.reset`). **Offsets are never reused:**
-retention and compaction leave gaps, never a different record at an old offset (checked over 30
-random logs).
+reading below the log start throws `OffsetOutOfRange` (the consumer must reset:
+`auto.offset.reset`). **Offsets are never reused:** retention and compaction leave gaps, never a
+different record at an old offset (checked over 30 random logs).
 
 **Retention** deletes *whole segments*, oldest first, whose *newest* record is older than
 `retention.ms` (7 days by default), or while the rest of the log still exceeds `retention.bytes`.
@@ -236,23 +247,22 @@ topic (say 1 day, so the bound becomes ~8 days, at the price of more, smaller fi
 
 **Compaction** (`cleanup.policy=compact`) keeps only the latest record per key:
 
-```python
-# log_broker.py, PartitionLog.compact
-        closed = self.segments[:-1]
-        latest: Dict[Optional[str], int] = {}
-        for seg in closed:
-            for r in seg.records:
-                latest[r.key] = r.offset
+```cpp
+// log_broker.hpp, PartitionLog::compact: every segment except the last, active one
+        for (auto s = segments.begin(); s != active; ++s)
+            for (const Record& r : s->records) latest[r.key] = r.offset;
         ...
-                superseded = latest[r.key] != r.offset
-                expired_tombstone = r.value is None and r.timestamp < now - delete_retention_ms
+                const bool superseded = latest[r.key] != r.offset;
+                const bool expired_tombstone = !r.value && r.timestamp < now - delete_retention_ms;
+                if (superseded || expired_tombstone) ++removed;
+                else kept.push_back(r);
 ```
 
-A `None` value is a **tombstone** ("key deleted"), kept for `delete.retention.ms` (1 day by
-default) so slow consumers see the delete. The check replays 40 random compacted logs (400 writes,
-10% tombstones, 15,277 records removed in total) against a brute-force "last value per key"
-dictionary: equal every time. A compacted topic is a **table**: replay it and you rebuild the state
-of every key. Kafka keeps consumer-group offsets in one (`__consumer_offsets`), Kafka Streams backs
+A record without a value is a **tombstone** ("key deleted"), kept for `delete.retention.ms` (1 day
+by default) so slow consumers see the delete. The check replays 40 random compacted logs (400
+writes, 10% tombstones, 15,277 records removed in total) against a brute-force "last value per key"
+map: equal every time. A compacted topic is a **table**: replay it and you rebuild the state of
+every key. Kafka keeps consumer-group offsets in one (`__consumer_offsets`), Kafka Streams backs
 state stores with compacted changelogs, and CDC topics are often compacted (Debezium keys each
 change by primary key, so the compacted topic is a replica of the table).
 
@@ -269,12 +279,13 @@ throughput. Many partitions scale, but then order only holds within a partition.
 `PaymentCaptured` overtakes `OrderPlaced` for one order, the ledger breaks.
 
 **The mechanism.** The producer hashes the key to a partition, so a key's records land in one
-partition in send order. `log_broker.py` reimplements Kafka's default partitioner,
+partition in send order. `log_broker.hpp` reimplements Kafka's default partitioner,
 `toPositive(murmur2(keyBytes)) % numPartitions`, and the check confirms it against the six test
 vectors in Kafka's own `UtilsTest` (`murmur2("21") = -973932308`, ...; 0 mismatches), so
 `partition_for("user-42", 6)` is the partition a Java producer would pick. 12,000 keys over 12
-partitions: max/mean load 1.027. Retries can still reorder a partition unless the producer is
-idempotent (section 10).
+partitions: the fullest partition gets 1,027 keys where the average is 1,000 (max/mean 1.027). Pure
+chance moves a partition by about 30 keys (3%), so this is as even as random. Retries can still
+reorder a partition unless the producer is idempotent (section 10).
 
 | Key | Ordering you get | Risk |
 |---|---|---|
@@ -283,14 +294,17 @@ idempotent (section 10).
 | `tenant_id` | per tenant | one big tenant = one hot partition |
 | none | none (Kafka's sticky partitioner fills one batch, then switches) | best balance |
 
-The check's negative control sprays records over random partitions: 3,435 out-of-order first
-deliveries per key with three consumers, versus 0 with key hashing.
+The check's negative control sprays records over random partitions: in 6 runs with three consumers,
+3,435 first deliveries come out of order for their key, versus 0 with key hashing.
 
 **Changing the partition count remaps keys.** On 100,000 keys, 12 -> 13 partitions moves 92.3% of
-them (expected $1 - 12/156$), 12 -> 24 moves 49.9%. Across the change a key's old and new records
-sit in different partitions, so order breaks and compacted topics hold the key twice. Kafka never
-moves existing data when partitions are added; teams over-provision up front (section 16) or
-migrate to a new topic.
+them, 12 -> 24 moves 49.9%. Why so many? A key stays only if its hash leaves the same remainder when
+divided by 12 and by 13. The pair of remainders repeats every $12 \times 13 = 156$ hash values, and
+the two are equal for just 12 of those (0 to 11). So only $12/156 = 1/13 \approx 0.077$ of the keys
+stay. (Going to 24, a key stays if its remainder by 24 is below 12, which is half of the cases.)
+Across the change a key's old and new records sit in different partitions, so order breaks and
+compacted topics hold the key twice. Kafka never moves existing data when partitions are added;
+teams over-provision up front (section 16) or migrate to a new topic.
 
 **Hot keys.** A key with 10% of traffic gives its partition at least 10% whatever the count.
 Salt it (`user_id#k`) and re-sequence downstream, give it its own topic, or aggregate upstream.
@@ -310,21 +324,21 @@ or silence longer than `session.timeout.ms` (45 s by default since Kafka 3.0, KI
 triggers a **rebalance**: the generation id increments and an assignor computes a new assignment.
 `GroupCoordinator` does that and **fences** commits by generation:
 
-```python
-# consumer_group.py, GroupCoordinator.commit
-    def commit(self, member: str, generation: int, tp: TP, offset: int) -> bool:
-        if generation != self.generation or member not in self.last_heartbeat:
-            return False
-        self.committed[tp] = offset
-        return True
+```cpp
+// consumer_group.hpp, GroupCoordinator::commit
+    bool commit(const std::string& member, int member_generation, const TopicPartition& tp, i64 offset) {
+        if (member_generation != generation || !last_heartbeat.contains(member)) return false;
+        committed[tp] = offset;
+        return true;
+    }
 ```
 
 An expelled consumer (GC pause, stuck call) cannot overwrite the new owner's progress (Kafka:
-`ILLEGAL_GENERATION`; see the check and `kafka_visual.py` step 3). `max.poll.interval.ms` (5
+`ILLEGAL_GENERATION`; see the check and `kafka_visual.cpp` step 3). `max.poll.interval.ms` (5
 minutes by default) separately expels a consumer that heartbeats but stops calling `poll()`.
 
 **Assignors.** Which partition goes to whom is a pluggable strategy. Measured by
-`python messaging/consumer_group.py`:
+`./run messaging/consumer_group`:
 
 | Assignor | How | 2 topics x 6 partitions, 5 members | 24 partitions: c4 joins / c1 leaves (partitions moved) | Use when |
 |---|---|---|---|---|
@@ -336,7 +350,7 @@ The check compares `sticky_assign` with `min_moves_bruteforce` (which tries ever
 the ceil quotas) over 60 random groups and 240 membership changes: sticky always moves exactly
 the minimum; range moved 603 partitions more than necessary in total, round-robin 1,543 more.
 
-![Partitions moved per membership change](images/rebalance_moves.png)
+![Partitions moved per membership change](images/rebalance_moves.svg)
 
 **What to look at:** a group of 24 partitions growing from 1 to 12 consumers and shrinking back,
 one member at a time. Sticky (green) sits exactly on the dotted brute-force minimum: 12 partitions
@@ -359,25 +373,30 @@ never uses more members than partitions: the 13th consumer of 12 partitions idle
 until its data is hours old or deleted by retention before it was read.
 
 **Lag** is `log end offset − committed offset` per partition, or better the age of the oldest
-unconsumed record. It grows at the sum over consumers of (assigned arrival rate − capacity)+:
+unconsumed record. Take 12 partitions with 1,000 msg/s each, and consumers that can process 2,500
+msg/s. A consumer with 4 partitions gets 4,000 msg/s, so it falls behind by 1,500 messages every
+second. A consumer with capacity to spare counts as 0, not as a negative number: it cannot help the
+others. The lag of the group grows by the sum over its consumers $c$:
 
 ```math
-\frac{d\,\text{lag}}{dt} = \sum_{c} \max\Big(0,\; \lambda_{\text{partition}} \cdot n_c - \mu_c\Big)
+\text{lag growth per second} = \sum_{c} \max\big(0,\ \lambda \cdot n_c - \mu\big)
 ```
 
-`simulate_lag` matches it within 0.17%. With 12 partitions × 1,000 msg/s and 2,500 msg/s per
-consumer: 3 consumers own 4 partitions each and fall behind $3 \times 1{,}500$ msg/s (270,450
-messages after 60 s); 4 consumers 120,200; 5 consumers 60,100 (two own 3 partitions); 6 or more
-keep up.
+Here $\lambda$ is the arrival rate of one partition, $n_c$ is how many partitions consumer $c$ owns,
+and $\mu$ is what one consumer can process per second. `simulate_lag` matches it within 0.17%: 3
+consumers own 4 partitions each and fall behind $3 \times 1{,}500$ msg/s (270,450 messages after
+60 s); 4 consumers 120,200; 5 consumers 60,100 (two own 3 partitions); 6 or more keep up.
 
-![Consumer lag vs group size, and after a crash](images/consumer_lag.png)
+![Consumer lag vs group size, and after a crash](images/consumer_lag.svg)
 
 **What to look at:** left, lag grows linearly whenever a consumer owns more than it can serve; 12
-and 16 consumers equal 6 (flat), since a partition is never split. Right, one consumer dies at
-t = 20 s. With 8 consumers and a 10 s session timeout its 2 partitions stall until the timeout (lag
-peaks at 20,000), then 7 survivors drain it by t = 70 s. With the 45 s default the peak is 90,000
-and lag is still 62,450 at t = 120 s. With 6 consumers the 5 survivors can never catch up (110,100
-and growing). Plan consumers N+1 like any tier.
+and 16 consumers equal 6 (flat), since a partition is never split. Right, one consumer dies at t =
+20 s. With 8 consumers and a 10 s session timeout its 2 partitions stall until the timeout (lag
+peaks at 20,000). Then both go to the same survivor, which has only 2,500 − 2,000 = 500 msg/s to
+spare: 20,000 / 500 = 40 s, so the lag is gone at t = 70 s. The free capacity of the other six does
+not help. With the 45 s default the peak is 90,000 and lag is still 62,450 at t = 120 s. With 6
+consumers the 5 survivors can never catch up (110,100 and growing). Plan consumers N+1 like any
+tier.
 
 **Backpressure.** Log consumers *pull*, so a slow consumer slows only itself and the broker
 absorbs the difference on disk, up to retention. Push systems need explicit flow control (RabbitMQ
@@ -385,21 +404,25 @@ prefetch via `basic.qos`, credits, a bounded buffer answering 429, see
 [`../reliability/`](../reliability/)). Autoscale on lag in seconds, not CPU: a consumer blocked on a
 slow database has low CPU and huge lag.
 
-**The insurmountable backlog.** A 60 s stop at 100 msg/s leaves 6,000 messages, drained only at
-the *spare* capacity:
+**The insurmountable backlog.** A 60 s stop at 100 msg/s leaves 6,000 messages. New ones keep
+arriving during the recovery, so the backlog shrinks only at the *spare* capacity. If the consumers
+can process 110 msg/s, only 10 msg/s are spare, so the drain takes 6,000 / 10 = 600 s: ten minutes
+for a one-minute stop. With $\lambda$ for arrivals and $\mu$ for capacity (both in msg/s), call
+$(\mu - \lambda)/\lambda$ the **headroom**, here 10%:
 
 ```math
-T_{\text{drain}} = \frac{\text{backlog}}{\mu - \lambda} = \frac{6{,}000}{0.1 \times 100} = 600\text{ s at 10\% headroom}
+T_{\text{drain}} = \frac{\text{backlog}}{\mu - \lambda} = \frac{\text{length of the outage}}{\text{headroom}} = \frac{60\text{ s}}{0.1} = 600\text{ s}
 ```
 
-![Backlog after an outage](images/backlog.png)
+![Backlog after an outage](images/backlog.svg)
 
 **What to look at:** left, the same outage drains in 589 s at 10% headroom, 235 s at 25%, 117 s at
-50%, 58 s at 100% (formula 600, 240, 120, 60; checked within 5%). Right, the share served within a
-30 s SLA: FIFO serves the stale backlog first, so everything arriving during the drain is late too
-(30% on time at 5% headroom, 64% at 10%); LIFO serves fresh work first and stays at 94–96% at every
-headroom while the backlog waits or expires. For latency-sensitive work: prefer fresh messages,
-shed stale ones, keep real headroom (the AWS case study, section 18).
+50%, 58 s at 100% (formula 600, 240, 120, 60; the simulation stops the clock when one second of
+arrivals is left). Right, the share served within a 30 s SLA: FIFO serves the stale backlog first,
+so everything arriving during the drain is late too (30% on time at 5% headroom, 64% at 10%); LIFO
+serves fresh work first and stays at 94–96% at every headroom while the backlog waits or expires.
+For latency-sensitive work: prefer fresh messages, shed stale ones, keep real headroom (the AWS case
+study, section 18).
 
 **When lag is fine:** batch consumers (a lake loader every 15 minutes) are meant to lag; alert on
 lag against each consumer's freshness SLO, not one global threshold.
@@ -415,9 +438,12 @@ the message). A crash can fall between the two; the order you choose decides the
 | process, then commit | processed, not committed: redelivered | **at-least-once** | $(k+1)/2$ duplicates on average |
 | atomic, or dedupe | nothing | **exactly-once effects** | a transaction or a dedupe lookup |
 
-The averages follow from a crash landing uniformly within a commit interval:
+The averages, for $k = 10$: the crash comes after 1, 2, ... or 10 uncommitted records, each equally
+likely, and all of these are repeated: on average $(1 + 2 + \dots + 10)/10 = 5.5$, in general
+$(k+1)/2$. If the offset was committed first, the records *not reached* are lost: 9, 8, ... or 0 of
+them, on average 4.5, in general $(k-1)/2$.
 
-![Duplicates and losses per crash vs commit interval](images/commit_interval.png)
+![Duplicates and losses per crash vs commit interval](images/commit_interval.svg)
 
 **What to look at:** left, duplicates per crash track $(k+1)/2$: 1.0 committing every record, 6.0
 at $k = 10$, 48.5 at $k = 100$ (model 1, 5.5, 50.5; ~85 crashes per point). Right, at-most-once
@@ -426,8 +452,10 @@ With auto-commit (`auto.commit.interval.ms`, 5 s by default), $k$ is 5 seconds o
 2,000 msg/s a crash redelivers about 5,000 messages.
 
 In the check, 12 groups of 3 consumers with random crashes (64 in total) lose 0 messages
-at-least-once and deliver 492 duplicates; at-most-once loses 123. Per-key order holds for first
-deliveries: a replay repeats a suffix of a partition, never jumps ahead.
+at-least-once and deliver 492 duplicates; at-most-once loses 123. That is 7.7 duplicates per crash,
+more than 5.5, because each consumer owns two partitions and a crash repeats the uncommitted tail of
+both (a poll reads 5 records per partition, so the other one adds 0 or 5). Per-key order holds for
+first deliveries: a replay repeats a suffix of a partition, never jumps ahead.
 
 **"Exactly-once" = at-least-once + idempotence.** A lossy network cannot deliver exactly once (a
 lost ack is indistinguishable from a lost message), so systems deliver *exactly-once effects*:
@@ -456,22 +484,22 @@ within `replica.lag.time.max.ms` (30 s by default in recent versions). The **hig
 is the smallest LEO in the ISR: everything below it is on every in-sync replica, and consumers
 read only below it.
 
-```python
-# log_broker.py, ReplicatedPartition
-    def produce(self, value: str, acks: str) -> Tuple[str, Optional[int]]:
+```cpp
+// log_broker.hpp, ReplicatedPartition
+    Produced produce(const std::string& value, Acks acks) {
         ...
-        if acks == "all" and len(self.isr) < self.min_isr:
-            return "not_enough_replicas", None
-        off = self.leader_log().append(None, value, self.now, epoch=self.epoch)
+        if (acks == Acks::All && std::ssize(isr) < config.min_isr) return {Status::NotEnoughReplicas, {}};
+        const i64 offset = leader_log().append({}, value, now, epoch);
         ...
-        if acks in ("0", "1"):
-            return "acked", off
-        self.pending.append((off, value))     # acked later, when the HW passes `off`
-        return "pending", off
+        if (acks != Acks::All) return {Status::Acked, offset};
+        pending.push_back({offset, value});  // acked later, when the HW passes `offset`
+        return {Status::Pending, offset};
+    }
 
-    def _advance_hw(self) -> None:
-        leader = self.replicas[self.leader]
-        leader.hw = max(leader.hw, min(self.follower_leo[r] for r in self.isr))
+    void advance_hw() {
+        Replica& l = replicas[*leader];
+        l.hw = std::max(l.hw, smallest_isr_leo());
+    }
 ```
 
 The ISR is a **dynamic quorum**: rather than a fixed majority (Raft,
@@ -518,7 +546,7 @@ leader's epoch; the follower asks "where does my last epoch end in your log?"
 (`OffsetsForLeaderEpoch`) and truncates there. `divergence_offset()` implements it; the check
 audits 360 truncations from random failure histories against a brute-force scan: 360/360 agree.
 
-![Acknowledged writes lost vs acks configuration](images/acks_loss.png)
+![Acknowledged writes lost vs acks configuration](images/acks_loss.svg)
 
 **What to look at:** 200 random 600 ms histories on 3 replicas (one produce per ms, followers
 fetch with probability 0.6 per ms, a 10 ms lag limit, roughly one crash per 100 ms, restarts after
@@ -578,14 +606,14 @@ after its successor: the partition is **reordered**.
 **The mechanism.** The broker gives the producer a **producer id (PID)**; the producer numbers its
 records per partition with a **sequence number**; the broker drops what it has already seen:
 
-```python
-# log_broker.py, PartitionLog.append
-        if pid >= 0:
-            last_seq, last_offset = self.producers.get(pid, (-1, -1))
-            if seq <= last_seq:
-                return last_offset if seq == last_seq else -1   # duplicate: already in the log
-            if seq != last_seq + 1:
-                raise OutOfOrderSequence(f"pid {pid}: expected seq {last_seq + 1}, got {seq}")
+```cpp
+// log_broker.hpp, PartitionLog::append
+        if (pid >= 0) {
+            const LastAppend last = producers.get(pid);
+            if (seq <= last.seq) return seq == last.seq ? last.offset : -1;  // duplicate: already in the log
+            if (seq != last.seq + 1)
+                throw OutOfOrderSequence(f("pid {}: expected seq {}, got {}", pid, last.seq + 1, seq));
+        }
 ```
 
 A gap is rejected (`OUT_OF_ORDER_SEQUENCE_NUMBER`), so a retry can never be overtaken: the
@@ -593,10 +621,11 @@ successor is refused until the missing batch arrives. Kafka keeps metadata for t
 per producer and partition, which is why idempotence requires
 `max.in.flight.requests.per.connection <= 5`.
 
-Measured by `simulate_retries` (300 records, 5 in flight, 5% of requests and 5% of responses
-lost): without idempotence the log holds **321 records: 21 duplicates and 22 order inversions**;
-with it, exactly 300 in order. Over the check's 20 seeds: 215 duplicates and 288 inversions
-without, 20/20 exact with.
+Measured by `simulate_retries` (300 records, 5 in flight, 5% of requests and 5% of responses lost):
+without idempotence the log holds **321 records: 21 duplicates, and 22 places where a record is
+directly followed by an earlier one** (the program calls them steps backwards); with it, exactly 300
+in order. Over the check's 20 seeds: 215 duplicates and 288 steps backwards without, 20/20 exact
+with.
 
 **The limits.** The guarantee is per producer *session* and partition: a restarted producer gets
 a new PID, so an application resend after a restart is a new record. That needs a
@@ -617,11 +646,10 @@ every partition the transaction touched. Consumers with `isolation.level=read_co
 to the **last stable offset (LSO)**, the start of the oldest open transaction, and skip aborted
 records.
 
-```python
-# transactions.py, TxnCoordinator.init_producer
-            if st["ongoing"]:
-                self._end(st, "ABORT")                      # roll back the predecessor's work
-            st["epoch"] += 1                                # ... and fence it
+```cpp
+// transactions.hpp, TxnCoordinator::init_producer
+            if (st.ongoing) end(st, Control::Abort);  // roll back the predecessor's work
+            ++st.epoch;                               // ... and fence it
 ```
 
 ```mermaid
@@ -689,7 +717,7 @@ flowchart LR
     C -->|"one DB transaction:<br/>effect + inbox row"| CDB[("stock + inbox<br/>tables")]
 ```
 
-**The numbers** (`python messaging/outbox.py`, 200 orders, 10% crash probability per crash point):
+**The numbers** (`./run messaging/outbox`, 200 orders, 10% crash probability per crash point):
 
 | Mode | Orders saved | Events | Missing | Phantom | Duplicate events | Wrong effects |
 |---|---|---|---|---|---|---|
@@ -701,7 +729,7 @@ flowchart LR
 
 (Fewer orders are saved with the outbox: a crash *before* commit correctly fails the request.)
 
-![Dual write vs outbox under crashes](images/outbox_consistency.png)
+![Dual write vs outbox under crashes](images/outbox_consistency.svg)
 
 **What to look at:** left, both dual writes disagree with the database for about 1 order in 10 at
 a 10% crash rate (107 and 120 per 1,000), growing with the crash rate; both outbox variants stay
@@ -747,32 +775,32 @@ database call) on a hot partition is capped at 20 records/s, and adding partitio
 (section 5). The alternative keeps one consumer per partition but hands records to a worker
 pool, at most one in flight per key so per-key order survives. Records then *finish* out of
 order, yet the partition still has a single commit point. Commit the highest finished offset and a
-crash skips everything below it that was still running. `OffsetTracker` in `work_queue.py` keeps
+crash skips everything below it that was still running. `OffsetTracker` in `work_queue.hpp` keeps
 the acked offsets *above* the commit point and commits the **lowest incomplete offset**:
 
-```python
-# work_queue.py, OffsetTracker.ack
-        if offset < self.committed:
-            return self.committed         # a replayed record finished again: nothing to do
-        self.acked.add(offset)
-        while self.committed in self.acked:
-            self.acked.discard(self.committed)
-            self.committed += 1
-        return self.committed
+```cpp
+// work_queue.hpp, OffsetTracker::ack
+        if (offset < committed) return committed;  // a replayed record finished again: nothing to do
+        acked.insert(offset);
+        while (acked.erase(committed)) ++committed;
+        return committed;
 ```
 
-`OffsetTracker(100)`: ack 102 -> 100, ack 101 -> 100, ack 100 -> 103. The check compares it
-with a brute-force "smallest offset not yet acked" over 300 random ack orders (12,445 acks with
-duplicates and stale acks): equal every time, and the acked set never holds an offset below the
-commit point. `simulate_parallel_partition()` runs 400 records over 16 keys with a fetch window of
-32 records past the commit point: 8 workers finish in 60 time units instead of 379 (6.4x); 16
-workers only reach 6.6x, because the window holds few distinct idle keys. With a 2% crash after
-every record (20 runs, 225 crashes) it loses nothing and keeps per-key order, at the price of
-2,967 duplicates: a crash replays the finished records above the commit point, at most the window
-(largest replay 30). The negative control commits the highest acked offset instead and never
-processes 1,106 records. So the window is the knob: parallelism grows with it, and so do memory
-and the worst-case replay, which the sink must absorb idempotently (section 8). Kafka's share
-groups (KIP-932) move the same per-record acknowledgement bookkeeping into the broker.
+`OffsetTracker(100)`: ack 102 -> 100, ack 101 -> 100, ack 100 -> 103. The check compares it with a
+brute-force "smallest offset not yet acked" over 300 random ack orders (12,445 acks with duplicates
+and stale acks): equal every time, and the acked set never holds an offset below the commit point.
+`simulate_parallel_partition()` runs 400 records over 16 keys with a fetch window of 32 records past
+the commit point: 8 workers finish in 60 time units instead of 379 (6.4x), but 16 workers only reach
+6.6x. The window is the limit: a given key is missing from all 32 records with chance
+$(15/16)^{32} \approx 0.13$, so the window holds about $16 \times 0.87 \approx 14$ different keys.
+With one record in flight per key, at most about 14 workers can be busy, and fewer while a slow
+record holds the commit point back. With a 2% crash after every record (20 runs, 225 crashes) it
+loses nothing and keeps per-key order, at the price of 2,967 duplicates: a crash replays the
+finished records above the commit point, at most the window (largest replay 30). The negative
+control commits the highest acked offset instead and never processes 1,106 records. So the window is
+the knob: parallelism grows with it, and so do memory and the worst-case replay, which the sink must
+absorb idempotently (section 8). Kafka's share groups (KIP-932) move the same per-record
+acknowledgement bookkeeping into the broker.
 
 **Persisting the acked set: Confluent's parallel consumer.** `OffsetTracker` keeps `acked` in
 memory only, which is why a crash replays every finished record above the commit point (the 2,967
@@ -824,41 +852,49 @@ slowest consumer's lag. Shopify's CDC pipeline does exactly this for oversized r
 **The problem.** Every request to a broker pays a fixed cost: a network round trip, request
 parsing, a disk append, replication. Sending records one by one wastes almost all of it.
 
-![Batching and linger](images/batching_linger.png)
+![Batching and linger](images/batching_linger.svg)
 
-**What to look at:** left, the closed-form model `batching_throughput()`: one connection, a fixed
-cost per request, a 100 MB/s link. At 1 ms per request, 1 KB batches move 1.0 MB/s, 16 KB 14.1,
-128 KB 56.7 and 1 MB 91.3 MB/s: a 90x lever. Middle and right, `simulate_linger()` (one request in
-flight, 1 KB records): at low load `linger.ms` is pure added latency (mean 1.11 ms with linger 0,
-4.77 ms with 5, 13.07 ms with 20 at 200 records/s). Under load, records pile up while a request is
-in flight (**natural batching**): even linger 0 reaches 14.8 records per request at 13,000
-records/s, and all settings converge near 2.2 ms. Linger buys fewer, fuller requests (less broker
-CPU, better compression) at moderate load. Kafka's default `batch.size` is 16 KB; `linger.ms` was 0 for
-most of Kafka's history and became 5 ms in Kafka 4.0 (KIP-1030).
+**What to look at:** left, the closed-form model `batching_throughput()`: one connection with one
+request in flight, a fixed cost per request, a 100 MB/s link (100 million bytes per second). A
+request takes its fixed cost plus the time of its bytes on the wire. For a 16 KB batch (16,384
+bytes) at 1 ms per request that is 16,384 bytes / (1 ms + 0.164 ms) = 14.1 MB/s. A 1 KB batch moves
+1.0 MB/s, 128 KB 56.7 and 1 MB 91.3 MB/s: a 90x lever. Middle and right, `simulate_linger()` (one
+request in flight, 1 KB records): at low load `linger.ms` is pure added latency (mean 1.11 ms with
+linger 0, 4.77 ms with 5, 13.07 ms with 20 at 200 records/s). Why 4.77: at 200 records/s, one more
+record arrives during the 5 ms on average. The first record waits 5 ms, the second about half of
+that, so the mean wait is (5 + 2.5) / 2 = 3.75 ms, plus 1.02 ms to send both. Under load, records
+pile up while a request is in flight (**natural batching**): even linger 0 reaches 14.8 records per
+request at 13,000 records/s, and all settings converge near 2.2 ms. Linger buys fewer, fuller
+requests (less broker CPU, better compression) at moderate load. Kafka's default `batch.size` is 16
+KB; `linger.ms` was 0 for most of Kafka's history and became 5 ms in Kafka 4.0 (KIP-1030).
 
 **End-to-end latency** has more parts than the producer sees, and one of them surprises most
 people: **consumers only read below the high watermark**, so a record reaches consumers after it
 is replicated *regardless of the producer's acks setting*.
 
-![Latency CDF and tail](images/latency_cdf.png)
+![Latency CDF and tail](images/latency_cdf.svg)
 
 **What to look at:** a Monte Carlo of `e2e_latency_samples()` (linger up to 5 ms, ~0.25 ms network
-hops, 2 followers fetching every ~2 ms, 1% of follower fetches stalled by up to 40 ms; a model,
-not a Kafka benchmark). The producer's ack with acks=1 has p50 3.13 ms and p99 5.71 ms; with
-acks=all p50 5.09 ms and p99 24.07 ms, because the slowest in-sync follower sets the tail. The
-end-to-end curve (dashed) is the *same* for both acks settings: p50 5.08 ms, p99 24.17 ms. Remove
-the follower stalls and the end-to-end p99 drops to 7.98 ms. acks=1 only lets the *producer*
-stop waiting earlier, at the price of section 9's losses; to fix an acks=all tail, fix the slowest
-replica (disk, GC, a noisy neighbour).
+hops, 2 followers fetching every ~2 ms, 1% of follower fetches stalled by up to 40 ms; a model, not
+a Kafka benchmark). The producer's ack with acks=1 has p50 3.13 ms and p99 5.71 ms; with acks=all
+p50 5.09 ms and p99 24.07 ms, because the slowest in-sync follower sets the tail: only 1% of the
+fetches stall, but a record waits for two followers, so $1 - 0.99^2 \approx 0.02$ of the records
+(2%) meet a stall, and the slowest 1% are all among them. The end-to-end curve (dashed) is the
+*same* for both acks settings: p50 5.08 ms, p99 24.17 ms. Remove the follower stalls and the
+end-to-end p99 drops to 7.98 ms. acks=1 only lets the *producer* stop waiting earlier, at the price
+of section 9's losses; to fix an acks=all tail, fix the slowest replica (disk, GC, a noisy
+neighbour).
 
 ## 16. Sizing a Kafka cluster
 
-**Partitions.** One partition is written through one leader and read by one consumer per group, so
-with a producer throughput of $p$ per partition and a consumer throughput of $c$ per partition, a
-topic that must sustain $T$ needs
+**Partitions.** One partition is written through one leader and read by one consumer per group. A
+100 MB/s topic with 10 MB/s per partition on the producer side and 5 MB/s on the consumer side needs
+100/10 = 10 partitions for its producers and 100/5 = 20 for its consumers, so 20. In general, with a
+producer throughput of $p$ and a consumer throughput of $c$ per partition, a topic that must sustain
+$T$ needs
 
 ```math
-n_{\text{partitions}} \ge \max\left(\frac{T}{p}, \frac{T}{c}\right) \qquad \text{e.g. } T = 100\text{ MB/s},\ p = 10,\ c = 5 \Rightarrow 20
+n_{\text{partitions}} \ge \max\left(\frac{T}{p}, \frac{T}{c}\right)
 ```
 
 Consumers are usually the bound (a database write per record may manage 1 MB/s per partition:
@@ -875,7 +911,7 @@ Worked example (100 MB/s peak, 30 MB/s average ingress, 7 days, RF 3, 3 consumer
 | disk writes | 100 × 3 = 300 MB/s; per broker 600 MB/s × 50% | 1.00 |
 | **total** | max(6.48, 0.80, 1.00) rounded up, + 1 spare | **8** |
 
-![Partitions and brokers needed](images/sizing.png)
+![Partitions and brokers needed](images/sizing.svg)
 
 **What to look at:** left, partitions grow linearly with throughput and inversely with the slowest
 side (1 MB/s consumers need 1,000 partitions for 1 GB/s). Right, with peak = 3x average, retention
@@ -926,7 +962,9 @@ A managed service with fewer features usually beats a self-run cluster nobody un
   read by batch loaders and real-time services alike.
 - **What they did:** a partitioned append-only log; consumers *pull* and own their offsets
   (sections 2 and 4); sequential I/O, batching, the page cache. Kreps' essay then made the log the
-  integration backbone: every system subscribes to it instead of $O(n^2)$ point-to-point pipes.
+  integration backbone: every system connects to the log instead of to every other system. Ten
+  systems need up to $10 \times 9 = 90$ direct pipes (this grows like $n^2$), but only 10 connections
+  to one log.
 - **Trade-off:** order only per partition; parallelism capped by partitions; replication and
   stronger guarantees came in later versions.
 - **Lesson for your interviews:** "The log is the source of truth and each consumer owns its
@@ -1070,7 +1108,7 @@ Answer each one out loud in under two minutes, then open the answer.
 1. [Senior] What do queues buy you over synchronous calls, and what do they cost?
    <details><summary>Answer</summary>
 
-   Decoupling in time, load leveling, fan-out; five synchronous 99.9% calls cap you at $0.999^5 \approx 99.5\%$. Costs: eventual consistency, silent failure (lag, not errors), duplicates and ordering to handle, a broker to run.
+   Decoupling in time, load leveling, fan-out; five synchronous calls that are each up 99.9% of the time and fail independently leave you at 99.5% ($0.999^5 \approx 0.995$). Costs: eventual consistency, silent failure (lag, not errors), duplicates and ordering to handle, a broker to run.
 
    **Follow-up:** The broker itself is down for 10 minutes; what happens to checkout? — Without
    more design, checkout's write path is now only as available as the broker: the producer
@@ -1125,7 +1163,7 @@ Answer each one out loud in under two minutes, then open the answer.
    **Follow-up:** You must process one partition with 8 threads and still keep per-key order.
    How? — At most one record in flight per key (or hash keys onto 8 in-order worker queues), and
    commit only the lowest incomplete offset, keeping the acked offsets above it in memory
-   (`OffsetTracker` in `work_queue.py`, section 13). Committing the highest finished offset
+   (`OffsetTracker` in `work_queue.hpp`, section 13). Committing the highest finished offset
    instead lost 1,106 records in the check's 20 crash runs; the safe rule replays at most the
    fetch window, so the sink must be idempotent. Confluent's parallel consumer implements this
    and also encodes the completed offsets above the commit point in the commit metadata, so a
@@ -1174,7 +1212,7 @@ Answer each one out loud in under two minutes, then open the answer.
 9. [Staff] 12 partitions at 1,000 msg/s each, consumers handle 2,500 msg/s. How many consumers?
    <details><summary>Answer</summary>
 
-   Capacity says $\lceil 12{,}000/2{,}500 \rceil = 5$, but partitions are indivisible: with 5, two consumers own 3 partitions and fall 1,000 msg/s behind (60,100 lag after 60 s). 6 is stable; 8 survives one crash; more than 12 adds nothing.
+   Capacity says 12,000 / 2,500 = 4.8, so 5, but partitions are indivisible: with 5, two consumers own 3 partitions and fall 1,000 msg/s behind (60,100 lag after 60 s). 6 is stable; 8 survives one crash; more than 12 adds nothing.
 
    **Follow-up:** What is the minimum for N+1, and what about losing a whole zone? — Seven:
    after one crash six consumers own exactly two partitions each (2,000 msg/s, under 2,500). To
@@ -1187,7 +1225,7 @@ Answer each one out loud in under two minutes, then open the answer.
 10. [Staff] Derive the expected duplicates per consumer crash when committing every $k$ records.
     <details><summary>Answer</summary>
 
-    The crash lands uniformly among the $k$ records since the last commit, so on average $(k+1)/2$ are redelivered (measured 6.0 at $k=10$, 48.5 at $k=100$). With auto-commit every 5 s at 2,000 msg/s, about 5,000 per crash.
+    The crash comes after 1, 2, ... or $k$ records since the last commit, each equally likely, so on average $(1 + \dots + k)/k = (k+1)/2$ are redelivered (measured 6.0 at $k=10$, 48.5 at $k=100$). With auto-commit every 5 s at 2,000 msg/s, about 5,000 per crash.
 
     **Follow-up:** The effect is a bank transfer and duplicates are unacceptable. What is the
     smallest change? — Store the consumed offset (or the message id) in the same database
@@ -1262,7 +1300,7 @@ Answer each one out loud in under two minutes, then open the answer.
 16. [Senior] How does the idempotent producer work and what doesn't it cover?
     <details><summary>Answer</summary>
 
-    PID + per-partition sequence numbers; the broker drops seen sequences and rejects gaps, so retries neither duplicate nor reorder (21 duplicates and 22 inversions in 300 records without it, none with it). A producer restart gets a new PID: application-level resends need a `transactional.id` or a business id.
+    PID + per-partition sequence numbers; the broker drops seen sequences and rejects gaps, so retries neither duplicate nor reorder (without it, 300 records gave 21 duplicates and 22 places where a record is followed by an earlier one; with it, none). A producer restart gets a new PID: application-level resends need a `transactional.id` or a business id.
 
     **Follow-up:** The producer application crashes and restarts mid-batch. What duplicates can
     appear, and how do you stop them? — The restarted producer gets a new PID, so anything it
@@ -1348,7 +1386,7 @@ Answer each one out loud in under two minutes, then open the answer.
 23. [Staff] Size a cluster: 100 MB/s peak, 30 MB/s average, 7 days, RF 3, 3 consumer groups.
     <details><summary>Answer</summary>
 
-    Storage $30 \times 604{,}800 \times 3 = 54.4$ TB / (12 TB × 70%) = 6.5 brokers; network in 300, out 500 MB/s = 0.8 broker; disk 300 MB/s = 1 broker. Storage-bound: 7 + 1 spare = 8. Tiered storage would make it network-bound.
+    Storage: 30 MB/s × 604,800 s × 3 copies = 54.4 TB, at 12 TB × 70% = 8.4 TB per broker 6.5 brokers; network in 300, out 500 MB/s = 0.8 broker; disk 300 MB/s = 1 broker. Storage-bound: 7 + 1 spare = 8. Tiered storage would make it network-bound.
 
     **Follow-up:** Retention goes from 7 days to 90. What changes? — Local storage would be 30
     MB/s x 7,776,000 s x 3 ≈ 700 TB, about 83 brokers by disk alone. With tiered storage keep
@@ -1385,7 +1423,7 @@ Answer each one out loud in under two minutes, then open the answer.
 26. [Principal] Cross-AZ data transfer is the largest line of your Kafka bill. Where does it come from, and what do you do?
     <details><summary>Answer</summary>
 
-    With replicas and clients spread over 3 AZs, each byte crosses AZs about 2/3 of the time on the way to the leader, twice for replication (RF − 1), and 2/3 of the time per consumer group reading from a leader elsewhere. At 100 MB/s ingress, RF 3 and 3 groups: 67 + 200 + 200 ≈ 467 MB/s, about 1,210 TB a month, roughly \$24k/month at an assumed \$0.02 per GB crossing AZs. Levers: fetch-from-follower (KIP-392) removes most consumer crossings (≈ \$14k left), compression (zstd) shrinks every term, fewer groups re-reading the same data, and RF 2 or 1 only for re-creatable topics.
+    With replicas and clients spread over 3 AZs, each byte crosses AZs about 2/3 of the time on the way to the leader (the leader sits in one of three AZs at random, so two times out of three it is in another one), twice for replication (RF − 1), and 2/3 of the time per consumer group reading from a leader elsewhere. At 100 MB/s ingress, RF 3 and 3 groups: 67 + 200 + 200 ≈ 467 MB/s, about 1,210 TB a month, roughly \$24k/month at an assumed \$0.02 per GB crossing AZs. Levers: fetch-from-follower (KIP-392) removes most consumer crossings (≈ \$14k left), compression (zstd) shrinks every term, fewer groups re-reading the same data, and RF 2 or 1 only for re-creatable topics.
 
     **Follow-up:** Finance wants the bill cut in half without losing durability. In what order
     do you pull the levers? — Measure bytes per topic first: a few topics usually dominate. Then
@@ -1410,9 +1448,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 22. Exercises
 
-1. **Break the high watermark.** In `ReplicatedPartition._advance_hw` (`log_broker.py`), set the
-   HW to the *leader's* LEO instead of the ISR minimum. Predict which checks fail and why, then
-   run `messaging_check.py`.
+1. **Break the high watermark.** In `ReplicatedPartition::advance_hw` (`log_broker.hpp`), use the
+   *leader's* LEO (`l.log.log_end_offset()`) instead of `smallest_isr_leo()`. Predict which checks
+   fail and why, then run `./run messaging/messaging_check`.
 
    <details><summary>Observed</summary>
 
@@ -1427,9 +1465,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-2. **Break the idempotent producer.** In `PartitionLog.append`, accept any sequence above the last
-   instead of raising `OutOfOrderSequence` on a gap. Predict what the check's section 3 reports
-   (hint: what happens to the retried record when it finally arrives?).
+2. **Break the idempotent producer.** In `PartitionLog::append`, accept any sequence above the last:
+   delete the statement that throws `OutOfOrderSequence` on a gap. Predict what the check's section
+   3 reports (hint: what happens to the retried record when it finally arrives?).
 
    <details><summary>Observed</summary>
 
@@ -1440,9 +1478,9 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-3. **Break the inbox.** In `outbox.InboxConsumer.run`, commit the effect and the inbox row in two
-   *separate* transactions with a `maybe_crash(rng, p_crash)` between them. Which check fails, and
-   why is the bug invisible without that crash point?
+3. **Break the inbox.** In `InboxConsumer::run` (`outbox.hpp`), commit the effect and the inbox row
+   in two *separate* transactions with a `maybe_crash(rng, p_crash)` between them. Which check
+   fails, and why is the bug invisible without that crash point?
 
    <details><summary>Observed</summary>
 
@@ -1452,7 +1490,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
    </details>
 
-4. **Static membership.** Add `group_instance_id` to `GroupCoordinator.join` so a member rejoining
+4. **Static membership.** Add `group_instance_id` to `GroupCoordinator::join` so a member rejoining
    within the session timeout keeps its partitions. Success: rolling-restarting 6 consumers over
    24 partitions moves **0** partitions and triggers 0 rebalances. Reference today (sticky,
    leave then rejoin): 12 rebalances and **48** partition moves (4 out and 4 back per member).
@@ -1465,25 +1503,28 @@ Answer each one out loud in under two minutes, then open the answer.
 6. **Retry topics.** Add a poison-message rate to `simulate_consumption`: failures go to a delayed
    retry log, then a DLQ. Measure main-partition lag vs in-place retry, and the per-key order
    violations the retry path introduces. Success: (a) in-place retry with 1 + 10 + 60 s backoffs
-   blocks its partition for 71 s per poison record, i.e. ~71,000 records of lag at 1,000
-   records/s, while retry topics keep main lag at ~0 (one processing time); (b) the share of
-   retried records overtaken by a later record of the same key matches $1 - e^{-r d}$ within 5
-   percentage points (per-key rate $r$, retry delay $d$): about 45% at $r = 0.01$/s, $d = 60$ s.
+   blocks its partition for 71 s per poison record, i.e. ~71,000 records of lag at 1,000 records/s,
+   while retry topics keep main lag at ~0 (one processing time); (b) the share of retried records
+   overtaken by a later record of the same key matches $1 - e^{-r d}$ within 5 percentage points
+   (per-key rate $r$, retry delay $d$). Where the formula comes from: if later records of the key
+   arrive at random at rate $r$ (a Poisson process), $e^{-r d}$ is the chance that none arrives in
+   $d$ seconds. At $r = 0.01$/s and $d = 60$ s, $r d = 0.6$ and $1 - e^{-0.6} \approx 0.45$: about
+   45%.
 7. **Fetch from follower.** Add `fetch_from_replica()` that reads from a follower below *its* HW;
-   measure how much staler follower reads are under `simulate_failures`. Reference: over 40
-   seeds of `simulate_failures("all")`, an in-sync follower's HW trails the leader's by **0.57
-   records on average, median 0, p99 4** (1 record = 1 ms here). Success: your reads never return
-   a record above the leader's HW (add that check), and your staleness matches these numbers.
+   measure how much staler follower reads are under `simulate_failures`. Reference: over 40 seeds
+   with acks=all (seeds 0 to 39, the default options), an in-sync follower's HW trails the leader's
+   by **0.57 records on average, median 0, p99 4** (1 record = 1 ms here). Success: your reads never
+   return a record above the leader's HW (add that check), and your staleness matches these numbers.
 8. **SQS FIFO.** Add message groups (one in-flight message per group) and a 5-minute dedup window
    to `WorkQueue`; check per-group order with 4 concurrent workers. Success: 0 per-group order
    violations over 10 seeds of `simulate_workers` with 15% crashes; a duplicate send within 300 s
    is dropped and one at 301 s is accepted; and the throughput ceiling shows up: 200 ~5 s jobs in
    **one** group take ~1,000 s however many workers you add, versus ~250 s with 4 workers and 20
    groups (no crashes).
-9. **Ordered CDC.** Make `CdcRelay` publish to 4 partitions keyed by order id and prove with a
-   check that per-order event order equals commit order despite crashes. Success: 0 per-order
-   inversions (first deliveries) over 10 seeds at the default 10% crash rate, and a negative
-   control that picks a random partition per event shows inversions (> 0) on the same seeds.
+9. **Ordered CDC.** Make `CdcRelay` publish to 4 partitions keyed by order id and show with a check
+   that per-order event order equals commit order despite crashes. Success: over 10 seeds at the
+   default 10% crash rate, 0 first deliveries out of order for their order id, and a negative
+   control that picks a random partition per event shows some (> 0) on the same seeds.
 10. **Persist the completion map.** Give `OffsetTracker` an `encode()` that turns `acked` into a
     commit-metadata string relative to `committed` (a bitmap and a run-length encoding of
     complete/incomplete runs; keep the shorter), and a `decode()` for the restarted consumer, as

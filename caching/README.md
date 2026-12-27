@@ -6,16 +6,20 @@ scratch: eight eviction policies (FIFO, LRU, CLOCK, LFU, ARC, W-TinyLFU, S3-FIFO
 clairvoyant optimum), the workloads that break them, hit-ratio curves computed three ways
 (simulation, Mattson's one-pass stack algorithm, Che's closed form), a discrete-event
 simulator of stampedes and avalanches with four protections, an exhaustive interleaving
-explorer that *finds* the stale-set race in cache-aside and *proves* that leases and
-versioned deletes fix it, Redis-style lazy and active expiry (and the expiry storms it allows),
-a hot-key model on a consistent-hash ring, and a dollar cost model.
-No Redis, no Memcached client, no library: you see every line.
+explorer that *finds* the stale-set race in cache-aside and *proves*, for up to two readers and
+two writers, that leases and versioned deletes fix it, Redis-style lazy and active expiry (and
+the expiry storms it allows), a hot-key model on a consistent-hash ring, and a dollar cost model.
+It is all plain C++: no Redis, no Memcached client, no cache library. You see every line.
 
 > **Prerequisite:** [`../estimation/`](../estimation/) (latency numbers, Little's law, tail
 > latency), [`../storage_engines/`](../storage_engines/) (the buffer pool is a cache too) and
 > [`../databases/`](../databases/) (what the cache is protecting). Consistent hashing is used
 > here and derived properly in [`../partitioning/`](../partitioning/); replication of cache
 > nodes connects to [`../replication/`](../replication/).
+>
+> **Maths:** high-school level. The few ideas beyond it (the number $e$ and its logarithm $\ln$,
+> averages of random things, percentiles) are explained in a sentence or two where they first
+> appear; the [math repository](https://github.com/aman1117/math) teaches them from the start.
 >
 > **Used by:** [`../interviews/25-distributed-cache.md`](../interviews/25-distributed-cache.md),
 > [`../interviews/01-url-shortener.md`](../interviews/01-url-shortener.md),
@@ -32,39 +36,57 @@ No Redis, no Memcached client, no library: you see every line.
 
 | File | What it teaches |
 |------|-----------------|
-| `policies.py` | Eviction behind one interface (`access(key) -> hit`): `FIFO`; `LRU` (dict + hand-written doubly linked list); `CLOCK`; `LFU` in O(1) with frequency buckets; `ARC` with ghost lists; `CountMinSketch` with aging; `WTinyLFU` (window + sketch admission + segmented LRU); `S3FIFO`; `Belady` (offline MIN with a lazy heap). |
-| `workloads.py` | `zipf_trace`, `scan_polluted`, `shifting_hot_set`, `loop_trace`; `harmonic(n, alpha)` (exact head + integral tail), `top_k_share`, `zipf_buckets` (a billion keys in 2,000 buckets). |
-| `cache_sim.py` | `hit_ratio`, `windowed_hit_ratio`, `stack_distances` + `lru_curve` (Mattson with a Fenwick tree: every LRU size in one pass), `che_lru_hit_ratio`, `sample_latencies`, the `cost_per_month` model and its exact `cost_optimum`. |
-| `stampede.py` | Discrete-event TTL cache under Poisson load: `simulate` with `none`, `singleflight`, `xfetch`, `swr`; TTL `jitter`; `preload` vs cold start; the closed forms. |
-| `expiry.py` | `ExpiringStore`: Redis-style lazy expiry on access plus active expiry (20 keys per loop, repeat while > 10% expired, 25 ms slow-cycle budget, 1 ms fast cycles); `simulate` (steady state, lazy-only, expiry storms), `expected_stale_fraction`. |
-| `races.py` | `explore(protocol, readers, writers)`: every interleaving of cache-aside, delete-first, set-on-write, leases and versioned tombstones; counts schedules that end stale. |
-| `hot_keys.py` | Consistent-hash `Ring`, `TTLLRU` near cache, `shard_loads` for baseline / L1 / hot-key replication. |
-| `cache_check.py` | 42 checks in ~10 s: O(1) policies == naive references, invariants, Belady == exhaustive optimum, Mattson, FIFO's anomaly, cache-aside's race and lazy-only expiry (negative controls), Che, stampede formulas, race proofs, hot keys, expiry rates and storms. |
-| `cache_visual.py` | Terminal walkthrough: LRU and LFU after every access, S3-FIFO vs LRU under a scan, the stale-set race and its lease fix, a stampede in 50 ms buckets. |
-| `make_figures.py` → `images/` | The ten figures below, computed from the code (~2 min; `python caching/make_figures.py stampede` redraws one). |
+| `policies.hpp` | Eviction behind one interface (`access(key)` returns true on a hit): `FIFO`; `LRU` (hash map + hand-written doubly linked list); `CLOCK`; `LFU` in O(1) with frequency buckets; `ARC` with ghost lists; `CountMinSketch` with aging; `WTinyLFU` (window + sketch admission + segmented LRU); `S3FIFO`; `Belady` (offline MIN with a lazy heap). |
+| `workloads.hpp` | `zipf_trace`, `scan_polluted`, `shifting_hot_set`, `loop_trace`; `harmonic(n, alpha)` (exact head + integral tail), `top_k_share`, `zipf_buckets` (a billion keys in 2,000 buckets). |
+| `cache_sim.hpp` | `hit_ratio`, `windowed_hit_ratio`, `stack_distances` + `lru_curve` (Mattson with a Fenwick tree: every LRU size in one pass), `che_time` + `che_lru_hit_ratio`, `sample_latencies`, the `cost_per_month` model and its exact `cost_optimum`. |
+| `stampede.hpp` | Discrete-event TTL cache under Poisson load: `simulate` with the strategies `none`, `singleflight`, `xfetch`, `swr`; TTL `jitter`; `preload` vs cold start; the closed forms. |
+| `expiry.hpp` | `ExpiringStore`: Redis-style lazy expiry on access plus active expiry (20 keys per loop, repeat while > 10% expired, 25 ms slow-cycle budget, 1 ms fast cycles); `simulate_expiry` (steady state, lazy-only) and `storm` (expiry storms), `expected_stale_fraction`. |
+| `races.hpp` | `explore(protocol, readers, writers)`: every interleaving of cache-aside, delete-first, set-on-write, leases and versioned tombstones; counts schedules that end stale. |
+| `hot_keys.hpp` | Consistent-hash `Ring`, `TTLLRU` near cache, `shard_loads` for baseline / L1 / hot-key replication. |
+| `policies.cpp`, `workloads.cpp`, `cache_sim.cpp`, `stampede.cpp`, `expiry.cpp`, `races.cpp`, `hot_keys.cpp` | The programs: each prints the tables of the header with the same name. |
+| `cache_check.cpp` | 42 checks in about a second: O(1) policies == naive references, invariants, Belady == exhaustive optimum, Mattson, FIFO's anomaly, cache-aside's race and lazy-only expiry (negative controls), Che, stampede formulas, race proofs, hot keys, expiry rates and storms. |
+| `cache_visual.cpp` | Terminal walkthrough: LRU and LFU after every access, S3-FIFO vs LRU under a scan, the stale-set race and its lease fix, a stampede in 50 ms buckets. |
+| `make_figures.cpp` → `images/` | The ten figures below, computed from the code (~5 s; `./run caching/make_figures stampede` redraws one). |
 
 ### Suggested order
 
 1. Read sections 1–4 (why caches work, where they live, read/write patterns, the hit-ratio
-   math). Run `python caching/workloads.py` (~1 s) to see how skewed Zipf traffic really is.
-2. Run `python caching/cache_visual.py` and press Enter through parts 1–3: LRU, LFU and
+   math). Run `./run caching/workloads` to see how skewed Zipf traffic really is.
+2. Run `./run caching/cache_visual` and press Enter through parts 1–3: LRU, LFU and
    S3-FIFO evolving access by access.
-3. Read sections 5–6 with `policies.py` open, top to bottom. Run `python caching/policies.py`
-   (instant) for the tiny demo trace.
-4. Read section 7 and run `python caching/cache_sim.py` (~30 s): hit-ratio tables for every
+3. Read sections 5–6 with `policies.hpp` open, top to bottom. Run `./run caching/policies`
+   for the tiny demo trace.
+4. Read section 7 and run `./run caching/cache_sim` (~2 s): hit-ratio tables for every
    policy, Che vs simulation, the value of a hit-ratio point, the cost table.
-5. Run `python caching/cache_check.py` (~10 s): every claim so far, checked.
-6. Read section 8, then run `python caching/races.py` (~3 s) and part 4 of the visual: the
-   stale-set race found by brute force, and fixed. Run `python caching/expiry.py` (~35 s) for
+5. Run `./run caching/cache_check` (~1 s): every claim so far, checked.
+6. Read section 8, then run `./run caching/races` and part 4 of the visual: the
+   stale-set race found by brute force, and fixed. Run `./run caching/expiry` (~1 s) for
    what a TTL really costs in memory and CPU.
-7. Read sections 9–10 and run `python caching/stampede.py` (~7 s): stampedes, XFetch,
+7. Read sections 9–10 and run `./run caching/stampede`: stampedes, XFetch,
    stale-while-revalidate, avalanches.
-8. Read sections 11–12 and run `python caching/hot_keys.py` (~6 s).
+8. Read sections 11–12 and run `./run caching/hot_keys`.
 9. Read the case studies (13) and the principal lens (14), then answer the interview
    questions (16) out loud and do at least three exercises (17).
 
-Run every script from the repo root. Everything is deterministic (seeded RNGs, simulated
-time), standard library only except `make_figures.py` (matplotlib + NumPy).
+Run everything from the repo root; `./run` builds a program first if it needs to. Everything is
+deterministic (seeded random numbers, simulated time) and uses only the C++ standard library and
+the small helpers in [`../common/`](../common/).
+
+**Symbols, for looking back.** Each one is explained where it first appears.
+
+| Symbol | Meaning |
+|---|---|
+| $N$, $r$, $\alpha$ | number of keys, popularity rank of a key (1 = most popular), Zipf skew |
+| $H(N,\alpha)$ | the sum of all Zipf weights, $1 + 1/2^\alpha + \dots + 1/N^\alpha$ |
+| $C$ | capacity of the cache, in keys |
+| $h$, $t_h$, $t_m$ | hit ratio, latency of a hit, latency of a miss |
+| $Q$ | requests per second, all keys together |
+| $R$, $W$ | reads and writes per second of one key |
+| $p_i$, $T$ | probability that a request is for key $i$; Che's characteristic time, in requests |
+| $E$, $k$, $hz$ | section 8: keys expiring per second, keys tested per sample (20), cycles per second (10) |
+| $\lambda$, $\delta$, $\beta$ | section 9: requests per second for one hot key, seconds to recompute it, XFetch's setting |
+| $E[\dots]$ | the average ("expected value") of a random quantity |
+| $e$, $\ln x$ | $e \approx 2.718$; $\ln x$ is the power that turns $e$ into $x$: $\ln 100 \approx 4.6$ because $e^{4.6} \approx 100$ |
 
 ---
 
@@ -84,15 +106,21 @@ Caches work because real access patterns have **locality**:
   don't.
 - **Popularity skew**: independently of time, a small set of keys gets most requests.
 
-The standard model of skew is **Zipf**: the key of popularity rank $r$ (out of $N$) is requested
-with probability
+The standard model of skew is **Zipf**. Sort the keys by popularity and give the first one the
+weight 1, the second 1/2, the third 1/3, and so on. With only three keys the weights add up to
+$1 + 1/2 + 1/3 = 11/6$, so the keys get 55%, 27% and 18% of the requests. A number $\alpha$ sets how
+steeply the weights fall: the key of rank $r$ gets $1/r^\alpha$, also written $r^{-\alpha}$ (the
+example has $\alpha = 1$). With $N$ keys, the key of rank $r$ is requested with probability
 
 ```math
 p(r) = \frac{r^{-\alpha}}{H(N,\alpha)}, \qquad H(N,\alpha) = \sum_{i=1}^{N} i^{-\alpha}
 ```
 
+$H(N,\alpha)$ is the sum of all the weights ($\sum_{i=1}^{N}$ says: add up the terms for
+$i = 1, 2, \dots, N$); dividing by it makes the probabilities add up to 1.
+
 Published traces of web, CDN, key-value and database traffic usually fit $\alpha$ between
-about 0.6 and 1.2. `workloads.py` computes the share of requests that the top keys receive
+about 0.6 and 1.2. `workloads.hpp` computes the share of requests that the top keys receive
 (this is also the best possible hit ratio of a cache that holds exactly those keys):
 
 | $\alpha$ | top 0.1% of keys | top 1% | top 10% | the single hottest key |
@@ -102,26 +130,33 @@ about 0.6 and 1.2. `workloads.py` computes the share of requests that the top ke
 | 1.0 | 42.9% | 61.9% | 81.0% | 8.27% |
 | 1.2 | 70.8% | 85.2% | 94.3% | 19.64% |
 
-*(N = 100,000 keys; `python caching/workloads.py`.)* At a billion keys the same function gives,
+*(N = 100,000 keys; `./run caching/workloads`.)* At a billion keys the same function gives,
 for $\alpha = 1.0$, 67.6% of requests to the top 0.1% (a million keys) and 78.4% to the top 1%.
 Three consequences to say out loud:
 
 1. **A cache of 1% of the data can absorb half the reads** when $\alpha \geq 1$, but only 15% at
    $\alpha = 0.6$. Measure your skew before you promise a hit ratio.
-2. **The tail is long.** For $\alpha < 1$, $H(N,\alpha)$ grows like $N^{1-\alpha}$: a fixed-size cache
-   gives *fewer* hits as the catalogue grows, with no code change.
+2. **The tail is long.** For $\alpha \le 1$ the sum $H(N,\alpha)$ never stops growing as keys are
+   added (like $N^{1-\alpha}$; like $\ln N$ at $\alpha = 1$), so a fixed-size cache gives *fewer*
+   hits as the catalogue grows, with no code change. At $\alpha = 1$ the top 1,000 keys get
+   $7.49 / 12.09$ = 62% of the requests among $10^5$ keys, but only $7.49 / 21.30$ = 35% among
+   $10^9$ (the three numbers are $H(N, 1)$ for $N = 10^3$, $10^5$ and $10^9$).
 3. **The head is dangerously hot.** At $\alpha = 1.2$ one key is 20% of all traffic, and one key
    lives on one shard (section 11).
 
-![Zipf popularity](images/zipf_popularity.png)
+![Zipf popularity](images/zipf_popularity.svg)
 
-**What to look at:** left, on log-log axes Zipf is a straight line of slope $-\alpha$; the
-curves cross because they are normalized (a steeper slope concentrates more mass on the head
-and starves the tail). Right, the best-case hit ratio of caching the top $k\%$ of keys, which
-is $H(k,\alpha)/H(N,\alpha)$: at the dotted 1% line the four curves span 15% to 85%. For
-$\alpha = 1$ the curve is a straight line on a log axis (each 10× more cache buys the same
-~19 points, because $H(k,1) \approx \ln k + 0.577$): this is the *diminishing returns* every
-cache sizing discussion runs into.
+**What to look at:** left, on log-log axes Zipf is a straight line of slope $-\alpha$, because
+$\log p(r) = -\alpha \log r$ plus a constant. The lines cross because each one adds up to 1: a
+steeper slope gives more to the head and starves the tail. Right, the best-case hit ratio of a cache
+that holds the $k$ most popular keys, which is $H(k,\alpha)/H(N,\alpha)$; the axis shows $k$ as a
+share of all $N$ keys. At the dotted 1% line the four curves span 15% to 85%.
+
+For $\alpha = 1$ the curve is a straight line on the log axis: each 10× more cache buys the same
+~19 points. The reason: $H(k,1) = 1 + 1/2 + \dots + 1/k$ is close to the area under the curve $1/x$
+from 1 to $k$, which is $\ln k$, and the leftover settles at 0.577 (Euler's constant), so
+$H(k,1) \approx \ln k + 0.577$. Ten times more keys add $\ln 10 = 2.30$ to the sum, and
+$2.30 / 12.09$ is 19%. This is the *diminishing returns* every cache sizing discussion runs into.
 
 **When locality is absent, caching doesn't help.** Uniformly random reads over a dataset much
 bigger than RAM (a full-table analytic scan, random reads of cold archival objects, a key space
@@ -156,9 +191,10 @@ flowchart LR
 Two rules connect the layers:
 
 - **Average memory access time** generalizes to any hierarchy. With hit ratios $h_1, h_2$ and
-  lookup costs $t_1, t_2, t_{db}$: $T = t_1 + (1-h_1)\,(t_2 + (1-h_2)\,t_{db})$. An L1 with
-  $h_1 = 0.5$ in front of an L2 with $h_2 = 0.9$ (on the L1's misses) and a 10 ms database sends
-  $0.5 \times 0.1 = 5\%$ of reads to the database.
+  lookup costs $t_1, t_2, t_{db}$ the average is $t_1 + (1-h_1) (t_2 + (1-h_2) t_{db})$: everybody
+  pays $t_1$, the share that missed the first cache also pays $t_2$, and so on. An L1 with
+  $h_1 = 0.5$ in front of an L2 with $h_2 = 0.9$ (on the L1's misses) sends $0.5 \times 0.1$ = 5% of
+  the reads to the database.
 - **Each layer filters the next one's traffic, and changes its shape.** The L2 behind an L1 sees
   only the L1's misses: the head of the Zipf curve is gone, so the L2's own hit ratio *drops*
   even though the system's improves. Don't panic when an L1 rollout makes the L2 dashboard look
@@ -187,7 +223,7 @@ order, and what happens if the process dies in between?"
 Why **delete** and not **update** on write? Because two concurrent writers can update the
 database in one order and the cache in the other, leaving the cache permanently wrong. A delete
 is idempotent and commutes with other deletes; the next reader refills from the database. The
-explorer in `races.py` measures it: with one reader and two writers, *set-on-write* ends stale
+explorer in `races.hpp` measures it: with one reader and two writers, *set-on-write* ends stale
 in 68 of 210 interleavings, *delete-on-write* in 24 of 210, and *delete-on-write with leases*
 in 0 (section 8). Delete has a cost too: the next read is a miss, so for a very hot key
 "delete" is a mini stampede, which is why leases and coalescing (section 9) come with it.
@@ -220,7 +256,8 @@ section 10); if a write-behind node dies, its unflushed writes are gone.
 incident? To answer you need to translate hit ratio into the two things that matter: user
 latency and backend load.
 
-**Latency.** With hit latency $t_h$ and miss latency $t_m$ (the miss also paid the lookup):
+**Latency.** A share $h$ of the requests hits and takes $t_h$; the rest, $1 - h$, misses and takes
+$t_m$ (the miss also paid the lookup). The average is
 
 ```math
 \bar{T} = h \cdot t_h + (1-h) \cdot t_m
@@ -230,7 +267,7 @@ With $t_h = 0.5$ ms and $t_m = 10.5$ ms: $h = 0.90$ gives $0.45 + 1.05 = 1.5$ ms
 $0.495 + 0.105 = 0.6$ ms. The check verifies the formula against 40,000 sampled requests
 (1.012 ms simulated vs 1.000 ms predicted at $h = 0.95$).
 
-**Backend load** is what actually pages you:
+**Backend load** is what actually pages you. With $Q$ requests per second:
 
 ```math
 \text{DB QPS} = Q \cdot (1 - h)
@@ -243,30 +280,40 @@ The database sees the **miss ratio**, so equal steps in hit ratio are *not* equa
 | 80% | 20,000 | 2.50 ms | 0.52 ms | 20.29 ms |
 | 90% | 10,000 | 1.50 ms | 0.47 ms | 17.64 ms |
 | 95% | 5,000 | 1.00 ms | 0.46 ms | 13.41 ms |
+| 98% | 2,000 | 0.70 ms | 0.45 ms | 9.97 ms |
 | 99% | 1,000 | 0.60 ms | 0.44 ms | 2.23 ms |
 | 99.5% | 500 | 0.55 ms | 0.44 ms | 1.66 ms |
 
-*(`python caching/cache_sim.py`; hit and miss latencies lognormal around 0.5 ms and +10 ms.)*
+*(`./run caching/cache_sim`.)* The **p50** and **p99** are *percentiles*: 50% and 99% of the
+requests are faster than that. The simulated latencies are random. A hit takes 0.5 ms on average
+and a miss 10 ms more, both *lognormal*: most are a little below the average and a few slow ones
+pull it up. That is why the p50 of a hit is not 0.5 ms but $0.5 \cdot e^{-0.125} = 0.44$ ms.
+
 So "the value of a hit-ratio point" depends on where you are: 90% → 91% removes 10% of the
 database load; 99% → 99.1% also removes 10%; 99% → 99.5% halves it. A drop from 99% to 98%
 **doubles** database QPS. That is an incident, even though "it's only one point".
 
-![Latency vs hit ratio](images/latency_vs_hit_ratio.png)
+![Latency vs hit ratio](images/latency_vs_hit_ratio.svg)
 
-**What to look at:** left, the x-axis is the *miss* ratio on a log scale. The p99 (green) stays
-around 10–25 ms until the miss ratio drops below 1%, then falls off a cliff to ~2 ms: as long as
-more than 1% of requests miss, the 99th percentile request *is* a miss. The mean and p50 barely
-move. If your SLO is on p99, a cache that improves the hit ratio from 90% to 98% buys you almost
-nothing on that SLO; going below a 1% miss rate buys everything. Right, database QPS falls by
-10× for each "nine" of hit ratio (10,000/s at 90%, 1,000/s at 99%, 100/s at 99.9%).
+**What to look at:** left, the x-axis is the *miss* ratio on a log scale. The p99 (green) comes
+down slowly, from 25 ms to 10 ms, and falls off a cliff to ~2 ms when the miss ratio drops below
+1%. As long as more than 1% of requests miss, the 99th percentile request *is* a miss. At 10%
+misses it is one of the slowest tenth of the misses (17.6 ms); at 2% it is a typical one, since
+half of the misses are slower (10.0 ms); below 1% it is a hit. The mean and p50 move far less. So if
+your SLO is on p99, going from 90% to 98% hits almost halves it, but it stays the latency of a
+miss; only a miss rate below 1% brings it down to about 2 ms. Right, database QPS falls by 10× for
+each "nine" of hit ratio (10,000/s at 90%, 1,000/s at 99%, 100/s at 99.9%).
 
-**Write ratio matters too.** With delete-on-write, every write turns the next read into a miss.
-If a key is read $R$ times and written $W$ times per unit time ($W < R$, writes spread between
-reads), $W$ of its reads miss, so its hit ratio is capped at $1 - W/R$ *whatever the cache size*
-(one write per ten reads caps it at 90%). Twitter's 2020 study of its production cache clusters (case study in section 13)
+**Write ratio matters too.** With delete-on-write, the first read after a write is a miss,
+*whatever the cache size*. Take a key that is read $R$ times and written $W$ times per second. If
+two writes never come in a row, every write costs one miss, and the best possible hit ratio is
+$1 - W/R$: one write per ten reads caps it at 90%. If reads and writes are mixed at random, some
+writes follow another write and cost nothing extra. A read then misses only when the event just
+before it was a write, which happens with chance $W/(R+W)$, so the cap is $R/(R+W)$. For one write
+per ten reads that is $10/11$ = 91%, almost the same; for one write per two reads it is $2/3$ = 67%
+instead of 50%. Twitter's 2020 study of its production cache clusters (case study in section 13)
 found write-heavy clusters to be far more common than the classic read-mostly assumption, which
 caps their hit ratio regardless of the eviction policy.
-
 
 ## 5. Eviction I: FIFO, LRU, CLOCK and LFU in O(1)
 
@@ -279,53 +326,55 @@ with a few bytes of metadata per key.
 touches nothing) and the baseline every other one is measured against.
 
 **LRU** evicts the least recently used key. The textbook O(1) structure is a hash map from key
-to a node of a doubly linked list ordered by recency. From `policies.py`:
+to a node of a doubly linked list ordered by recency. From `policies.hpp` (`index` is the hash map
+and holds the nodes themselves; its elements never move in memory, so the list can point at them):
 
-```python
-    def access(self, key):
-        node = self.index.get(key)
-        if node is not None:            # hit: unlink and relink at the head, O(1)
-            self._unlink(node)
-            self._push_front(node)
-            return True
-        if len(self.index) >= self.capacity:
-            victim = self.tail.prev      # the least recently used key
-            self._unlink(victim)
-            del self.index[victim.key]
-        node = _Node(key)
-        self._push_front(node)
-        self.index[key] = node
-        return False
+```cpp
+    bool access(Key key) override {
+        if (const auto it = index.find(key); it != index.end()) {
+            unlink(it->second);  // a hit makes the key the most recent one
+            push_front(it->second);
+            return true;
+        }
+        if (index.size() >= capacity) {
+            Node& victim = *tail_.prev;  // the least recently used key
+            unlink(victim);
+            index.erase(index.find(victim.key));
+        }
+        Node& node = index[key];
+        node.key = key;
+        push_front(node);
+        return false;
+    }
 ```
 
-The sentinels `head` and `tail` remove every special case. Cost per entry: two pointers plus the
-map slot, ~50–100 bytes per key in C (much more in Python). The hidden cost is **concurrency**:
-every *hit* rewrites the list, so a multi-threaded LRU needs a lock (or a striped/sharded design)
-on the read path. That is why production systems approximate it: memcached bumps an item in its
-LRU at most once per 60 seconds and uses a segmented LRU with background maintenance; Redis
-samples a handful of keys (`maxmemory-samples`, default 5) and evicts the least recently used of
-the sample.
+The sentinels `head_` and `tail_` remove every special case. Cost per entry: two pointers plus the
+map slot, ~50–100 bytes per key. The hidden cost is **concurrency**: every *hit* rewrites the list,
+so a multi-threaded LRU needs a lock (or a striped/sharded design) on the read path. That is why
+production systems approximate it: memcached bumps an item in its LRU at most once per 60 seconds
+and uses a segmented LRU with background maintenance; Redis samples a handful of keys
+(`maxmemory-samples`, default 5) and evicts the least recently used of the sample.
 
-**CLOCK** approximates LRU with one bit per slot: a hit only sets `ref[slot] = 1` (no lock, no
+**CLOCK** approximates LRU with one bit per slot: a hit only sets `used_[slot]` (no lock, no
 pointer surgery); on a miss the hand sweeps, clearing set bits (a second chance) and evicting the
-first slot whose bit is clear. The check proves it equivalent to "second-chance FIFO" on 150
-random traces, and below it lands within 1–2 points of LRU (slightly above on Zipf). Page caches
+first slot whose bit is clear. On 150 random traces the check finds it identical to "second-chance
+FIFO", and below it lands within 2 points of LRU (slightly above on Zipf). Page caches
 and database buffer pools use CLOCK variants for this reason: LRU quality at FIFO cost.
 
 **LFU** evicts the least *frequently* used key. The O(1) version (Shah, Mitra & Matani, 2010)
 keeps one ordered bucket per frequency and the minimum non-empty frequency:
 
-```python
-    def _bump(self, key):
-        f = self.index[key]
-        bucket = self.buckets[f]
-        del bucket[key]
-        if not bucket:
-            del self.buckets[f]
-            if self.min_freq == f:
-                self.min_freq = f + 1     # the key moved up, so the minimum moved up with it
-        self.index[key] = f + 1
-        self.buckets.setdefault(f + 1, OrderedDict())[key] = True
+```cpp
+    void bump(Key key) {
+        const i64 f = index[key]++;
+        KeyQueue& bucket = buckets.at(f);
+        bucket.erase(key);
+        if (bucket.empty()) {
+            buckets.erase(f);
+            if (min_freq == f) min_freq = f + 1;  // the key moved up, so the minimum moved up with it
+        }
+        buckets[f + 1][key] = true;
+    }
 ```
 
 A new key always enters bucket 1, so after a miss `min_freq = 1`, which is why no search is ever
@@ -333,14 +382,14 @@ needed. Under a *stationary* Zipf workload LFU is excellent: frequency is exactl
 signal. It has two classic failure modes, both visible in this folder:
 
 - **Stale popularity**: yesterday's hot key keeps its huge count and is never evicted (part 2 of
-  `cache_visual.py`); on the shifting-hot-set trace LFU scores 45.4% vs LRU's 58.5%. Fix: **aging**
+  `cache_visual.cpp`); on the shifting-hot-set trace LFU scores 45.4% vs LRU's 58.5%. Fix: **aging**
   (halve all counts periodically as W-TinyLFU does, or decay them with time as Redis LFU does).
 - **New keys can't compete**: a newcomer starts at 1 and is the first victim. Fix: decide
   admission on an *estimated* frequency that includes history from before it was cached (TinyLFU).
 
-The check compares the four O(1) implementations with naive O(n) references (lists, timestamps,
-`min()` over the whole cache) on 150 random traces each: identical hit/miss sequences and
-identical resident sets at every step.
+The check compares the four O(1) implementations with naive O(n) references (lists, timestamps, a
+search through the whole cache for the minimum) on 150 random traces each: identical hit/miss
+sequences and identical resident sets at every step.
 
 ## 6. Eviction II: ARC, W-TinyLFU, S3-FIFO and Belady's ceiling
 
@@ -348,38 +397,50 @@ identical resident sets at every step.
 larger than the cache; LFU fails when popularity shifts. Modern policies combine both signals and
 cheaply reject "one-hit wonders" (keys requested once, a large share of keys in most traces).
 
-**ARC** (Megiddo & Modha, FAST 2003) keeps two LRU lists of resident keys, `T1` (seen once
-recently) and `T2` (seen at least twice), plus two **ghost** lists `B1`, `B2` of recently evicted
-keys (keys only). The target size `p` of `T1` adapts: a hit in ghost `B1` means T1 was too
-small (`p` grows), a hit in `B2` means T2 was too small (`p` shrinks). A scan only ever enters
-`T1`; the frequently used keys sit in `T2` and survive. The check
-verifies ARC's invariants on 24,000 random accesses ($|T_1|+|T_2| \le c$, $|T_1|+|B_1| \le c$,
-total $\le 2c$, $0 \le p \le c$). ARC was patented by IBM, which historically kept it out of some
-open-source projects (PostgreSQL 8.0 shipped ARC, swapped it for 2Q in 8.0.2 over the patent,
-and moved to a CLOCK sweep in 8.1 to cut lock contention); ZFS's ARC is the best-known deployment.
+**ARC** (Megiddo & Modha, FAST 2003) keeps two LRU lists of resident keys, T1 (seen once recently)
+and T2 (seen at least twice), plus two **ghost** lists B1, B2 of recently evicted keys (keys only);
+in the code they are `t1`, `t2`, `b1` and `b2`. The target size `p` of T1 adapts: a hit in ghost B1
+means T1 was too small (`p` grows), a hit in B2 means T2 was too small (`p` shrinks). A scan only
+ever enters T1; the frequently used keys sit in T2 and survive. The check verifies ARC's invariants
+on 24,000 random accesses: with $c$ the capacity and $\lvert T_1 \rvert$ the number of keys in T1,
+$\lvert T_1 \rvert + \lvert T_2 \rvert \le c$, $\lvert T_1 \rvert + \lvert B_1 \rvert \le c$, all
+four lists together $\le 2c$, and $0 \le p \le c$. ARC was patented by IBM, which historically kept
+it out of some open-source projects (PostgreSQL 8.0 shipped ARC, swapped it for 2Q in 8.0.2 over the
+patent, and moved to a CLOCK sweep in 8.1 to cut lock contention); ZFS's ARC is the best-known
+deployment.
 
 **W-TinyLFU** (Einziger, Friedman & Manes, ACM TOS 2017; the policy inside Java's Caffeine
 library) splits the cache into a 1% **window LRU** and a 99% **main segmented LRU** (20%
 probation + 80% protected), and puts an **admission filter** between them. Every access is
-counted in a count-min sketch (4-bit counters, halved every $10 \times$ capacity accesses). A key
-pushed out of the window is admitted to main only if it is more popular than main's victim:
+counted in a count-min sketch: a few rows of small counters; a key adds 1 to one counter per row,
+and the smallest of its counters is the estimate. The counters have 4 bits. When the sketch has
+counted $10 \times$ capacity accesses it halves every counter and also its count of accesses, so
+from then on this happens every $5 \times$ capacity accesses. A key pushed out of the window is
+admitted to main only if it is more popular than main's victim:
 
-```python
-    def _admit(self, candidate):
-        ...
-        source = self.probation if self.probation else self.protected
-        victim = next(iter(source))
-        if self.sketch.estimate(candidate) > self.sketch.estimate(victim):
-            del source[victim]            # the newcomer has earned its place
-            ...
-        else:
-            self.rejected += 1            # one-hit wonder: dropped, main untouched
+```cpp
+    void admit(Key candidate) {
+        // ... while main has room, every candidate gets in
+        KeyQueue& source = probation_.empty() ? protected_ : probation_;
+        const Key victim = source.front().first;
+        if (sketch_.estimate(candidate) > sketch_.estimate(victim)) {
+            source.erase(victim);  // the newcomer has earned its place
+            index.erase(victim);
+            add_to_probation(candidate);
+            ++admitted;
+        } else {
+            ++rejected;  // one-hit wonder: dropped, main untouched
+        }
+    }
 ```
 
 The sketch costs a few bytes per cached key instead of a counter per *ever-seen* key, and the
-halving gives aging for free. The check confirms the sketch's two properties on 20,000 Zipf
-events: it never undercounts (0 of 2,361 keys), and every key is within the $\frac{e}{w}N$
-error bound (100.0%; the bound is 212 counts for $w = 256$).
+halving gives aging for free. The check confirms the sketch's two properties on 20,000 Zipf events.
+It never undercounts (0 of 2,361 keys), because keys that share a counter can only add to it. And
+the error stays below $\frac{e}{w} N$, where $e \approx 2.718$, $w$ is the number of counters per
+row and $N$ the number of events: $2.718 / 256 \cdot 20{,}000 = 212$ counts here. The theory allows
+exceptions: with $d$ rows, a key breaks this bound with a chance of at most $e^{-d}$, 1.8% for our 4
+rows. In the check none does.
 
 **S3-FIFO** (Yang et al., SOSP 2023) uses only FIFO queues: small S (10%), main M (90%) and a
 ghost G (keys only, as many as M holds). Every key has a 2-bit counter (capped at 3) that a hit
@@ -387,18 +448,24 @@ bumps. New keys enter S; when S needs room its oldest key moves to M if it was *
 in S, otherwise it is evicted and remembered in G; a miss found in G goes straight to M; M is a
 FIFO that re-inserts a key whose counter is positive, decrementing it (*lazy promotion*). The
 insight is **quick demotion**: most newcomers are one-hit wonders, so evict them early; and a hit
-only bumps a counter, so reads need no lock. `S3FIFO(promote_hits=2)` follows the authors'
-description; `promote_hits=1` is the more permissive variant some write-ups describe, and on these
+only bumps a counter, so reads need no lock. The default `promote_hits = 2` follows the authors'
+description; `promote_hits = 1` is the more permissive variant some write-ups describe, and on these
 traces it differs by under a point except on the loop, where it scores 75.1% instead of 82.1%.
-Part 3 of `cache_visual.py` shows an 8-key scan dying in S while keys 1–3, each used three times,
+Part 3 of `cache_visual.cpp` shows an 8-key scan dying in S while keys 1–3, each used three times,
 survive in M; an LRU of the same size loses all three.
 
-**Belady's MIN** (1966) evicts the key used farthest in the future. No real cache can run it,
-but it is the **ceiling**: the check proves it optimal by exhaustive search on 200 small traces
-and never beaten by the seven online policies on 40 larger ones. The gap to Belady is the most a
-smarter policy could still win; beyond it you need memory.
+**Belady's MIN** (1966) evicts the key used farthest in the future. No real cache can run it, but it
+is the **ceiling**. The check confirms that on 200 small traces by trying every possible eviction,
+and none of the seven online policies beats it on 40 larger ones. Why it holds for every trace is a
+swap argument. Take any schedule that at some point evicts $x$ although another resident key $y$ is
+needed later than $x$. Evict $y$ instead, then copy the old schedule with $x$ in the place where it
+kept $y$. Until $x$ is needed, both hit and miss alike. Then the old schedule has to fetch $x$. The
+new one still has it (unless the old one had dropped $y$ in the meantime; then both caches are the
+same anyway), and the fetch it saves pays for bringing $y$ back. So a swap never adds a miss, and
+enough swaps turn any schedule into Belady's. The gap to Belady is the most a smarter policy could
+still win; beyond it you need memory.
 
-Results from `python caching/cache_sim.py` (10,000 keys, 60,000 requests, hit ratio over the
+Results from `./run caching/cache_sim` (10,000 keys, 60,000 requests, hit ratio over the
 warm second half; the full tables have seven sizes per $\alpha$):
 
 | Workload, cache size | FIFO | LRU | CLOCK | LFU | ARC | W-TinyLFU | S3-FIFO | Belady |
@@ -411,29 +478,30 @@ warm second half; the full tables have seven sizes per $\alpha$):
 | Loop over 1,100 keys, C = 1,000 | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 86.5% | 82.1% | 90.9% |
 | Shifting hot set (4 phases), C = 500 | 54.0% | 58.5% | 59.5% | 45.4% | 63.0% | 60.7% | 62.1% | 73.1% |
 
-![Hit ratio vs cache size](images/hit_ratio_curves.png)
+![Hit ratio vs cache size](images/hit_ratio_curves.svg)
 
-**What to look at:** two clusters. The recency-only policies (FIFO, LRU, CLOCK) sit together at
-the bottom; the frequency-aware ones (LFU, ARC, W-TinyLFU, S3-FIFO) sit together up to ~14 points
-higher; Belady (dashed) is another 3–14 points above them. The gap is widest for small caches
-and low skew: at $\alpha = 0.8$ and 0.1% of keys, LRU gets 2.9% and W-TinyLFU 10.5%, a 3.6×
-difference in hits. At 20% of the keys and $\alpha = 1.2$ every online policy is within 4 points: with
-enough memory and enough skew, the policy matters much less than the size. In hit-ratio terms
-the gap looks small; in miss terms (what the database sees) 76.6% → 80.5% is 23.4% → 19.5% misses,
-17% less database load for zero extra RAM.
+**What to look at:** two clusters. The recency-only policies (FIFO, LRU, CLOCK) sit together at the
+bottom; the frequency-aware ones (LFU, ARC, W-TinyLFU, S3-FIFO) sit together up to ~14 points
+higher; Belady (dashed) is another 3–14 points above them. The gap is widest for small caches and
+low skew: at $\alpha = 0.8$ and 0.1% of keys, LRU gets 2.9% and W-TinyLFU 10.5%, a 3.6× difference
+in hits. At 20% of the keys and $\alpha = 1.2$ every online policy is within 4 points: with enough
+memory and enough skew, the policy matters much less than the size. In hit-ratio terms the gap looks
+small; in miss terms (what the database sees) 76.6% → 80.5% is 23.4% → 19.5% misses, 17% less
+database load for zero extra RAM.
 
-![Scan, loop and shifting popularity](images/scan_and_shift.png)
+![Scan, loop and shifting popularity](images/scan_and_shift.svg)
 
-**What to look at:** left, the scan-polluted trace (a 1,000-key one-time scan every 2,000
-requests) costs LRU ~8 points against the scan-resistant policies. The loop of 1,100 keys in a
-1,000-entry cache is LRU's worst case: each key is evicted just before it is needed, so every
-recency-based policy (and ARC and in-cache LFU) scores exactly 0%, while W-TinyLFU's admission
-filter keeps most of the loop resident (86.5%, Belady 90.9%), and S3-FIFO's ghost queue sends
-returning loop keys straight to M (82.1%). Right, hit ratio per 1,500 requests
-on the shifting-hot-set trace: at every phase change (dotted) all policies dip, but LFU (brown)
-never recovers, because the previous phases' winners hold counts the new hot keys can't beat;
-it ends ~25 points below the others. ARC and S3-FIFO adapt fastest here; W-TinyLFU recovers once
-its sketch halves.
+**What to look at:** left, the scan-polluted trace (a 1,000-key one-time scan every 2,000 requests)
+costs LRU ~8 points against the scan-resistant policies. The loop of 1,100 keys in a 1,000-entry
+cache is LRU's worst case: each key is evicted just before it is needed, so every recency-based
+policy (and ARC and in-cache LFU) scores exactly 0%, while W-TinyLFU's admission filter keeps most
+of the loop resident (86.5%, Belady 90.9%), and S3-FIFO's ghost queue sends returning loop keys
+straight to M (82.1%). On a loop of $n$ keys no policy can exceed $(C-1)/(n-1)$, here $999/1{,}099$
+= 90.9%: one slot is always taken by the key just used, and only the other $C - 1$ can hold keys
+until their next turn. Right, hit ratio per 1,500 requests on the shifting-hot-set trace: at every
+phase change (dotted) all policies dip, but LFU (brown) never recovers, because the previous phases'
+winners hold counts the new hot keys can't beat; it ends ~25 points below the others. ARC and
+S3-FIFO adapt fastest here; W-TinyLFU recovers once its sketch halves.
 
 **How to choose, in practice:** LRU (or CLOCK) for small caches with recency-driven traffic;
 W-TinyLFU or S3-FIFO when you control the cache library and want the best general-purpose hit
@@ -454,19 +522,24 @@ simulate each size** (`hit_ratio(name, capacity, trace)`, one replay per size), 
 property**: at every moment an LRU of size $C$ holds a subset of what an LRU of size $C+1$
 holds (the check verifies it at every step of 40 traces for $C = 1..15$). So each access has a
 **stack distance** $d$ (its depth in the recency stack, i.e. the number of distinct keys touched
-since its previous access, plus one), and an LRU of size $C$ hits exactly when $d \le C$. One
-pass computes all the distances, and the whole curve is their CDF. `stack_distances` uses a
-Fenwick tree over "position of each key's latest access" to count distinct keys in between in
-O(log n):
+since its previous access, plus one), and an LRU of size $C$ hits exactly when $d \le C$. In the
+trace `a b c a b` the second `a` has distance 3 (`b` and `c` came in between), and so has the second
+`b`: an LRU of size 3 hits both, one of size 2 hits neither. One pass computes all the distances,
+and the hit ratio at size $C$ is the share of accesses whose distance is at most $C$ (a curve called
+the CDF, the cumulative distribution, of the distances). `stack_distances` uses a Fenwick tree over
+"is this position the latest access of its key?" to count the distinct keys in between in O(log n):
 
-```python
-        prev = last.get(key)
-        if prev is None:
-            out.append(None)                                      # cold miss
-        else:
-            out.append(tree.prefix(i) - tree.prefix(prev + 1) + 1)  # distinct keys since prev
-            tree.add(prev, -1)
-        tree.add(i, 1)
+```cpp
+        const auto [it, first_time] = last.try_emplace(trace[i], i);
+        if (first_time) {
+            out.push_back(std::nullopt);  // cold miss
+        } else {
+            const i64 prev = it->second;
+            out.push_back(latest.prefix(i) - latest.prefix(prev + 1) + 1);  // distinct keys since prev
+            latest.add(prev, -1);
+            it->second = i;
+        }
+        latest.add(i, 1);
 ```
 
 The check confirms the one-pass curve equals six separate simulations exactly (e.g. $C = 100$:
@@ -478,16 +551,23 @@ reproduces **Belady's anomaly** on the classic trace `1 2 3 4 1 2 5 1 2 3 4 5`: 
 frames has 9 misses, with 4 frames **10**; LRU goes 10 → 8. More memory, more misses. For
 non-stack policies you must simulate each size.
 
-**3. Che's approximation: a formula, no trace.** Under independent requests, LRU behaves as if
-every key stayed exactly $T$ seconds (requests) after its last access, where the
-**characteristic time** $T$ fills the cache:
+**3. Che's approximation: a formula, no trace.** Under independent requests, LRU behaves as if every
+key stayed in the cache for exactly $T$ requests after its last access. This **characteristic time**
+$T$ follows from the size. A request is for key $i$ with probability $p_i$, so the chance that key
+$i$ is requested at least once within $T$ requests is $1 - e^{-p_i T}$ (a key that gets one request
+in 1,000, watched for 1,000 requests: $1 - e^{-1}$ = 63%). Add these chances up over all keys and
+you have the expected number of *different* keys within $T$, which must fill the cache. And a
+request hits if its key was also requested within the last $T$, so the hit ratio is the same chance,
+averaged over the keys with their probabilities $p_i$:
 
 ```math
 \sum_{i=1}^{N} \left(1 - e^{-p_i T}\right) = C, \qquad h_{\text{LRU}} = \sum_{i=1}^{N} p_i \left(1 - e^{-p_i T}\right)
 ```
 
-`che_lru_hit_ratio` solves for $T$ by bisection. Against the simulated LRU (10,000 keys,
-$\alpha = 0.8$, 200,000 requests) it is accurate to a fraction of a point at every size:
+`che_time` solves the first equation by *bisection*: the left side only grows with $T$, so start
+with an interval that must contain $T$ and halve it 60 times. `che_lru_hit_ratio` then evaluates the
+second. Against the simulated LRU (10,000 keys, $\alpha = 0.8$, 200,000 requests) it is accurate to
+a fraction of a point at every size:
 
 | Cache size | simulated LRU | Che | ideal (top-C pinned) |
 |---|---|---|---|
@@ -498,11 +578,11 @@ $\alpha = 0.8$, 200,000 requests) it is accurate to a fraction of a point at eve
 | 2,000 (20%) | 56.87% | 56.77% | 67.98% |
 
 With `zipf_buckets` (keys of similar popularity grouped into 2,000 log-spaced buckets) the same
-formula handles a billion keys in milliseconds; the check confirms bucketing changes the answer
-by 0.001%. That is how the cost model of section 12 gets LRU hit ratios for a $10^9$-object
-catalogue without a $10^9$-entry trace.
+formula handles a billion keys in milliseconds; the check confirms that bucketing changes the answer
+by at most 0.001 percentage points. That is how the cost model of section 12 gets LRU hit ratios for
+a $10^9$-object catalogue without a $10^9$-entry trace.
 
-![LRU, Che and the ideal](images/lru_che.png)
+![LRU, Che and the ideal](images/lru_che.svg)
 
 **What to look at:** the dots (simulated LRU, all from one Mattson pass) sit exactly on Che's
 curve. The dashed green line is the frequency ideal, pinning the top $C$ keys. The vertical gap
@@ -535,9 +615,11 @@ skip them; Facebook's mcsqueal); *versioned keys* (`user:42:v7`, `app.3f9c2.js`:
 just stop referencing the old version); *leases or versioned sets* (the cache rejects fills that
 started before the last invalidation).
 
-**The stale-set race.** `races.py` enumerates every interleaving of readers (`get`, `db.read`,
+**The stale-set race.** `races.hpp` enumerates every interleaving of readers (`get`, `db.read`,
 `set`) and writers (`db.write`, `delete`) and counts the schedules that leave the cache holding a
-value different from the database after everyone finished (stale until the TTL):
+value different from the database after everyone finished (stale until the TTL). One reader (3
+steps) and one writer (2 steps) can interleave in $5! / (3! \cdot 2!) = 10$ ways: all orders of 5
+steps, divided by the orders within each process, which are fixed.
 
 | Protocol | 1 reader + 1 writer | 2R + 1W | 1R + 2W | 2R + 2W |
 |---|---|---|---|---|
@@ -574,18 +656,20 @@ the sleep.
 
 **Leases** (Facebook, NSDI 2013) close it at the cache. A miss hands the reader a lease token; a
 delete invalidates outstanding leases; a `set` is accepted only with a still-valid token. From
-`races.py`:
+`races.hpp` (`w` is the shared world, `me` the reader's private variables):
 
-```python
-        if protocol == "lease":
-            if me["token"] is not None and w.lease == me["token"]:
-                w.cache["k"], w.lease = (v, ver), None          # fill accepted
-            else:
-                ...                                              # REJECTED: a delete intervened
+```cpp
+        if (protocol == Protocol::Lease) {
+            const bool valid = me.token && w.lease == me.token;
+            if (valid) {
+                w.cached = {me.value, me.version};
+                w.lease.reset();
+            }  // else a delete intervened: the value may be old, so the cache refuses it
+            ...
 ```
 
 In the bad schedule the delete kills lease 1, so the late `set(v0)` is rejected (part 4 of
-`cache_visual.py`). The token doubles as herd protection: Facebook issues a lease per key at most
+`cache_visual.cpp`). The token doubles as herd protection: Facebook issues a lease per key at most
 once every 10 seconds; other missing readers wait briefly and retry (section 9).
 
 **Versioned tombstones** close it without tokens: values carry the row version (or commit LSN),
@@ -620,31 +704,53 @@ expired (Redis 6 and later; the older documentation describes a 25% rule), but n
 25% of the 100 ms period. When that budget runs out, or the estimated stale share is high, it also
 runs 1 ms fast cycles from the event loop, at most every 2 ms (`expire.c`; raising
 `active-expire-effort` from 1 toward 10 tests more keys, allows more time and accepts fewer stale
-keys). `expiry.py` simulates that loop, sampling at random where Redis 6+ walks the table with a
+keys). `expiry.hpp` simulates that loop, sampling at random where Redis 6+ walks the table with a
 cursor (the hedge below the table says what that changes), at 1 µs per tested key (an assumption):
 
-```python
-# expiry.py, ExpiringStore.active_cycle (abridged)
-for _ in range(min(self.k, len(self.keys))):     # test 20 keys that have a TTL
-    key = self.keys[self.rng.randrange(len(self.keys))]
-    if self.expire_at[key] <= now:
-        self._remove(key)
-...
-if used >= budget:
-    self.timelimit_exit = True; break            # out of time: fast cycles will follow
-if expired <= self.threshold * sampled:
-    break                                        # <= 10% of this sample was stale: stop
+```cpp
+// expiry.hpp, ExpiringStore::active_cycle (abridged)
+for (int i = 0; i < tested; ++i) {  // test 20 random keys that have a TTL
+    const auto slot = static_cast<std::size_t>(rng_.below(static_cast<i64>(items_.size())));
+    used += config.us_per_key;
+    if (items_[slot].expires <= now) {
+        remove(slot);
+        ++expired;
+    }
+}
+if (used >= budget) {
+    ran_out_of_time = true;
+    break;  // resume in the next cycle; fast cycles will follow
+}
+if (expired <= config.stale_threshold * tested) break;  // few enough stale keys in this sample
 ```
 
-**The numbers** (`python caching/expiry.py`; reads touch only the newest 1,000 keys, so old keys
+**How many dead keys stay behind.** Let $N$ keys have a TTL, $S$ of them already expired (*stale*),
+and let $E$ more expire every second. The sampler tests $k = 20$ keys $hz = 10$ times a second. Each
+of these 200 tests finds a stale key with chance $S/N$. In balance it finds as many per second as
+expire:
+
+```math
+hz \cdot k \cdot \frac{S}{N} = E, \qquad \text{so} \qquad \frac{S}{N} = \frac{E}{hz \cdot k}
+```
+
+With 5 expiries per second that is 5/200 = 2.5% of the keys. It holds while the stale share stays
+below the 10% that makes a cycle repeat.
+
+**The numbers** (`./run caching/expiry`; reads touch only the newest 1,000 keys, so old keys
 are never read again):
 
 | Scenario | Expired but resident | CPU spent expiring | Why |
 |---|---|---|---|
-| 5 keys/s expire, ~5,125 keys | 2.47% (formula 2.50%) | negligible | each stale key is found at rate $hz \cdot k / N$, so stale $= E / (hz \cdot k)$; a never-read key lingers ~$N / 200$ = 26 s |
-| 2,000 keys/s, slow cycle only | 30.7% | 0.65% | a cycle stops at the first sample with ≤ 2 of 20 expired; that balances $E/hz = 200$ deletions per cycle only at ~31% stale |
-| 2,000 keys/s, slow + fast cycles | 14.4% | 1.38% | CPU $\approx E \cdot c / \text{stale} = 2{,}000 \times 1\,\mu s / 0.144$ |
+| 5 keys/s expire, ~5,125 keys | 2.47% (formula 2.50%) | negligible | the balance above; 200 tests per second reach a given key once in $N / 200$ = 26 s on average, so that is how long a never-read key lingers |
+| 2,000 keys/s, slow cycle only | 30.7% | 0.65% | a cycle stops at the first sample with ≤ 2 of 20 expired, and it has to delete $E/hz = 200$ keys: that needs ~31% stale (next paragraph) |
+| 2,000 keys/s, slow + fast cycles | 14.4% | 1.38% | only the stale share of the tests deletes a key, so CPU ≈ $E$ × cost per test / stale share = 2,000 × 1 µs / 0.144 |
 | 2,000 keys/s, lazy only | 80% after 300 s and rising | 0 | 598,200 keys resident for ~120,000 live ones |
+
+**Where the 31% comes from.** With a stale share $s$, a sample of 20 deletes $20 s$ keys on average,
+and it is the last one of the cycle with chance $P$ = Pr(at most 2 of 20 are expired). So a cycle
+takes $1/P$ samples on average and deletes $20 s / P$ keys. At $s = 0.307$ the chance $P$ is 0.0307:
+33 samples of 6 keys, the 200 that expire every 100 ms. With fewer stale keys the cycles stop
+earlier and delete less than that, so the share climbs back to 31%.
 
 So **budget 10–20% of TTL'd memory for keys that are already dead** at high expiry rates, and do
 not size a cache from "live keys × value size". Replicas do not expire keys on their own: they
@@ -653,11 +759,12 @@ wait for the primary's `DEL`, so their memory follows the primary's sampler.
 **Hedge: Redis samples with a cursor, not at random.** Since Redis 6 the active cycle walks the
 expires table incrementally with a cursor, visiting every key once per pass of about
 $N / (hz \cdot k)$ seconds. At low rates an expired key therefore waits for the cursor to reach it,
-about half a pass on average and at most about one, instead of the random sampler's geometric
-wait with mean $N / (hz \cdot k)$. Expect a stale fraction nearer $E / (2 \cdot hz \cdot k)$
-(~1.25% in the first row, not 2.50%) and a never-read key gone within ~$N/200$ s. The 2,000 keys/s
-rows are set by the stop rule and the CPU budget, not by how keys are picked, so treat them as the
-order of magnitude.
+about half a pass on average and at most about one. The random sampler can miss the same key again
+and again, like rolling a die until a six comes up: a chance of 1 in 6 per roll takes 6 rolls on
+average, and a chance of 1 in $N$ per test takes $N$ tests, which is a whole pass. With the cursor,
+expect a stale fraction nearer $E / (2 \cdot hz \cdot k)$ (~1.25% in the first row, not 2.50%) and a
+never-read key gone within about $N/200$ s. The 2,000 keys/s rows are set by the stop rule and the
+CPU budget, not by how keys are picked, so treat them as the order of magnitude.
 
 **Expiry storms.** Write 500,000 keys with the same 60 s TTL (a warm-up, a batch import, a
 synchronized refresh) and at t = 60 s the slow cycle runs into its 25 ms budget 9 times in a row,
@@ -668,7 +775,7 @@ section 10, TTL jitter, for the same reason. (Memcached reclaims expired items l
 background LRU crawler; Segcache groups items by TTL so expired data is dropped a segment at a
 time.)
 
-![Lazy and active expiry](images/expiry.png)
+![Lazy and active expiry](images/expiry.svg)
 
 **What to look at:** left, the resident share of expired keys: lazy-only (red) climbs toward 80%
 and keeps going because nobody reads old keys; the slow cycle alone (orange) flattens at ~31%;
@@ -682,83 +789,102 @@ around 10 ms.
 **The problem.** A key that serves $\lambda$ requests per second expires. Recomputing it takes
 $\delta$ seconds (a slow query, a fan-out, a model call). Every request that arrives during those
 $\delta$ seconds also misses and also recomputes. The number of identical backend queries per
-expiry is
+expiry is, on average (that is what $E[\dots]$ means), the first miss plus everyone who arrives
+during the recompute:
 
 ```math
 E[\text{calls per expiry}] = 1 + \lambda \delta
 ```
 
-At $\lambda = 2{,}000$ req/s and $\delta = 200$ ms that is **401 copies of the same query at the same
-instant**, and if those queries slow the database down, $\delta$ grows and the herd grows with it.
-`stampede.py` simulates it with seeded Poisson arrivals on simulated time. Over three seeds the
-check measures 399 calls per expiry against the formula's 401.
+At $\lambda = 2{,}000$ req/s and $\delta = 200$ ms that is **401 copies of the same query within
+200 ms**, and if those queries slow the database down, $\delta$ grows and the herd grows with it.
+`stampede.hpp` simulates it on simulated time with seeded *Poisson* arrivals: requests that come
+independently of each other at a steady average rate. Over three seeds the check measures 399 calls
+per expiry against the formula's 401.
 
-**Four protections** (`python caching/stampede.py`: one key, 2,000 req/s, TTL 5 s, recompute
-200 ms, 30 s simulated):
+**Three protections, and none for comparison** (`./run caching/stampede`: one key, 2,000 req/s,
+TTL 5 s, recompute 200 ms, 30 s simulated):
 
 | Strategy | Backend calls | Refresh episodes | Calls per episode | Clients that waited | p99 wait | Stale responses |
 |---|---|---|---|---|---|---|
 | none | 2,038 | 5 | 407.6 | 2,038 | 200 ms | 0 |
 | singleflight | 5 | 5 | 1.0 | 2,166 | 142 ms | 0 |
-| XFetch ($\beta = 1$) | 27 | 7 | 3.9\* | 27 | 0 ms | 0 |
+| XFetch ($\beta = 1$) | 27 | 7 | 3.9 † | 27 | 0 ms | 0 |
 | stale-while-revalidate | 5 | 5 | 1.0 | **0** | 0 ms | 2,166 |
 
-\* Only 7 refresh episodes in 30 s, so 3.9 is noisy; over 300 s `stampede.py` measures 2.77
+† Only 7 refresh episodes in 30 s, so 3.9 is noisy; over 300 s the same program measures 2.77
 calls per episode (74 episodes), against the derived $e^{1/\beta} = 2.72$ below.
 
-**Singleflight / request coalescing.** The first miss starts the query; concurrent misses wait
-on the same in-flight result (Go's `singleflight`, a "promise cache"). The check proves exactly
-one backend call per key per expiry and a maximum wait of $\delta$. The price: everyone arriving
-during the recompute waits (2,166 clients, 3.6% of requests, hence the 142 ms p99). And it is
-**per process**: 500 app servers still send up to 500 queries. Fleet-wide coalescing needs the
-cache to arbitrate (memcache leases) or a short distributed lock (`SET k:lock NX PX 5000`) with
-its own failure modes (see fencing in [`../consensus/`](../consensus/)).
+**Singleflight / request coalescing.** The first miss starts the query; concurrent misses wait on
+the same in-flight result (Go's `singleflight`, a "promise cache"). The check finds exactly one
+backend call per key per expiry and a maximum wait of $\delta$. The price: everyone arriving during
+the recompute waits: 2,166 clients, 3.6% of the requests. They arrive at any moment of the 200 ms,
+so their waits are spread evenly between 0 and 200 ms. The slowest 1% of all requests are the
+slowest 28% of these waiters, so the p99 wait is about $200 \cdot 0.72 = 144$ ms (measured 142). And
+it is **per process**: 500 app servers still send up to 500 queries. Fleet-wide coalescing needs the
+cache to arbitrate (memcache leases) or a short distributed lock (`SET k:lock NX PX 5000`) with its
+own failure modes (see fencing in [`../consensus/`](../consensus/)).
 
 **XFetch: probabilistic early expiration** (Vattani, Chierichetti & Lowenstein, VLDB 2015). Each
 request on a still-valid key recomputes early with a probability that rises as expiry approaches:
 
-```python
-                gap = e.expiry - now
-                if -e.delta * beta * math.log(1.0 - rng.random()) >= gap:
-                    res.waits.append(start_call(key, now, "early") - now)   # refresh before expiry
+```cpp
+                const double gap = k.expiry - now;
+                if (!fresh) answered = start_call(key, now, Reason::Miss);
+                else if (-k.delta * s.beta * std::log(1.0 - rng.random()) >= gap)
+                    answered = start_call(key, now, Reason::Early);  // refresh before expiry
 ```
 
-A request at time-to-expiry $g$ triggers with probability $e^{-g/(\delta\beta)}$. Triggers therefore
-form a Poisson process of intensity $\lambda e^{-g/(\delta\beta)}$, and the gap $G$ at the first one
-is Gumbel-distributed:
+*What chance does that line give?* For a random number $u$, uniform between 0 and 1,
+$-\delta\beta \ln u \ge g$ means $u \le e^{-g/(\delta\beta)}$, and a uniform number is that small
+with exactly this probability. So a request that comes $g$ seconds before expiry triggers a
+recompute with probability $e^{-g/(\delta\beta)}$: with $\delta\beta = 0.2$ s that is 0.7% at one
+second and 37% at 0.2 seconds.
+
+*When does the first one trigger?* With $\lambda$ requests per second, triggers come at a rate of
+$\lambda e^{-g/(\delta\beta)}$ per second. The average number of triggers up to the moment when $g$
+seconds are left is the area under that rate, $\lambda\delta\beta e^{-g/(\delta\beta)}$, and a
+Poisson count with average $m$ is zero with probability $e^{-m}$. So the gap $G$ that is left at the
+first trigger is $g$ or less with probability $\exp(-\lambda\delta\beta e^{-g/(\delta\beta)})$. This
+is the *Gumbel* distribution, and its average is known ($\gamma$ is Euler's constant of section 1):
 
 ```math
-E[G] = \delta\beta\,\big(\ln(\lambda\delta\beta) + \gamma\big), \qquad \gamma \approx 0.5772
+E[G] = \delta\beta \left(\ln(\lambda\delta\beta) + \gamma\right), \qquad \gamma \approx 0.5772
 ```
 
-For $\lambda = 500$, $\delta = 0.2$ s, $\beta = 1$: $E[G] = 0.2\,(\ln 100 + 0.577) = 1.04$ s before expiry; the
-check measures 1.02 s over 235 refreshes. Requests that arrive *while* the first early
-recomputation runs can trigger too; integrating the intensity over that window gives
-$e^{1/\beta} - 1$ extra calls on average, so
+For $\lambda = 500$, $\delta = 0.2$ s, $\beta = 1$: $E[G] = 0.2 (\ln 100 + 0.577) = 1.04$ s before
+expiry; the check measures 1.02 s over 235 refreshes.
+
+*How many calls per refresh?* Requests that arrive while the first early recomputation runs can
+trigger too. On average that is the area under the same rate while the gap shrinks from $G$ to
+$G - \delta$: $X (e^{1/\beta} - 1)$ with $X = \lambda\delta\beta e^{-G/(\delta\beta)}$. By the
+formula for $G$, $X$ exceeds $x$ with probability $e^{-x}$, and such a number is 1 on average. So
+the first call brings $e^{1/\beta} - 1$ others with it, and
 
 ```math
 E[\text{calls per refresh}] = e^{1/\beta}
 ```
 
-which is 2.72 at $\beta = 1$ (measured 2.62) and 1.65 at $\beta = 2$. The key never actually
-expires under load (0 blocking misses in the check) and no coordination is needed. Larger $\beta$
-refreshes earlier with fewer duplicates. The failure mode is low traffic: at $\lambda\delta\beta \ll 1$
-nobody triggers early and you get a plain miss.
+which is 2.72 at $\beta = 1$ (measured 2.62) and 1.65 at $\beta = 2$. The key never actually expires
+under load (0 blocking misses in the check) and no coordination is needed. Larger $\beta$ refreshes
+earlier with fewer duplicates. The failure mode is low traffic: at $\lambda\delta\beta \ll 1$ nobody
+triggers early and you get a plain miss.
 
 **Stale-while-revalidate** (RFC 5861 for HTTP). After a soft TTL, serve the stale value at once
 and trigger one coalesced background refresh; a hard TTL bounds the staleness. No client ever
-waits (the check proves it), at the price of up to one refresh-time of extra staleness (2,166
+waits (the check confirms it), at the price of up to one refresh-time of extra staleness (2,166
 stale responses here). CDNs use it, with `stale-if-error` (serve stale when the origin is down).
 
-![Stampede strategies](images/stampede.png)
+![Stampede strategies](images/stampede.svg)
 
-**What to look at:** the y-axes differ by two orders of magnitude. Top left, no protection: each
-expiry produces a 200 ms burst of ~100–120 backend queries per 50 ms window (1,229 calls in 21 s
-for 3 expiries). Top right and bottom right, singleflight and stale-while-revalidate: exactly one
-query per expiry. The difference between them is in the titles: singleflight made 1,698 clients
-wait, SWR made zero wait and served 1,698 stale responses instead. Bottom left, XFetch: refreshes
-happen *before* the TTL (at ~3.9 s, ~7.7 s, ... rather than at 5 s), occasionally two or three at
-once (the $e^{1/\beta}$ duplicates), and only the 10 clients that did the recomputation waited.
+**What to look at:** the y-axes differ by a factor of about 100. Top left, no protection: each
+expiry produces a 200 ms burst of ~100–120 backend queries per 50 ms window (1,229 calls in 21 s for
+3 expiries). Top right and bottom right, singleflight and stale-while-revalidate: exactly one query
+per expiry. The difference between them is in the titles: singleflight made 1,698 clients wait, SWR
+made zero wait and served 1,698 stale responses instead. Bottom left, XFetch: refreshes happen
+*before* the TTL (at ~3.9 s, ~7.7 s, ... rather than at 5 s, the dotted line), occasionally two or
+three at once (the $e^{1/\beta}$ duplicates), and only the 10 clients that did the recomputation
+waited.
 
 In practice you combine them: in-process singleflight + leases (or SWR) at the cache + TTL jitter.
 
@@ -767,7 +893,7 @@ In practice you combine them: in-process singleflight + leases (or SWR) at the c
 **Avalanche: many keys expire together.** A deploy, a cache flush or a migration writes thousands
 of keys within seconds, all with the same TTL; exactly one TTL later they all expire together and
 the database sees the cold-start load again, every TTL, forever (unless traffic randomizes it).
-`stampede.py` with 2,000 keys (Zipf 0.8), 20,000 req/s, a 20 s TTL and singleflight on every key:
+The same program with 2,000 keys (Zipf 0.8), 20,000 req/s, a 20 s TTL and singleflight on every key:
 
 | Scenario | Backend calls in 60 s | Peak backend QPS (100 ms windows) |
 |---|---|---|
@@ -775,15 +901,15 @@ the database sees the cold-start load again, every TTL, forever (unless traffic 
 | all keys written at t = 0, same TTL | 4,000 | 8,840 (at t = 20 s) |
 | all keys written at t = 0, TTL × U(0.8, 1.2) | 4,827 | **370** (at t = 21.5 s) |
 
-![Avalanche and TTL jitter](images/avalanche.png)
+![Avalanche and TTL jitter](images/avalanche.svg)
 
 **What to look at:** the red line is silent for 20 s and then spikes to 8,840 queries/s, the same
 height as the cold start (grey) at t = 0, and again at t = 40 s: synchronized expiry *is* a cold
 start, on a timer. The grey cold-start line also echoes at 20 s and 40 s, because the hot keys it
-loaded at t = 0 are themselves synchronized. The green line (±20% jitter) spreads the same
-refreshes over 16–24 s at ~250–370/s: a **24× lower peak** for zero cost. Jitter makes the total
-slightly higher here (4,827 vs 4,000 calls in 60 s, because shorter TTLs refresh more often), which
-is irrelevant next to the peak. The check reproduces the effect at a smaller scale (4,370 → 250 QPS).
+loaded at t = 0 are themselves synchronized. The green line (±20% jitter) spreads the same refreshes
+over 16–24 s at ~250–370/s: a **24× lower peak** for zero cost. Jitter makes the total slightly
+higher here (4,827 vs 4,000 calls in 60 s, because shorter TTLs refresh more often), which is
+irrelevant next to the peak. The check reproduces the effect at a smaller scale (4,370 → 250 QPS).
 
 **Cold start and warm-up.** A new cluster, a full restart or a region failover starts at 0% hits
 (the grey spike). Never restart all cache nodes at once; warm before serving (replay recent keys,
@@ -795,8 +921,8 @@ service must survive an empty cache); and put admission control on the database
 **Penetration: requests for keys that don't exist.** They are never cached, so a buggy client or
 an attacker with random IDs goes straight to the database. Fixes: **negative caching** ("not
 found" with a short TTL, deleted when the key is created); a **Bloom filter** of existing keys
-(no false negatives; ~1% false positives at 10 bits per key and 7 hashes, derived in
-[`../probabilistic/`](../probabilistic/)); ID validation and per-client rate limits.
+(no false negatives; at 10 bits per key and 7 hashes, $(1 - e^{-7/10})^7$ = 0.8% false positives,
+derived in [`../probabilistic/`](../probabilistic/)); ID validation and per-client rate limits.
 
 **When the cache itself fails.** A dead node's keys go to the database (or to the next ring node,
 which misses on all of them). Facebook's **gutter pool**, a small set of spare servers, takes
@@ -810,7 +936,7 @@ or **fail closed** (errors or degraded results): the database will not absorb 20
 ([`../partitioning/`](../partitioning/)). That balances **keys**, not **load**: one key always
 lives on one shard.
 
-`python caching/hot_keys.py` (16 shards with 100 virtual nodes each, 100,000 keys, Zipf 1.1,
+`./run caching/hot_keys` (16 shards with 100 virtual nodes each, 100,000 keys, Zipf 1.1,
 100,000 req/s):
 
 | Scheme | Keys per shard, max/mean | Load max/mean | Hottest shard | Its top key's share of its load |
@@ -822,14 +948,15 @@ lives on one shard.
 The single hottest key is ~14% of all requests at $\alpha = 1.1$; whichever shard owns it runs at
 3× the average, and adding shards doesn't help.
 
-![Hot keys](images/hot_keys.png)
+![Hot keys](images/hot_keys.svg)
 
-**What to look at:** left, shard 9 owns key 0 and runs at 18,921 req/s while the typical shard serves 3,000–7,000: this is the shard that pages you, and capacity planning on the *mean* hides it.
+**What to look at:** left, shard 9 owns key 0 and runs at 18,921 req/s while the typical shard
+serves 3,000–7,000: this is the shard that pages you, and capacity planning on the *mean* hides it.
 Middle, a tiny in-process L1 (100 entries, 1 s TTL) absorbs 44% of all reads (a hot key costs each
 app server about one fetch per second, i.e. at most 50/s fleet-wide instead of 14,000/s) and
 flattens the shards to max/mean 1.25. Right, replicating the 10 hottest keys as 8 copies
-(`key#0..key#7`, read a random copy) cuts the hottest shard in half but keeps some imbalance
-(copies of different hot keys can collide on one shard), and every write must now update 8 copies.
+(`key#0..key#7`, read a random copy) cuts the hottest shard in half but keeps some imbalance (copies
+of different hot keys can collide on one shard), and every write must now update 8 copies.
 
 Other fixes: read replicas per shard, splitting a huge hot value across shards, coalescing
 identical in-flight gets in the proxy. Detect hot keys with a count-min sketch or top-k structure
@@ -891,7 +1018,7 @@ Hit ratios come from Che's approximation over 2,000 Zipf buckets (section 7):
 | 50% | 2,050 | 89.3% | 20,500 | 7 | 10,500 | 31,000 |
 | 100% | 4,100 | 100% | 41,000 | 1 | 1,500 | 42,500 |
 
-![Cost curve](images/cost_curve.png)
+![Cost curve](images/cost_curve.svg)
 
 **What to look at:** the total (black) falls steeply at first (a 4 GB cache already removes a third
 of the database bill) and has a broad, flat bottom between 20% and 40% of the catalogue: a sawtooth,
@@ -911,8 +1038,9 @@ rate exceeds
 r^{*} = \frac{\$0.000041}{\$0.30 \text{ per (req/s)}} = 1.4 \times 10^{-4}\ \text{req/s} \approx \text{once every 2 hours}
 ```
 
-Che's characteristic time at the ~29% optimum is about 1.0 hour at 300,000 req/s: LRU keeps
-objects requested more often than roughly once an hour. Same order of magnitude as the
+Compare that with LRU. At the ~29% optimum Che's characteristic time (section 7, counted in
+requests) is $T = 1.08 \times 10^9$ requests, and at 300,000 requests per second those take 3,600 s:
+LRU keeps objects requested more often than roughly once an hour. Same order of magnitude as the
 break-even (LRU is not the ideal policy, so they don't coincide). Gray and Putzolu derived the
 original rule for RAM vs disk in 1987; the method (cost of holding ÷ cost of fetching) is what
 you should reproduce on a whiteboard.
@@ -934,10 +1062,10 @@ you should reproduce on a whiteboard.
 - **Problem:** stale sets (section 8), herds on hot keys (section 9), failed cache servers
   dumping load on MySQL, consistency across clusters and regions.
 - **What they did:** *leases* that reject fills overtaken by a delete and are issued at most once
-  per 10 s per key (`races.py` `lease`); *delete, don't update*, driven by *mcsqueal* daemons
-  tailing the MySQL commit log (CDC); a *gutter pool* for failed servers' keys (section 10);
-  *regional pools* for large, rarely-used items; *mcrouter* for routing; cold cluster warmup;
-  remote markers against cross-region lag.
+  per 10 s per key (`Protocol::Lease` in `races.hpp`); *delete, don't update*, driven by *mcsqueal*
+  daemons tailing the MySQL commit log (CDC); a *gutter pool* for failed servers' keys (section 10);
+  *regional pools* for large, rarely-used items; *mcrouter* for routing; cold cluster warmup; remote
+  markers against cross-region lag.
 - **Trade-off:** eventual consistency everywhere, bounded by leases, TTLs and markers, and a large
   operational surface (proxies, invalidation pipelines, spare capacity).
 - **Lesson for your interviews:** "Cache-aside has a stale-set race; I'd use leases or versioned
@@ -968,7 +1096,7 @@ you should reproduce on a whiteboard.
 - **What they found / did:** write-heavy clusters are common (writes cap the hit ratio, section 4);
   short TTLs are widespread, so expiration matters as much as eviction (leading to the TTL-indexed
   *Segcache*, NSDI 2021); FIFO is close to LRU for many workloads. The S3-FIFO paper
-  (`policies.py` `S3FIFO`) then showed that quick demotion of one-hit wonders matches or beats
+  (`S3FIFO` in `policies.hpp`) then showed that quick demotion of one-hit wonders matches or beats
   state-of-the-art policies across thousands of traces with lock-free hits.
 - **Trade-off:** newer designs, less battle-tested than LRU variants.
 - **Lesson for your interviews:** "I'd look at the trace first: write ratio, TTLs, one-hit wonders.
@@ -995,7 +1123,7 @@ you should reproduce on a whiteboard.
 - **Context:** a large Python/Django service with memcache in front of its databases.
 - **Problem:** popular keys expiring caused many concurrent recomputations (section 9).
 - **What they did:** cache the *promise* (the in-flight computation), so concurrent requests for a
-  key wait on one computation: request coalescing (`stampede.py` `singleflight`).
+  key wait on one computation: request coalescing (`singleflight` in `stampede.hpp`).
 - **Trade-off:** waiters see the recompute latency; per-process unless the shared cache arbitrates.
 - **Lesson for your interviews:** "A hot key's expiry is a stampede; I coalesce in-flight requests
   and add leases or stale-while-revalidate across the fleet."
@@ -1044,9 +1172,10 @@ you should reproduce on a whiteboard.
 
 - **The question behind the question** is "what happens when the cache is wrong or gone?"
   Answer it before the interviewer asks.
-- **Caches hide capacity debt.** At 99% hits the database is sized for 1% of reads; a 2-point
-  drop doubles its load. Track "database headroom if the hit ratio drops to X".
-- **Hit ratios decay with growth** for $\alpha < 1$ (section 1): re-run the cost curve yearly.
+- **Caches hide capacity debt.** At 99% hits the database is sized for 1% of reads; a 1-point drop
+  doubles its load and a 2-point drop triples it. Track "database headroom if the hit ratio drops to
+  X".
+- **Hit ratios decay with growth** for $\alpha \le 1$ (section 1): re-run the cost curve yearly.
 - **A shared cache is a shared fate**: one tenant's hot key or scan hurts all; give platforms
   per-tenant quotas, namespaces and eviction isolation.
 - **Prefer mechanisms that fail safe** (stale-while-revalidate, TTLs, rejecting late fills), and
@@ -1080,7 +1209,7 @@ Answer each one out loud in under two minutes, then open the answer.
 1. [Senior] Why do caches work, and when don't they?
    <details><summary>Answer</summary>
 
-   Temporal locality and popularity skew: at Zipf $\alpha = 1$ the top 1% of 100,000 keys get ~62% of requests. They fail for uniform access over data much larger than the cache (hit ratio ≈ cache/data), for write-heavy keys (hit ratio ≤ $1 - W/R$) and for mostly-unique requests.
+   Temporal locality and popularity skew: at Zipf $\alpha = 1$ the top 1% of 100,000 keys get ~62% of requests. They fail for uniform access over data much larger than the cache (hit ratio ≈ cache/data), for write-heavy keys (with $W$ writes per $R$ reads the hit ratio is at most $1 - W/R$ if writes never come twice in a row, and $R/(R+W)$ if they mix with the reads at random) and for mostly-unique requests.
 
    **Follow-up:** Keys are accessed uniformly, but each is read about 50 times in the minute after it is written; does a cache help? — Yes: that is temporal locality, not popularity skew. A cache holding the last minute of writes catches ~49 of 50 reads; size it by write rate × reuse window (Little's law), not by the number of keys.
 
@@ -1089,16 +1218,16 @@ Answer each one out loud in under two minutes, then open the answer.
 2. [Senior] Derive database load and mean latency as a function of the hit ratio $h$.
    <details><summary>Answer</summary>
 
-   DB QPS = $Q(1-h)$; mean latency = $h\,t_h + (1-h)\,t_m$. At 100k req/s, 0.5 ms hits, 10.5 ms misses: 90% → 10,000 QPS and 1.5 ms; 99% → 1,000 QPS and 0.6 ms. Load follows the miss ratio, so 99% → 98% doubles it.
+   DB QPS = $Q(1-h)$; mean latency = $h t_h + (1-h) t_m$. At 100k req/s, 0.5 ms hits, 10.5 ms misses: 90% → 10,000 QPS and 1.5 ms; 99% → 1,000 QPS and 0.6 ms. Load follows the miss ratio, so 99% → 98% doubles it.
 
    **Follow-up:** The miss latency itself grows as misses rise; what happens to the formula? — $t_m$ becomes a function of database load $Q(1-h)$: near saturation a small drop in $h$ queues the database and inflates $t_m$ for every miss, so latency explodes before throughput does ([`../estimation/`](../estimation/) queueing). Keep headroom on the database, not just on the hit ratio.
 
    </details>
 
-3. [Staff] Why does p99 barely improve from 90% to 98% hits?
+3. [Staff] Why is p99 still the latency of a miss at 98% hits?
    <details><summary>Answer</summary>
 
-   While more than 1% of requests miss, the 99th-percentile request is a miss: simulated p99 is 17.6 ms at 90% and drops to 2.2 ms only at 99%. Move p99 by getting misses under 1% or by making misses faster.
+   While more than 1% of requests miss, the 99th-percentile request is a miss. At 90% hits it is one of the slowest tenth of the misses (simulated p99 17.6 ms), at 98% a typical miss (10.0 ms); only at 99% does it become a hit (2.2 ms). Move p99 by getting misses under 1% or by making misses faster.
 
    **Follow-up:** How do you get p99 under 2 ms without reaching 99% hits? — Make the misses not block: serve stale while revalidating, precompute hot values, coalesce concurrent misses, or speed up the miss path itself (a faster store, a covering index). p99 follows the slowest 1% of requests, so remove misses from that 1% or make them cheap.
 
@@ -1107,7 +1236,7 @@ Answer each one out loud in under two minutes, then open the answer.
 4. [Senior] Implement LRU with O(1) operations.
    <details><summary>Answer</summary>
 
-   A hash map from key to a node of a doubly linked list in recency order, with head/tail sentinels. Hit: unlink, push after head. Miss: evict `tail.prev` (and its map entry), insert at head. `LRU.access` in `policies.py`, checked against a timestamp-scan reference.
+   A hash map from key to a node of a doubly linked list in recency order, with head/tail sentinels. Hit: unlink, push after head. Miss: evict `tail.prev` (and its map entry), insert at head. `LRU::access` in `policies.hpp`, checked against a timestamp-scan reference.
 
    **Follow-up:** Every hit reorders a shared list; how do production caches avoid a global lock per hit? — Stripe the cache into many independent LRUs, use CLOCK-style reference bits, buffer hits and replay them in batches (Caffeine), or promote an item only if it was not promoted recently (memcached bumps an item at most about once a minute).
 
@@ -1125,7 +1254,7 @@ Answer each one out loud in under two minutes, then open the answer.
 6. [Senior] What is CLOCK and why do buffer pools like it?
    <details><summary>Answer</summary>
 
-   One reference bit per slot and a rotating hand: a hit sets the bit; eviction clears set bits (second chance) and takes the first clear slot. A hit is one store, no list update, no lock, and the hit ratio is within ~1 point of LRU.
+   One reference bit per slot and a rotating hand: a hit sets the bit; eviction clears set bits (second chance) and takes the first clear slot. A hit is one store, no list update, no lock, and the hit ratio is within 2 points of LRU.
 
    **Follow-up:** When does CLOCK do worse, and what do real systems add? — When most reference bits are set the hand sweeps far (CPU) and degenerates to FIFO. Counters instead of bits (GCLOCK; PostgreSQL's usage count capped at 5) and CLOCK-Pro's hot/cold separation fix it.
 
@@ -1152,7 +1281,8 @@ Answer each one out loud in under two minutes, then open the answer.
 9. [Senior] Why does LRU score 0% on a loop slightly larger than the cache?
    <details><summary>Answer</summary>
 
-   With $C$ slots and $C+1$ keys in a loop, the LRU victim is always the next key needed. A policy that refuses some keys wins: W-TinyLFU gets 86.5% (Belady 90.9%) on 1,100 keys in 1,000 slots.
+   With $C$ slots and $C+1$ keys in a loop, the LRU victim is always the next key needed. A policy
+   that refuses some keys wins: W-TinyLFU gets 86.5% (Belady 90.9%) on 1,100 keys in 1,000 slots.
 
    **Follow-up:** A nightly job loops over 1.1× the cache; options besides changing the eviction policy? — Bypass the cache for the job (a flag or a separate pool), give it a small private ring buffer like PostgreSQL's sequential scans, or grow the cache past the loop size.
 
@@ -1215,7 +1345,7 @@ Answer each one out loud in under two minutes, then open the answer.
 16. [Staff] Compare singleflight, leases, XFetch and stale-while-revalidate.
     <details><summary>Answer</summary>
 
-    Singleflight: one call per key per process, others wait ≤ δ. Leases: the same fleet-wide, arbitrated by the cache. XFetch: clients refresh early with probability $e^{-g/(\delta\beta)}$; ~$e^{1/\beta}$ calls per refresh, no blocking. SWR: serve stale after the soft TTL, refresh once in the background; nobody waits.
+    Singleflight: one call per key per process, others wait ≤ δ. Leases: the same fleet-wide, arbitrated by the cache. XFetch: clients refresh early with probability $e^{-g/(\delta\beta)}$; about $e^{1/\beta}$ calls per refresh, no blocking. SWR: serve stale after the soft TTL, refresh once in the background; nobody waits.
 
     **Follow-up:** Which for an expensive ML feature that may be at most 30 s stale and must never block? — Stale-while-revalidate with a soft TTL well under 30 s and a hard TTL of 30 s, one coalesced background refresh; XFetch if clients cannot coordinate; never singleflight on the user path.
 
@@ -1271,7 +1401,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Misses went 3% → 6%: database reads doubled. Check key or serialization changes (a cold namespace), TTL changes, a new L1 changing the L2's mix, a scan job, evictions and memory, hot shards. Roll back first if the database is near capacity.
 
-    **Follow-up:** You roll back, yet the hit ratio stays at 94% for hours; why, and how long until it recovers? — The bad deploy filled memory with entries nobody will read again (a new key format) and evicted the hot set; rolling back does not restore it. Recovery is a re-warm: the dead entries must age out and the hot set refill at the miss rate, so with 50 million hot keys and 6,000 misses/s it takes on the order of $5 \times 10^7 / 6{,}000 \approx 2.3$ hours (less for the hottest keys, which come back first). Protect the database meanwhile (admission control, coalescing) or flush the dead namespace explicitly to speed it up.
+    **Follow-up:** You roll back, yet the hit ratio stays at 94% for hours; why, and how long until it recovers? — The bad deploy filled memory with entries nobody will read again (a new key format) and evicted the hot set; rolling back does not restore it. Recovery is a re-warm: the dead entries must age out and the hot set refill at the miss rate, so with 50 million hot keys and 6,000 misses/s it takes on the order of $5 \times 10^7 / 6{,}000 \approx 8{,}300$ s, about 2.3 hours (less for the hottest keys, which come back first). Protect the database meanwhile (admission control, coalescing) or flush the dead namespace explicitly to speed it up.
 
     </details>
 
@@ -1279,7 +1409,7 @@ Answer each one out loud in under two minutes, then open the answer.
     is happening, and what do you do?
     <details><summary>Answer</summary>
 
-    Expired keys that nothing has removed yet. Lazy expiry frees only keys that are read; active expiry tests 20 keys ten times a second and stops when ≤ 10% of a sample is stale, so at high expiry rates 10–30% of keys with a TTL can be dead but resident (`expiry.py`: 14.4% with fast cycles, 30.7% with the slow cycle alone, 80% and rising with lazy expiry only). Check `expired_keys`, `expired_stale_perc` and `expired_time_cap_reached_count` in `INFO stats` and `expires` per database; then raise `active-expire-effort` (more CPU), spread TTLs, shorten TTLs that outlive their use, and rule out fragmentation and replication buffers.
+    Expired keys that nothing has removed yet. Lazy expiry frees only keys that are read; active expiry tests 20 keys ten times a second and stops when ≤ 10% of a sample is stale, so at high expiry rates 10–30% of keys with a TTL can be dead but resident (`./run caching/expiry`: 14.4% with fast cycles, 30.7% with the slow cycle alone, 80% and rising with lazy expiry only). Check `expired_keys`, `expired_stale_perc` and `expired_time_cap_reached_count` in `INFO stats` and `expires` per database; then raise `active-expire-effort` (more CPU), spread TTLs, shorten TTLs that outlive their use, and rule out fragmentation and replication buffers.
 
     **Follow-up:** After a nightly import of 5 million keys with one TTL, p99 jumps to ~25 ms at the same time every night; why and how do you fix it? — An expiry storm: the slow cycle hits its 25 ms budget every 100 ms and blocks all clients while it deletes the batch (63% of the main thread in the 500,000-key simulation). Jitter the TTLs ±10–20%, enable `lazyfree-lazy-expire` so freeing memory happens on a background thread, or delete the old batch gradually with `UNLINK`.
 
@@ -1290,7 +1420,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Hit-ratio curve (replay, Mattson, or Che with measured α) → DB nodes via $Q(1-h)$ → plus RAM cost → minimize. The model (300k req/s, $10^9$ × 4 KB, α = 0.9) is flat at 20–40% of the catalogue, ~\$29k/month vs \$90k uncached; break-even is about one request per object per 2 hours.
 
-    **Follow-up:** Finance freezes cache spend while traffic doubles; what do you do? — At the same hit ratio database load doubles, and doubling $Q$ halves the break-even request rate, so the optimal cache grows; show the \$ curve. Within a frozen budget: compress and slim objects, switch to a frequency-aware policy (~17% fewer misses), move the cold tail to flash at a fraction of the \$/GB.
+    **Follow-up:** Finance freezes cache spend while traffic doubles; what do you do? — At the same hit ratio the database load doubles. The break-even request rate of section 12 stays the same (it does not contain $Q$), but every object is now requested twice as often, so objects half as popular reach it and the optimal cache grows: in the model from 29% to 69% of the catalogue. Show the \$ curve. Within a frozen budget: compress and slim objects, switch to a frequency-aware policy (~17% fewer misses), move the cold tail to flash at a fraction of the \$/GB.
 
     </details>
 
@@ -1306,7 +1436,7 @@ Answer each one out loud in under two minutes, then open the answer.
 26. [Principal] Product wants "always fresh" profiles and a 99.5% hit ratio.
     <details><summary>Answer</summary>
 
-    Make freshness a number per data class: the writer's own reads need read-your-writes (primary or versioned keys); others tolerate seconds. CDC deletes + leases give staleness ≈ invalidation lag; and the write ratio caps $h$ at $1 - W/R$, so check that 99.5% is reachable at all.
+    Make freshness a number per data class: the writer's own reads need read-your-writes (primary or versioned keys); others tolerate seconds. CDC deletes + leases give staleness ≈ invalidation lag; and writes cap $h$, at $1 - W/R$ if they never come twice in a row (section 4), so check that 99.5% is reachable at all.
 
     **Follow-up:** Product accepts 'my own writes immediately, everyone else's within 2 s'; design it. — Clients carry the version of their last write and the cache serves them only versions at least that new (else read the primary); CDC deletes with a p99 invalidation-lag SLO under 1 s; L1 TTLs of 1–2 s; alert on invalidation lag.
 
@@ -1323,8 +1453,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
 ## 17. Exercises
 
-1. **Break LRU.** In `LRU.access` (`policies.py`) delete the two lines that relink a node on a
-   hit. Predict which checks fail.
+1. **Break LRU.** In `LRU::access` (`policies.hpp`) delete the two lines that relink a node on a
+   hit, `unlink(it->second)` and `push_front(it->second)`. Predict which checks fail.
    <details><summary>Observed</summary>
 
    LRU becomes FIFO and five lines fail: "LRU == naive reference" (102 mismatches), "LRU linked
@@ -1334,8 +1464,8 @@ Answer each one out loud in under two minutes, then open the answer.
    policy can be perfectly self-consistent, which is why the naive reference exists.
 
    </details>
-2. **Break the lease.** In `races.py` `writer_steps`, delete the two lines
-   `if protocol == "lease": w.lease = None` from `delete`.
+2. **Break the lease.** In `writer_steps` (`races.hpp`) delete the line
+   `if (protocol == Protocol::Lease) w.lease.reset();` from `remove`.
    Predict the stale count for `lease` with 1 reader + 1 writer, then run the check.
    <details><summary>Observed</summary>
 
@@ -1345,8 +1475,9 @@ Answer each one out loud in under two minutes, then open the answer.
    lease that survives the delete lets the late `set` through.
 
    </details>
-3. **Break XFetch.** In `stampede.py` replace `-e.delta * beta * math.log(1.0 - rng.random())` with
-   the constant `e.delta * beta`. What happens to calls per refresh and lead time? Which checks fail?
+3. **Break XFetch.** In `simulate` (`stampede.hpp`) replace
+   `-k.delta * s.beta * std::log(1.0 - rng.random())` with the constant `k.delta * s.beta`. What
+   happens to calls per refresh and lead time? Which checks fail?
    <details><summary>Observed</summary>
 
    Every request in the last $\delta\beta$ = 0.2 s triggers. Exactly the two XFetch lines fail:
@@ -1355,36 +1486,40 @@ Answer each one out loud in under two minutes, then open the answer.
    randomness *is* the mechanism.
 
    </details>
-4. **Add 2Q** (Johnson & Shasha, VLDB 1994): A1in FIFO, A1out ghosts, Am LRU. Add it to the
-   invariant and scan-resistance checks; it should beat LRU by > 3 points on `scan_polluted`.
-   *Success:* 0 invariant violations over 24,000 accesses, and on `scan_polluted(5000, 1.0,
-   40_000, seed=7)` at capacity 300 a hit ratio ≥ 38.6% (LRU 35.6%; ARC 43.0%, W-TinyLFU 43.3%,
-   S3-FIFO 43.4% for comparison).
+4. **Add 2Q** (Johnson & Shasha, VLDB 1994): A1in FIFO, A1out ghosts, Am LRU. Add it to `ONLINE` and
+   `make()` in `policies.hpp` (the invariant checks then cover it) and to the scan-resistance check;
+   it should beat LRU by > 3 points on `scan_polluted`. *Success:* 0 invariant violations over
+   24,000 accesses, and on `scan_polluted(5000, 1.0, 40'000, 2000, 1000, 7)` at capacity 300 a hit
+   ratio ≥ 38.6% (LRU 35.6%; ARC 43.0%, W-TinyLFU 43.3%, S3-FIFO 43.4% for comparison).
 5. **Add a doorkeeper to W-TinyLFU**: a Bloom filter that absorbs each key's first occurrence.
-   Measure hit ratio on Zipf 0.8 with half the sketch width. *Success:* on `zipf_trace(20000,
-   0.8, 200_000, seed=1)` the reference is 37.6% at capacity 500 and 54.6% at 2,000 with the full
-   sketch, 37.5% and 54.3% with half its width and no doorkeeper (LRU: 26.1% and 44.6%); with the
-   doorkeeper and half width, match the full-width numbers within 0.3 points.
+   Measure hit ratio on Zipf 0.8 with half the sketch width. *Success:* on
+   `zipf_trace(20'000, 0.8, 200'000, 1)` the reference is 37.6% at capacity 500 and 54.6% at 2,000
+   with the full sketch, 37.5% and 54.3% with half its width and no doorkeeper (LRU: 26.1% and
+   44.6%); with the doorkeeper and half width, match the full-width numbers within 0.3 points.
 6. **Size-aware caching**: give keys lognormal sizes and a byte budget; compare LRU with a
    GDSF-style frequency/size priority on byte hit ratio vs object hit ratio. *Success:* reference
-   from a 40-line throwaway run (20,000 keys, Zipf 0.8, sizes lognormal with median 4 KB and
-   $\sigma$ = 1.2, budget 5% of all bytes, 200,000 requests): LRU 34.1% of objects and 33.9% of
-   bytes; GDSF (priority = clock + frequency / size) 51.7% and 40.5%. Reproduce within 2 points,
-   then make sizes correlate with popularity and show when GDSF's byte hit ratio falls below LRU's.
-7. **Segcache-style TTL buckets.** Replace sampling in `expiry.py` with time buckets: keys go to
+   from a 40-line throwaway run: the sizes of keys 0 to 19,999 in KB, in this order, from
+   `Random(1)` with `lognormvariate(std::log(4.0), 1.2)` (median 4 KB); requests
+   `zipf_trace(20'000, 0.8, 200'000, 11)`; budget 5% of all bytes; hits counted over the second
+   half. LRU gets 34.4% of the objects and 34.0% of the bytes, GDSF (priority = clock + frequency /
+   size) 53.3% and 35.6%. Reproduce within 1 point. (With other seeds the byte numbers move by 10
+   points and more, because a few popular large objects decide them.) Then make sizes correlate with
+   popularity and show when GDSF's byte hit ratio falls below LRU's.
+7. **Segcache-style TTL buckets.** Replace sampling in `expiry.hpp` with time buckets: keys go to
    the bucket of their expiry second and a background task drops whole expired buckets. Compare
    expired-but-resident memory and CPU with `ExpiringStore` at 2,000 expiries/s, and add a check
    that no live key is ever dropped. *Success:* `ExpiringStore` at 2,000 writes/s with TTLs
-   uniform in 20–60 s holds ~94,000 keys of which 14.6% are expired (with fast cycles); 1-second
+   uniform in 20–60 s holds ~94,000 keys of which 14.6% are expired (with fast cycles; a 120 s run,
+   measured from t = 70 s); 1-second
    buckets must hold at most one bucket of expired keys (~2,000, ≤ 2.5%), spend CPU only on keys
    actually deleted, and drop 0 live keys over 20,000 random operations.
 8. **Self-amplifying stampede**: make backend service time grow with the number of in-flight calls
-   in `stampede.simulate`; show `none` collapses and `singleflight` doesn't. Add a check.
+   in `simulate` (`stampede.hpp`); show `none` collapses and `singleflight` doesn't. Add a check.
    *Success:* with service time = 0.2 s × (1 + in-flight / 100), `none` must exceed its linear
    prediction $1 + \lambda\delta$ = 401 calls per expiry (2,000 req/s, $\delta$ = 0.2 s) and keep
    growing expiry after expiry, while `singleflight` stays at exactly 1 call per expiry with its
    max wait under 2× the compute time.
-9. **Hot-key detection**: replace `hot = set(range(hot_k))` in `hot_keys.py` with a count-min
+9. **Hot-key detection**: replace the test `key < fleet.hot_k` in `hot_keys.hpp` with a count-min
    sketch + top-k heap refreshed every second; measure detection delay and max/mean load.
    *Success:* with the section-11 defaults, replicating the oracle top-10 keys gives max/mean
    1.46 (baseline 3.03); the detected set must reach ≤ 1.55 within 2 refreshes of a change in the
@@ -1408,8 +1543,11 @@ Answer each one out loud in under two minutes, then open the answer.
     invalidation, cost showback, cut-over (dual-read, warm, switch).
     Success criteria:
     - quantifies today's waste (sum of per-team peaks vs pooled peak) and the \$/month saved
-      (reference: if each team sizes for mean + $k\sigma$ = 2× its mean and the peaks are
-      independent, the pool needs $30 + \sqrt{30} \approx 35.5$ team-means instead of 60, ~41% less);
+      (reference: if each team sizes for its mean plus a reserve as large as the mean, and the peaks
+      are independent, the pool needs $30 + \sqrt{30} \approx 35.5$ team-means instead of 60, ~41%
+      less. The means add up to 30, but for independent teams it is the *squares* of the swings
+      (the variances) that add up, so 30 teams together swing $\sqrt{30} \approx 5.5$ times as much
+      as one team, not 30 times);
     - names the trade-off between isolation (noisy neighbours, eviction) and pooling;
     - per-tenant SLOs and the alerts that enforce them;
     - a migration order with a rollback plan per team;
