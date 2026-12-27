@@ -76,6 +76,10 @@ else()
   endif()
   set(msvc false)
 endif()
+set(wanted 1)
+if(CMAKE_CONFIGURATION_TYPES)
+  set(wanted $<CONFIG:Release>)  # Visual Studio prepares several kinds of build; describe only this one
+endif()
 file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/compile.json CONTENT
   "{\"compiler\": \"${CMAKE_CXX_COMPILER}\", \"flags\": [${flags}], \"library\": \"$<TARGET_FILE:common>\", \"link\": [${link}], \"msvc\": ${msvc}}\n"
-  CONDITION $<OR:$<NOT:$<BOOL:${CMAKE_CONFIGURATION_TYPES}>>,$<CONFIG:Release>>)  # Visual Studio prepares several kinds of build
+  CONDITION ${wanted})
