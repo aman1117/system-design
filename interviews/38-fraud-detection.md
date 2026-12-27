@@ -2,7 +2,7 @@
 
 > **Asked at:** Stripe, Adyen, PayPal, Block, Uber, Airbnb, DoorDash, Amazon, Shopify, Coinbase, banks and card issuers, any marketplace that moves money · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** core: [`stream_processing`](../stream_processing/) (sliding windows, keyed state, as-of joins for point-in-time training data), [`probabilistic`](../probabilistic/) (Count-Min velocity, HyperLogLog distinct counts, sampling), [`observability`](../observability/) (experiment statistics, drift and SLO monitoring), [`security`](../security/) (fail-open vs fail-closed when a security dependency is down, abuse, audit logs); also [`reliability`](../reliability/), [`caching`](../caching/), [`replication`](../replication/), [`messaging`](../messaging/), [`api_design`](../api_design/), [`architecture`](../architecture/), [`partitioning`](../partitioning/), [`estimation`](../estimation/)
-> **Prerequisite reading:** [`stream_processing/stream.py`](../stream_processing/stream.py) (`SlidingWindows`, `temporal_join`), [`probabilistic/cms.py`](../probabilistic/cms.py) and [`probabilistic/hll.py`](../probabilistic/hll.py), [`security/degraded.py`](../security/degraded.py) (bounded staleness, fail open or closed), [`reliability/rate_limiters.py`](../reliability/rate_limiters.py), [`observability/experiments.py`](../observability/experiments.py), [`architecture/feature_flags.py`](../architecture/feature_flags.py); the payment flow it sits inside, [`17-payment-system.md`](17-payment-system.md); the companion ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) sections 10 and 12 (calibration, leakage)
+> **Prerequisite reading:** [`stream_processing/stream.hpp`](../stream_processing/stream.hpp) (`SlidingWindows`, `temporal_join`), [`probabilistic/cms.hpp`](../probabilistic/cms.hpp) and [`probabilistic/hll.hpp`](../probabilistic/hll.hpp), [`security/degraded.hpp`](../security/degraded.hpp) (bounded staleness, fail open or closed), [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp), [`observability/experiments.hpp`](../observability/experiments.hpp), [`architecture/feature_flags.hpp`](../architecture/feature_flags.hpp); the payment flow it sits inside, [`17-payment-system.md`](17-payment-system.md); the companion ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) sections 10 and 12 (calibration, leakage)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -81,7 +81,9 @@ Friday); design headroom 3x peak because card-testing attacks that slip past edg
 as bursts; ~10 entities per attempt (card fingerprint, customer, email, device, IP, IP /24,
 shipping address, BIN, merchant, card × merchant); 0.3% of attempts fraudulent before screening
 (an assumption: real rates vary by an order of magnitude across merchants and verticals); the
-current system blocks 75% of fraud by value with 50% precision.
+current system blocks 75% of fraud by value with 50% precision. Two words used everywhere below:
+**recall** is the share of all fraud that is blocked (146k of 195k a day = 75%), **precision** is the
+share of all blocks that really are fraud (146k of 292k = 50%).
 
 ```math
 \frac{50\text{M} \times 1.3}{86{,}400\ \text{s}} = \frac{65\text{M}}{86{,}400} \approx 752\ \text{scores/s avg};\quad \times 6 \approx 4.5\text{k/s peak};\quad \times 3\ \text{headroom} \approx 13.5\text{k/s}
@@ -157,7 +159,7 @@ message ScoreResponse {
 
 **Idempotency matters twice.** A retried score must return the stored decision, and it must not
 increment the velocity counters again, or every network retry looks like an attack. The scorer
-keys both on `attempt_id`, the pattern of [`api_design/idempotency.py`](../api_design/idempotency.py):
+keys both on `attempt_id`, the pattern of [`api_design/idempotency.hpp`](../api_design/idempotency.hpp):
 an insert-if-absent of the attempt id guards the counter increments.
 
 **Labels** (internal, from the PSP and dispute pipeline, reviewers and merchants):
@@ -256,8 +258,8 @@ flowchart LR
 ```
 
 - **Edge limits** shed floods before they cost a score: token buckets per IP, BIN and merchant
-  ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)) and Count-Min velocity over
-  (BIN, merchant) and IP prefixes ([`probabilistic/cms.py`](../probabilistic/cms.py)), which can
+  ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)) and Count-Min velocity over
+  (BIN, merchant) and IP prefixes ([`probabilistic/cms.hpp`](../probabilistic/cms.hpp)), which can
   only over-flag; flagged keys are confirmed against exact counters.
 - **Risk scorer** (stateless) runs the idempotency check, the synchronous counter update, the
   feature fetch, rules, models and the decision policy, then logs the decision asynchronously.
@@ -341,13 +343,13 @@ A card-testing script tries 50 stolen cards from one device in 10 seconds, 5 per
 "block if more than 5 distinct cards on this device in 10 minutes" fires on attempt 6 (t ≈ 1.2 s)
 if the counter includes every attempt up to and including the current one. If the counter is fed
 by a stream job 5 s behind, the scorer at time $t$ sees $5(t - 5)$ attempts and the rule fires only
-when $t > 6$ s, around attempt 31: **25 more card validations** sold to the attacker. Freshness for
+when $t \gt 6$ s, around attempt 31: **25 more card validations** sold to the attacker. Freshness for
 short windows is measured in attempts, not seconds.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Query raw events at score time | `COUNT(*) ... WHERE device = ? AND ts > now() - 10 min` on the transactions DB | Exact, simple | Ten aggregate queries per score against an OLTP store; hot keys; slow for 30-day windows | Prototypes |
-| Stream job → KV, asynchronous | Keyed state with sliding windows in a stream processor ([`stream_processing/stream.py`](../stream_processing/stream.py)) | Scales; any aggregate | Seconds of lag; never includes the current attempt | **Long windows (days)** |
+| Stream job → KV, asynchronous | Keyed state with sliding windows in a stream processor ([`stream_processing/stream.hpp`](../stream_processing/stream.hpp)) | Scales; any aggregate | Seconds of lag; never includes the current attempt | **Long windows (days)** |
 | **Synchronous counters in the scoring path** | Increment bucketed counters in a RAM KV and read them back in one pipelined call | Includes the current attempt; millisecond freshness | Only simple aggregates; a write on the critical path that must be idempotent | **Short windows (≤ 24 h)** |
 | Nightly batch | Recompute profiles and 90-day features | Cheap; complex features (graphs) | A day stale | Profiles, graph features |
 
@@ -362,8 +364,8 @@ decision log records which path and version produced each value.
 |---|---|---|---|---|
 | Exact event list | Keep timestamps per key, evict older than $W$ | Exact | Memory grows with events; an attacked key holds thousands | Tiny windows, low volume |
 | **Bucketed (panes)** | A ring of sub-window buckets; the window sums the live ones | Fixed memory per key; mergeable | The window is really $W$ to $W + W/B$ | **Default** |
-| Sliding-window counter | Two fixed windows, the previous one weighted by the elapsed fraction (`SlidingWindowCounter` in [`reliability/rate_limiters.py`](../reliability/rate_limiters.py)) | Two numbers per key | Assumes arrivals were uniform in the previous window: wrong exactly during bursts | Edge rate limits |
-| Exponentially decayed counter | $c \leftarrow c\, e^{-\Delta t/\tau} + 1$ | One number and a timestamp | Not a hard window; hard to state as a reason code | Model features, not rules |
+| Sliding-window counter | Two fixed windows, the previous one weighted by the elapsed fraction (`SlidingWindowCounter` in [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)) | Two numbers per key | Assumes arrivals were uniform in the previous window: wrong exactly during bursts | Edge rate limits |
+| Exponentially decayed counter | On each event $c \leftarrow c \cdot e^{-\Delta t/\tau} + 1$: fade the old count by the time $\Delta t$ since the last event, then add 1 (after $\tau$ seconds, 37% of it is left) | One number and a timestamp | Not a hard window; hard to state as a reason code | Model features, not rules |
 
 With 10-s buckets for windows up to a minute, 1-minute buckets up to an hour and 1-hour buckets up
 to a day, a "10-minute" count covers between 10 and 11 minutes. That is fine *if* rules, training
@@ -378,22 +380,23 @@ whose last use slid out of the window, so the count only grows. Two construction
 - **Exact, with timestamps (hot path):** keep each id with its `last_seen` time, updated on every
   attempt; the count over any window $W$ is the number of entries with `last_seen` > now − $W$.
   Rules compare with small thresholds (> 5), so cap the map at the **32 most recently seen** ids
-  (evict the oldest `last_seen`): the evicted ids are the ones that leave every window first, so
+  (evict the oldest `last_seen`). An evicted id is older than the 32 that stay, so a window that still
+  contains it contains all of those 32 too, and
   the map reports exactly $\min(32, \text{true distinct count})$ for any window up to 24 h, in
   32 × 12 B ≈ 384 B per key. Past 32 the precise value changes no rule.
 - **HLL panes (long windows and large counts):** one HyperLogLog per time pane (hourly for 24 h,
   daily for 30 days), and the window's count is the register-wise max of the live panes; expired
-  panes are dropped whole ([`probabilistic/hll.py`](../probabilistic/hll.py), sparse mode first).
+  panes are dropped whole ([`probabilistic/hll.hpp`](../probabilistic/hll.hpp), sparse mode first).
   With $p = 10$ each pane is 1,024 six-bit registers, 768 bytes, standard error
-  $1.04/\sqrt{1024} = 3.25\%$, so 30 daily panes are ~23 KB per key; the window spans $W$ to $W$
+  $1.04/\sqrt{1024} = 0.0325$, or 3.25%, so 30 daily panes are ~23 KB per key; the window spans $W$ to $W$
   plus one pane, the same pane semantics as the counters above. Only the stream-fed long windows,
   and the few hot keys a model wants magnitudes for beyond 32, pay for panes.
 
 **Hot keys and regions.** A merchant under a card-testing attack is one hot entity; a RAM shard
 absorbs thousands of increments per second, but the stream job salts the merchant key and merges
-partials ([`partitioning/hotkeys.py`](../partitioning/hotkeys.py)). Across regions, each region
+partials ([`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp)). Across regions, each region
 increments its own slot of a grow-only counter and merges the others every second by pointwise
-max (`GCounter` in [`replication/crdt.py`](../replication/crdt.py)): a card attacked in two
+max (`GCounter` in [`replication/crdt.hpp`](../replication/crdt.hpp)): a card attacked in two
 regions at once is undercounted by at most the other region's last second, which beats a 70–150 ms
 cross-region round trip on every payment.
 
@@ -403,32 +406,41 @@ cross-region round trip on every payment.
 time $t$, not today's values. For the production model the decision log gives that for free. For
 a **new** feature, which the log does not have, you backfill: replay historical attempts in
 event-time order through the same feature code (the batch mode of the stream job) and join as of
-the decision time, an as-of join (`temporal_join` in [`stream_processing/stream.py`](../stream_processing/stream.py)):
+the decision time, an as-of join (`temporal_join` in [`stream_processing/stream.hpp`](../stream_processing/stream.hpp)):
 
 ```math
-f_{\text{train}}(e, t) = v_k \quad\text{with}\quad k = \arg\max_j \{\, ts_j : ts_j \le t - \Delta_{\text{path}} \,\}
+f_{\text{train}}(e, t) = v_k, \qquad k = \text{the index of the latest } ts_j \text{ with } ts_j \le t - \Delta_{\text{path}}
 ```
 
+In words: entity $e$ got the values $v_1, v_2, \dots$ at the times $ts_1, ts_2, \dots$; take the last one
+the scorer could already have seen ([`29-recommendation-system.md`](29-recommendation-system.md) section
+6.3 has a worked example).
 $\Delta_{\text{path}} = 0$ for hot-path counters, which *include* the current attempt, and about
 10 s for stream-fed windows, which do not. Getting $\Delta$ wrong in either direction is skew.
 The classic leaks in fraud: "number of disputes on this card" computed today includes the dispute
 of the very attempt being labelled; "account closed for fraud" is set *because* of the label; a
 merchant's fraud rate computed over months that include the future. Each makes offline AUC jump
 and production quality fall (leakage, the ML repo's
-[evals module](https://github.com/aman1117/ml/tree/main/evals) section 12).
+[evals module](https://github.com/aman1117/ml/tree/main/evals) section 12). AUC is the chance that a
+random fraud gets a higher score than a random good payment: 0.5 is guessing, 1 is perfect.
 
 **Label delay.** A fraud dispute arrives when the cardholder notices and disputes, commonly weeks
 later; card networks allow fraud disputes for months (often around 120 days). Take an
 illustrative maturity curve $F(a)$, the share of eventual fraud labels received by age $a$:
 40% at 14 days, 75% at 30, 95% at 60, about 100% at 120. A model trained naively on the last 30
-days sees, on average over that window, $\frac{1}{30}\int_0^{30} F \approx 40\%$ of the fraud
-that is really there, and the missing 60% is concentrated in the newest rows, which is where this
+days sees on average only 40% of the fraud that is really there. That is the average height of $F$ over
+the 30 days, the area under the curve ÷ 30: a triangle up to day 14 (14 × 0.40 / 2 = 2.8) plus a
+trapezoid up to day 30 (16 × (0.40 + 0.75) / 2 = 9.2) is 12, and 12 ÷ 30 = 0.40. The missing 60% is
+concentrated in the newest rows, which is where this
 month's attack lives. The model learns that the newest pattern is safe. For an unlabelled row of
-age $a$, the probability that it is fraud is not 0:
+age $a$, the probability that it is fraud is not 0 ($p$ is the share of fraud among all rows):
 
 ```math
 P(\text{fraud} \mid \text{no label by age } a) = \frac{p\,(1 - F(a))}{1 - p\,F(a)}
 ```
+
+Count it out for 1,000 payments with 3 frauds at 14 days: 40% of the labels are in, so 1.2 frauds are
+known, and 1.8 of the other 998.8 rows are fraud too, 0.18%.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
@@ -463,21 +475,26 @@ only the fraud that model *missed* (~49k/day). Three things go wrong:
 |---|---|---|---|---|
 | Drop blocked rows | Train on allowed attempts only | Free | Selection bias grows with every model generation | Never alone |
 | Label blocked as fraud | Assume the block was right | Free | Self-fulfilling; hides false positives | Never |
-| **Exploration band** | In a band just above the threshold (say $p < 0.5$, amount < \$100), allow with probability $\varepsilon$; log the propensity | Unbiased labels where the decision is uncertain; enables off-policy evaluation | Costs real fraud; propensities must be logged correctly | **Default, small $\varepsilon$** |
+| **Exploration band** | In a band just above the threshold (say $p$ under 0.5, amount under \$100), allow with probability ε; log the propensity | Unbiased labels where the decision is uncertain; enables off-policy evaluation | Costs real fraud; propensities must be logged correctly | **Default, small ε** |
 | **Challenge as exploration** | Step up with 3-D Secure instead of allowing | A cheaper partial label: legitimate customers mostly pass, fraudsters mostly fail or abandon; liability for authenticated fraud usually shifts to the issuer | Not every flow supports it; challenge outcomes are a different label | **Where 3-D Secure is available** |
 | Random holdout | A small random share of traffic is decided by a fixed baseline policy (rules only) | Clean measurement of the model's lift | Pays the baseline's fraud on that share | Long-running evaluation |
 
 **The cost, explicitly.** Suppose 40% of blocks fall in the exploration band (117k/day) and
-$\varepsilon = 1\%$: 1,170 attempts/day go through; if 35% are fraud, that is 410 × (\$60 + \$15)
+$\varepsilon$ = 1%: 1,170 attempts/day go through; if 35% are fraud, that is 410 × (\$60 + \$15)
 ≈ **\$31k/day, ~\$0.9M/month**, about 0.8% of the \$110M monthly fraud loss, to keep the training
 data honest. The platform should fund it (reimburse merchants for explored fraud), because the
 platform, not the merchant, chose to run the experiment.
 
-**Using the data.** Each explored row carries its propensity $\pi_0(a \mid x)$, so a new policy
-$\pi$ can be evaluated off-policy with inverse propensity scoring,
+**Using the data.** Each explored row carries its propensity $\pi_0(a \mid x)$, the probability with which
+the old policy took action $a$. The idea of inverse propensity scoring: an attempt that was let through 1
+time in 100 speaks for 100 attempts like it, so count it 100 times. The value of a new policy
+$\pi$ is then estimated from the old logs as
 $\hat V(\pi) = \frac{1}{n}\sum_i \frac{\mathbb{1}[\pi(x_i) = a_i]}{\pi_0(a_i \mid x_i)} r_i$
-(Bottou et al., JMLR 2013), and training weights explored rows by $1/\pi_0 = 100$. Weights that
-large make estimates noisy: clip them (say at 20) and accept a small bias, and widen the band
+(Bottou et al., JMLR 2013), where $r_i$ is what row $i$ earned or lost and $\mathbb{1}[\dots]$ is 1 if
+the new policy would have done the same and 0 if not. Training likewise weights explored rows by
+$1/\pi_0 = 100$. Weights that
+large make estimates noisy: clip them (say at 20) and accept a small bias (the estimate is a little
+off-centre but far less scattered), and widen the band
 before raising $\varepsilon$. Without logged propensities none of this is possible, which is why
 `propensity` is a column in the decision log from day one.
 
@@ -489,14 +506,14 @@ tighten anything and loosen only within platform limits. (4) The expected-cost p
 action. (5) Review admission, subject to queue capacity.
 
 **Thresholds are money.** With amount $A$, dispute fee $F$ and merchant gross margin $m$, allowing
-costs $p(A + F)$ in expectation and blocking costs $(1 - p)\,mA$ (the margin on a good sale lost).
+costs $p(A + F)$ in expectation and blocking costs $(1 - p)mA$ (the margin on a good sale lost).
 Block when the first exceeds the second:
 
 ```math
-p(A + F) > (1 - p)\,m A \iff p > p^{*} = \frac{mA}{mA + A + F}
+p(A + F) > (1 - p)\,m A \iff p\,(mA + A + F) > mA \iff p > p^{*} = \frac{mA}{mA + A + F}
 ```
 
-| Merchant and amount | $mA$ | $p^*$ |
+| Merchant and amount | $mA$ | $p^{\ast}$ |
 |---|---|---|
 | Retail, \$60, margin 30%, fee \$15 | 18 | 18 / (18 + 75) = **0.19** |
 | Digital goods, \$60, margin 90% | 54 | 54 / (54 + 75) = **0.42** |
@@ -506,7 +523,7 @@ High-margin merchants should block *less*: a lost sale costs them more. The rule
 **calibrated** probabilities, so calibration per merchant segment is monitored like latency (the
 ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) section 10). A
 **challenge** fits between the two: with legitimate abandonment $c$ (say 10%) and liability for
-authenticated fraud shifted to the issuer, challenging costs about $(1 - p)\,c\,mA$, so where
+authenticated fraud shifted to the issuer, challenging costs about $(1 - p) \cdot c \cdot mA$, so where
 3-D Secure is available it beats blocking across the middle band; blocks remain for very high $p$
 and for flows that cannot be challenged (recurring charges, payouts).
 
@@ -523,13 +540,14 @@ to measure reviewer agreement; reviewer verdicts are fast labels, but only for t
 (`block if device_card_count_24h > 5 and amount > 200`), compiled, versioned, owned and given an
 expiry. A new rule runs in shadow first (evaluated and logged as "would block", no effect), is
 backtested on the decision log over matured months, then ramps behind a flag with a kill switch
-and last-known-good config ([`architecture/feature_flags.py`](../architecture/feature_flags.py)).
+and last-known-good config ([`architecture/feature_flags.hpp`](../architecture/feature_flags.hpp)).
 Without expiry, rule sets grow into thousands of overlapping rules nobody dares delete; retire a
 rule when the model already covers it at the same precision.
 
 **Explanations.** Rules explain themselves. For the tree model, TreeSHAP gives per-feature
 attributions that sum to the model's log-odds output minus a baseline (Lundberg et al., 2020).
-Its cost is $O(T L D^2)$: 500 trees × 256 leaves × 8² = 8.2 × 10⁶ operations, several ms on a core,
+Its cost is $O(T L D^2)$ for $T$ trees with $L$ leaves and depth $D$: 500 × 256 × 8² = 8.2 × 10⁶
+operations, several ms on a core,
 so compute it online only for non-allow decisions (~0.5% of attempts, ~23/s at peak) and on
 demand otherwise. Map the top attributions to ~30 stable reason families with fixed text ("card
 count on this device is unusually high"). Merchants and reviewers see reasons; the cardholder sees
@@ -551,7 +569,7 @@ to get exactly that. Neither extreme is a policy; the answer is per tier.
 
 The tier comes from merchant configuration and amount, never from anything the attacker controls,
 and degraded mode *tightens* edge limits, because an outage is also an invitation. The degraded
-scorer embodies the bounded-staleness rule of [`security/degraded.py`](../security/degraded.py):
+scorer embodies the bounded-staleness rule of [`security/degraded.hpp`](../security/degraded.hpp):
 cached rules and models are trusted up to TTL plus a stale window, after which T1 falls back to
 T0 behaviour; that file also shows the price, a revoked rule honoured until the cache expires.
 
@@ -565,7 +583,7 @@ T0 behaviour; that file also shows the price, a revoked rule honoured until the 
    among the old model's blocks: that needs the exploration data of 6.3.
 3. **Canary** on a small share of traffic with guardrails: block rate per merchant within ±20%,
    authorization rate, early-warning rate, review volume, latency; sequential tests from
-   [`observability/experiments.py`](../observability/experiments.py) so daily peeking does not
+   [`observability/experiments.hpp`](../observability/experiments.hpp) so daily peeking does not
    manufacture a false win.
 4. **Ramp**, keeping a permanent holdout, because the final verdict on fraud caught only arrives
    when labels mature, ~60 days later.
@@ -577,7 +595,10 @@ the score and of key features per segment:
 \text{PSI} = \sum_i (a_i - e_i)\,\ln\frac{a_i}{e_i}
 ```
 
-over score deciles, with the common rule of thumb of 0.1 (investigate) and 0.25 (act). Per
+over score deciles, with the common rule of thumb of 0.1 (investigate) and 0.25 (act). Here $a_i$ is the
+share of attempts in bin $i$ now and $e_i$ the share in the reference period; 0 means nothing moved. Two
+bins that go from 50/50 to 60/40 give 0.1 × ln 1.2 − 0.1 × ln 0.8 = 0.04. (Put a small floor such as 0.01%
+under every share: an empty bin would make the logarithm infinite.) Per
 segment matters: a global PSI is diluted by a merchant-level attack that moves one merchant's
 block rate from 0.5% to 5%. Attackers probe thresholds with small amounts and move to new BIN
 ranges and merchants within days, so the fast signals are block-rate anomalies per merchant, BIN
@@ -594,7 +615,7 @@ three speeds for one adversary.
 | 10x volume (45k scores/s peak) | 650 GB of hot counters, 20 TB of long windows, 1.35M counter updates/s | More shards by entity hash; per-score compute stays small; a RAM cache in front of the SSD store for hot entities |
 | Card-testing floods at 100x | The scorer spends its capacity on junk | Edge token buckets and Count-Min velocity before scoring; a cheap pre-score rule tier; load shedding that drops exploration and T2 model work first, never T0 decisions ([`reliability`](../reliability/) section 6) |
 | 1M merchants writing rules | Evaluating every rule on every attempt | Index rules by merchant and compile per merchant; caps on rule count and complexity; per-merchant evaluation budgets |
-| Fraud rings sharing devices, addresses and bank accounts | Per-entity counters miss collusion across accounts | Batch graph features: connected components over shared identifiers, refreshed daily ([`stream_processing/mapreduce.py`](../stream_processing/mapreduce.py) for the iterative join), served as profile features; real-time graph traversal only if a measured gap justifies it |
+| Fraud rings sharing devices, addresses and bank accounts | Per-entity counters miss collusion across accounts | Batch graph features: connected components over shared identifiers, refreshed daily ([`stream_processing/mapreduce.hpp`](../stream_processing/mapreduce.hpp) for the iterative join), served as profile features; real-time graph traversal only if a measured gap justifies it |
 | Large merchants want their own model | A global model under-fits their customers | Global model with merchant features; a merchant-specific model only when its label volume supports one (roughly a thousand fraud labels a month or more) |
 | Multi-region and data residency | Counters span regions; EU data must stay in the EU | Region-local scoring with CRDT counter merges (6.1); models replicated read-only; training on regional data, or on features that may leave the region ([`architecture`](../architecture/) section 11) |
 
@@ -612,7 +633,7 @@ the event log long enough to replay.
 | Scorer unavailable | Health checks, caller error rate | Callers apply the tier policy (6.5); in-process degraded scorer for T1 | Degraded decisions, T0 holds |
 | Hot-counter shard lost | Replica health | Fail over to a replica; seconds of lost increments under-count velocity, so degraded mode tightens limits | Brief blind spot for bursts |
 | Long-window store slow | Per-call deadline | Fallback model trained without long-window features, marked `degraded` | Slightly worse ranking |
-| Stream job lagging | Watermark lag vs wall clock | Long windows go stale (alert); short-window rules still see everything | Little, for minutes |
+| Stream job lagging | Watermark (the time up to which events are complete) vs wall clock | Long windows go stale (alert); short-window rules still see everything | Little, for minutes |
 | Bad model release | Canary guardrails, block-rate anomaly per merchant | Previous model stays loaded; rollback is a flag flip | Contained to the canary |
 | Bad rule (blocks a whole country) | Block-rate spike per segment | Kill switch; rules ship through shadow and ramp | Minutes of false declines |
 | Retry storm | Idempotency hits | Attempt-id dedup stops double counting | None |
@@ -637,7 +658,7 @@ chosen in advance, and the attacker cannot pick the tier.**
   move the global model.
 - **Insiders.** Reviewers can release money and allow-list customers: every review action and
   rule change is written to a tamper-evident audit log (the hash chain of
-  [`security/audit_log.py`](../security/audit_log.py)), allow-listing needs two people, and the
+  [`security/audit_log.hpp`](../security/audit_log.hpp)), allow-listing needs two people, and the
   review tool shows the minimum personal data needed.
 - **Privacy.** Identifiers are keyed hashes (HMAC with a managed key) so features join without
   being reversible; the card fingerprint comes from the vault of
@@ -669,7 +690,7 @@ chosen in advance, and the attacker cannot pick the tier.**
 Dashboards: decision mix (allow, block, review, challenge) per merchant and country; fraud caught
 and false-positive volume at maturity; early-warning rate; exploration volume and cost;
 reviewer agreement; per-stage latency and fallback rates. Model experiments use the statistics in
-[`observability/experiments.py`](../observability/experiments.py) (sample-ratio mismatch checks,
+[`observability/experiments.hpp`](../observability/experiments.hpp) (sample-ratio mismatch checks,
 sequential boundaries) and the platform in
 [`30-experimentation-platform.md`](30-experimentation-platform.md); the error bars on a fraud
 recall measured from a few thousand matured positives are the subject of the ML repo's
@@ -731,8 +752,8 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
    usable and every merchant question answerable. Anything you forget to log costs ~120 days of
    history before a model can use it.
 2. **Thresholds are a P&L decision, owned by product and risk, not by the model team.**
-   $p^* = mA/(mA + A + F)$ moves with margin and amount; calibration is therefore an SLO, and ten
-   points of precision are worth \$2.9M/day of good sales (~\$0.9M/day of margin) here.
+   $p^{\ast} = mA/(mA + A + F)$ moves with margin and amount; calibration is therefore an SLO, and ten
+   points of precision (50% → 60%) are worth \$2.9M/day of good sales (~\$0.9M/day of margin) here.
 3. **Time is the enemy twice.** Features seconds late miss bursts, labels weeks late bias
    training toward "new attacks are safe". The answer is architectural: synchronous short
    windows, maturity-aware training, and a three-speed defence.
@@ -747,7 +768,8 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
 
 ## 13. Common mistakes and red flags
 
-- Accuracy or AUC as the goal, with a fixed 0.5 threshold and no cost of a false decline.
+- Accuracy or AUC as the goal, with a fixed 0.5 threshold and no cost of a false decline. (Saying "fine"
+  to every payment is 99.7% accurate and stops no fraud.)
 - Features computed by a separate batch job with "latest value" joins: leakage and skew.
 - Velocity features fed only by a stream job that excludes the current attempt.
 - Training on the last 30 days as if unlabelled meant legitimate.
@@ -779,7 +801,7 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
    The velocity counters can be incremented twice, so a customer's retry looks like an attack and
    the second call may block a payment the first allowed. Key both the decision and the counter
    increments on `attempt_id` with an insert-if-absent: a retry returns the stored decision and
-   touches no counter ([`api_design/idempotency.py`](../api_design/idempotency.py)).
+   touches no counter ([`api_design/idempotency.hpp`](../api_design/idempotency.hpp)).
 
    </details>
 
@@ -799,7 +821,7 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
    You need labels where the current model blocks: the exploration band (allowed with logged
    propensity) or challenge outcomes, plus a random holdout. Estimate the new policy's loss with
    inverse propensity scoring on those rows, clip large weights, and report the confidence
-   interval: with $\varepsilon = 1\%$ the estimate is noisy, so the ramp is gradual and watched.
+   interval: with $\varepsilon$ = 1% the estimate is noisy, so the ramp is gradual and watched.
 
    </details>
 
@@ -879,7 +901,7 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
    challenge band widens and blocking becomes rare. Per-account velocity is useless against
    credential stuffing (one try per account from thousands of IPs), so the features move to
    site-wide failure ratios, breached-password checks and device reputation, the layered defences
-   simulated in [`security/abuse.py`](../security/abuse.py). Labels come from confirmed takeovers
+   simulated in [`security/abuse.hpp`](../security/abuse.hpp). Labels come from confirmed takeovers
    and password resets within days, so label delay shrinks.
 
    </details>
@@ -966,10 +988,10 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
   commonly around 120 days.
 - **Companion code:** [`stream_processing`](../stream_processing/) (`SlidingWindows`,
   `temporal_join`, MapReduce), [`probabilistic`](../probabilistic/) (Count-Min velocity,
-  HyperLogLog distinct counts), [`security`](../security/) (`degraded.py` fail-open/closed,
-  `audit_log.py`, `abuse.py`), [`reliability`](../reliability/) (`rate_limiters.py`,
+  HyperLogLog distinct counts), [`security`](../security/) (`degraded.hpp` fail-open/closed,
+  `audit_log.hpp`, `abuse.hpp`), [`reliability`](../reliability/) (`rate_limiters.hpp`,
   deadlines and load shedding), [`replication`](../replication/) (`GCounter`),
-  [`observability`](../observability/) (`experiments.py`); the ML repo's
+  [`observability`](../observability/) (`experiments.cpp`); the ML repo's
   [evals module](https://github.com/aman1117/ml/tree/main/evals) (calibration, leakage, error bars).
 
 Related designs: [`17-payment-system.md`](17-payment-system.md) (the payment path this scorer

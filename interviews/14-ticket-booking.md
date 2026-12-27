@@ -2,7 +2,7 @@
 
 > **Asked at:** Ticketmaster/Live Nation, StubHub, SeatGeek, Amazon, Microsoft, Google, Meta, Shopify, Stripe · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`databases`](../databases/) (write skew, conditional updates, `FOR UPDATE`, `SKIP LOCKED`), [`reliability`](../reliability/) (admission control, load shedding, rate limits), [`caching`](../caching/) (CDN, stampedes, hot keys), [`partitioning`](../partitioning/) (hot rows), [`api_design`](../api_design/) (idempotency), [`architecture`](../architecture/) (sagas, holds, cells), [`estimation`](../estimation/) (Little's law)
-> **Prerequisite reading:** sections 5 and 10 of [`databases`](../databases/) with [`anomalies.py`](../databases/anomalies.py) and [`contention.py`](../databases/contention.py), section 6 of [`reliability`](../reliability/) (overload), [`api_design/idempotency.py`](../api_design/idempotency.py), [`architecture/saga.py`](../architecture/saga.py)
+> **Prerequisite reading:** sections 5 and 10 of [`databases`](../databases/) with [`anomalies.hpp`](../databases/anomalies.hpp) and [`contention.hpp`](../databases/contention.hpp), section 6 of [`reliability`](../reliability/) (overload), [`api_design/idempotency.hpp`](../api_design/idempotency.hpp), [`architecture/saga.hpp`](../architecture/saga.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -18,7 +18,7 @@ availability search are the subject of the sibling problem
 | Minutes | What you do | What the interviewer wants to see |
 |---|---|---|
 | 0–5 | Clarify: reserved seats vs general admission, onsale size, fairness, hold time, bots | You find the flash sale is the problem |
-| 5–10 | Estimates with and without a waiting room | Demand is 40x supply; the DB needs hundreds of writes/s, the edge hundreds of thousands of requests/s |
+| 5–10 | Estimates with and without a waiting room | Demand is 100x supply (2M people for 20,000 orders); the DB needs hundreds of writes/s, the edge hundreds of thousands of requests/s |
 | 10–14 | APIs: queue, admission, seat map, hold, order | Signed tokens, idempotent holds and orders |
 | 14–18 | Data model: seats, holds, orders, per-event partition | One atomic statement per hold |
 | 18–26 | High-level design + the critical path | Edge-enforced admission, small origin |
@@ -50,7 +50,7 @@ holds on expiry or cancel.
 |---|---|---|
 | No double sale | 0 seats sold twice, ever (audited) | The core invariant |
 | No oversell of GA | sold ≤ capacity | Safety and legal capacity limits |
-| Hold latency for admitted users | p99 < 500 ms | They are racing others for seats |
+| Hold latency for admitted users | p99 < 500 ms (99 of 100 are faster) | They are racing others for seats |
 | Waiting room availability | 99.99% during an onsale; it is the front door | If it fails, the crowd hits the origin |
 | Fairness | admission in queue order; randomized among those who arrived before the onsale time | Trust, regulation, PR |
 | Throughput | sell out 50k seats in ~15 min without errors | Business expectation |
@@ -76,7 +76,8 @@ the seconds between 09:59:59 and 10:00:05. **Demand is 2M / 20k orders = 100x th
 orders**: 99% of these users will not get tickets whatever you build.
 
 **With a waiting room.** Choose how many concurrent shoppers the purchase path can serve comfortably,
-say $L = 5{,}000$; Little's law gives the admission rate:
+say $L = 5{,}000$. Each place is free again after 180 s, so 5,000/180 places open up every second.
+That is Little's law, and it gives the admission rate:
 
 ```math
 \lambda = \frac{L}{W} = \frac{5{,}000}{180\text{ s}} = 28\text{ admits/s}
@@ -116,14 +117,16 @@ Authorization: Bearer <user token>
 201 {"queue_token": "eyJ...", "joined_before_open": true}
 ```
 
-The `queue_token` is signed (HMAC, see [`api_design/webhooks.py`](../api_design/webhooks.py)) and
+The `queue_token` is signed (HMAC, see [`api_design/webhooks.hpp`](../api_design/webhooks.hpp)) and
 contains `{onsale, user_id, device_id, number, issued_at}`. A user who joins before the opening gets
 a pseudorandom `number` in [0, 1) that is a pure function of who they are:
-`number = HMAC-SHA256(onsale_secret, user_id)`, first 8 bytes / $2^{64}$ (the shuffle, done up front).
+`number = HMAC-SHA256(onsale_secret, user_id)`, first 8 bytes / $2^{64}$ (the shuffle, done up front:
+8 bytes are a whole number from 0 to $2^{64} - 1$, and a good hash makes each equally likely).
 Because it is recomputed rather than drawn, re-joining from another tab or device returns the same
 number with no lookup and nobody can redraw; because `onsale_secret` is server-only, nobody can
 predict or grind it. Publish `SHA-256(onsale_secret)` before the onsale and reveal the secret after,
-and anyone can audit their own draw. Later arrivals get 1, 2, 3, ... in arrival order, so every
+and anyone can audit their own draw: nobody can find a second secret with the same hash, so the
+published hash fixes the draw in advance. Later arrivals get 1, 2, 3, ... in arrival order, so every
 pre-open joiner sorts ahead of every late one. The number lives **in the token** and, for pre-open
 joiners, is reproducible from the user id, so the queue service keeps almost no state.
 
@@ -132,16 +135,17 @@ joiners, is reproducible from the user id, so the queue service keeps almost no 
 ```http
 GET /v1/onsales/os_77/queue/status
 200 Cache-Control: public, max-age=2
-{"serving": 0.0103, "preopen_count": 1950000, "admit_rate_per_s": 28, "remaining_estimate": 20000,
- "state": "SELLING"}
+{"serving": 0.0103, "preopen_count": 1950000, "admit_rate_per_s": 28, "shoppers_inside": 5000,
+ "remaining_estimate": 20000, "state": "SELLING"}
 ```
 
 The client computes its own position (`(number - serving) x preopen_count` for a pre-open draw,
+because the draws are spread evenly and a share x of the early joiners drew less than x;
 `number - serving` after) and wait (`position / admit_rate`). In the example, 0.0103 x 1.95M ≈
-20,000 admitted so far (~12 minutes at 28/s). About $L$ = 5,000 of them are still shopping, so
-(20,000 − 5,000) x 0.8 = 12,000 orders have completed, 30,000 seats are sold, and 20,000 seats
-are unsold or held: the `remaining_estimate` above.
-2M clients polling every 15 s cost the origin one request per CDN node per 2 s.
+20,000 admitted so far (~12 minutes at 28/s). About $L$ = 5,000 of them are still shopping
+(`shoppers_inside`), so (20,000 − 5,000) x 0.8 = 12,000 orders have completed, 30,000 seats are
+sold, and 20,000 seats are unsold or held: the `remaining_estimate` above. 2M clients polling every
+15 s cost the origin one request per CDN node per 2 s.
 
 **Admission** (exchange a queue token whose number is ≤ `serving` for an access token):
 
@@ -171,7 +175,7 @@ Idempotency-Key: 0d8c...
 **Order:** `POST /v1/orders` with `Idempotency-Key` and `{"hold_id": "h_301", "payment_method": "pm_1"}`
 → `201 {"order_id": "o_5", "status": "CONFIRMED", "tickets": [...]}`, `410 HOLD_EXPIRED`,
 `402 PAYMENT_DECLINED` (hold stays until it expires so the user can retry another card).
-`DELETE /v1/holds/h_301` releases early. Idempotency follows [`idempotency.py`](../api_design/idempotency.py):
+`DELETE /v1/holds/h_301` releases early. Idempotency follows [`idempotency.hpp`](../api_design/idempotency.hpp):
 same key + different body → 422; concurrent duplicate → 409; replay returns the stored response.
 
 ## 4. Data model and storage choice
@@ -213,9 +217,10 @@ CREATE TABLE ga_tickets (               -- general admission: one row per sellab
 **Waiting room state** (Redis, per onsale, small): `os:{id}:next` (INCR for late arrivals),
 `os:{id}:serving` (the serving value), `os:{id}:late` (hash user id → sequence number, only for the
 ~50k post-open arrivals, so a re-join returns the same number), and the pre-open count as a
-HyperLogLog (`PFADD` per join: 12 KB, ~0.8% standard error, ample for a position estimate, and a
-re-join is not double-counted; [`probabilistic`](../probabilistic/)). Pre-open numbers need no
-state at all: they are recomputed from the HMAC. Total: a few MB.
+HyperLogLog (`PFADD` per join: 16,384 registers of 6 bits = 12 KB, standard error
+$1.04/\sqrt{16{,}384}$ = 0.8%, ample for a position estimate, and a re-join is not double-counted;
+[`probabilistic`](../probabilistic/)). Pre-open numbers need no state at all: they are recomputed
+from the HMAC. Total: a few MB.
 
 **Seat-map cache:** `seatmap:{event}` = bitmap + version, rebuilt from the database's change stream
 (CDC) every second; the database is never read for the map.
@@ -317,22 +322,24 @@ Three mechanisms make it robust:
   value.
 - **Everything the crowd reads is identical and cacheable.** One status document per onsale, 2 s CDN
   TTL: 133k polls/s become a few origin requests per second. The stampede protections of
-  [`caching`](../caching/) (`stampede.py`: request coalescing at the CDN) apply as is.
+  [`caching`](../caching/) (`stampede.hpp`: request coalescing at the CDN) apply as is.
 - **The admit rate is a feedback loop.** Start at $\lambda = L/W = 28$/s. Every 5 s, if hold p99 <
   300 ms and concurrent shoppers < $L$, add 2 admits/s; if p99 > 500 ms or DB CPU > 70%, halve the
   rate (additive increase, multiplicative decrease, as in TCP congestion control). This is admission control from
   [`reliability`](../reliability/) section 6 applied before the request exists, so the origin never
-  enters the congestion-collapse region measured in [`metastable.py`](../reliability/metastable.py).
+  enters the congestion-collapse region measured in [`metastable.hpp`](../reliability/metastable.hpp).
 
-**Tell people early.** With `remaining_estimate` = unsold + held seats and ~2.5 tickets per order,
-a fan whose position exceeds `remaining / 2.5 / 0.8` is very unlikely to buy; show it. 1.9M people
-leaving early is a feature for them and for your edge bill.
+**Tell people early.** `remaining_estimate` = unsold + held seats, but part of it is already spoken
+for. In the status above, the 5,000 shoppers inside will buy 5,000 × 0.8 × 2.5 = 10,000 of the
+20,000 remaining seats, so only the next 10,000 / 2.5 / 0.8 = 5,000 people in the queue still have a
+chance. In general, a fan whose position exceeds `remaining / 2.5 / 0.8 - shoppers_inside` is very
+unlikely to buy; show it. 1.9M people leaving early is a feature for them and for your edge bill.
 
 ### 6.2 Seat holds with a TTL, without double sale
 
 **Problem.** "Is A-12-7 free? Then mark it held" is a check-then-act. Under READ COMMITTED or
 snapshot isolation two transactions can both see it free: the lost update and write-skew rows of the
-[`anomalies.py`](../databases/anomalies.py) table.
+[`anomalies.hpp`](../databases/anomalies.hpp) table.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -363,8 +370,9 @@ COMMIT;
 - **All-or-nothing:** a hold for 4 seats either takes 4 or rolls back; the client gets the exact
   unavailable seats and the new map version.
 - **Deadlocks:** two holds over overlapping seat sets can lock in different orders; always lock in
-  sorted `seat_id` order (or `SELECT ... ORDER BY seat_id FOR UPDATE` first), the cycle
-  [`twopl.py`](../databases/twopl.py) detects otherwise.
+  sorted `seat_id` order (or `SELECT ... ORDER BY seat_id FOR UPDATE` first). A deadlock needs a
+  circle, someone who holds a later seat and waits for an earlier one, and sorted order never does
+  that; it is the cycle [`twopl.hpp`](../databases/twopl.hpp) detects otherwise.
 - **Lazy expiry:** an expired hold counts as available in the predicate itself, so a slow sweeper
   never blocks sales; the sweeper only tidies rows and publishes seat-map changes. The `holds` row
   needs the same treatment: the transaction first runs `UPDATE holds SET status = 'EXPIRED' WHERE
@@ -372,14 +380,18 @@ COMMIT;
   the `one_active_hold` index would lock a fan out until the sweeper catches up.
 
 **The TTL is an economic parameter.** The 20% of admits who do not buy (section 2's 80% conversion)
-abandon their holds, and each abandoned hold locks its seats for the full TTL. At steady state:
+abandon their holds, and each abandoned hold locks its seats for the full TTL. By Little's law again,
+locked seats = seats locked per second × how long each stays locked:
 
 ```math
 28\ \tfrac{\text{admits}}{\text{s}} \times 2.5\ \text{seats} \times 0.2\ \text{abandon} \times 600\text{ s} = 8{,}400\text{ seats} \quad (17\%\text{ of the house})
 ```
 
-With an 8-minute hold it is 6,720; with 5 minutes 4,200. Use a short TTL during flash sales, release
-on explicit cancel and on page exit, and **extend** the hold only when payment starts (section 6.4).
+With an 8-minute hold it is 6,720; with 5 minutes 4,200. The formula needs a sale that outlasts the
+TTL: admits take 28 × 2.5 = 70 seats/s, so after 714 s all 50,000 seats are sold or held. A
+20-minute TTL never reaches 16,800; it locks the 14 × 714 = 10,000 seats of everyone who abandons,
+20% of the house, until those holds expire. Use a short TTL during flash sales, release on explicit
+cancel and on page exit, and **extend** the hold only when payment starts (section 6.4).
 
 ### 6.3 Hot inventory rows: general admission and "best available"
 
@@ -388,7 +400,7 @@ Every purchase updates the same row, and a row lock is held until commit (includ
 so one hot row serializes all buyers: roughly $1/t_{\text{lock}}$, about 1,000 updates/s at ~1 ms per
 transaction, fewer with replication waits. Through the waiting room you need ~85/s for one show, but
 a festival with 200k tickets and a higher admit rate, or a platform that sells many GA events from
-one row each, approaches that ceiling, and `contention.py` shows throughput falling as hot rows shrink.
+one row each, approaches that ceiling, and `contention.hpp` shows throughput falling as hot rows shrink.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -415,13 +427,13 @@ and bought the seat. Charging the first fan for a seat they cannot get is the bu
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Long TTL | 20-minute holds | fewer races | locks inventory (6.2 math: 16,800 seats at 20 min) | low-demand events |
+| Long TTL | 20-minute holds | fewer races | locks inventory (6.2 math: 10,000 seats, 20% of the house, until the holds expire) | low-demand events |
 | Charge, then convert | capture payment, then mark seats sold | simple | race above → refunds, angry fans | never in flash sales |
 | Extend on payment start | hold → `PAYING`, expiry + 5 min, guarded by hold version | closes the common race | a crashed payment holds seats 5 min longer | **part of the choice** |
 | Authorize → convert → capture | authorization reserves funds; convert hold in one DB txn; capture only if converted, else void | no money moves for a seat you can't deliver | two PSP calls | **the choice** |
 
 **Choice: extend on payment start, then authorize → convert → capture**, an orchestrated saga with
-the holds before the pivot exactly as in [`architecture/saga.py`](../architecture/saga.py):
+the holds before the pivot exactly as in [`architecture/saga.hpp`](../architecture/saga.hpp):
 
 ```sql
 -- convert: succeeds only if this hold still owns every seat
@@ -432,14 +444,14 @@ INSERT INTO orders (..., hold_id) ...;                                -- UNIQUE(
 ```
 
 Every PSP call carries an idempotency key derived from the order id, so a retried authorize or
-capture is the same operation ([`idempotency.py`](../api_design/idempotency.py)). **The extension
+capture is the same operation ([`idempotency.hpp`](../api_design/idempotency.hpp)). **The extension
 must touch the seat rows, not just the hold row:** the lazy-expiry predicate of 6.2 reads
 `seats.hold_expires`, so "hold → `PAYING`, expiry + 5 min" is one transaction that also runs
 `UPDATE seats SET hold_expires = now() + interval '5 minutes' WHERE hold_id = :hold AND status =
 'HELD' AND hold_expires > now()` and requires it to match every seat; extending only `holds` would
 let another fan's hold reclaim seats mid-payment. If the conversion
 matches fewer rows than seats, void the authorization: the fan sees "your hold expired", no money
-moved. The order's state machine and the outbox ([`messaging/outbox.py`](../messaging/outbox.py))
+moved. The order's state machine and the outbox ([`messaging/outbox.hpp`](../messaging/outbox.hpp))
 trigger ticket issuance and email exactly once from the committed state. Multi-step payments,
 pay-later and reconciliation are deepened in [`26-hotel-reservation.md`](26-hotel-reservation.md).
 
@@ -448,7 +460,7 @@ pay-later and reconciliation are deepened in [`26-hotel-reservation.md`](26-hote
 | Growth | What breaks | Fix |
 |---|---|---|
 | 10x crowd (20M for a stadium tour of 40 dates) | edge request budget, waiting-room joins, bots | one queue per onsale with a selector for dates; registration ahead to size invitations; edge compute for token checks |
-| Many mega onsales at 10:00 | shared DB and services | a cell per mega onsale ([`architecture`](../architecture/) `cells.py`): dedicated inventory shard, Redis and booking pool; the rest of the catalogue in shared cells |
+| Many mega onsales at 10:00 | shared DB and services | a cell per mega onsale ([`architecture`](../architecture/) `cells.hpp`): dedicated inventory shard, Redis and booking pool; the rest of the catalogue in shared cells |
 | 10x events overall | catalogue and order volume (still GBs) | shard by `event_id`; orders by `user_id` with a global index on `event_id` |
 | Global onsales | latency for distant fans | edge and waiting room global; inventory for an event homed in one region (single writer, no multi-master on seats) |
 | Resale, transfers | ticket identity and ownership | tickets as first-class rows with ownership history and rotating barcodes |
@@ -462,7 +474,7 @@ The inventory core never needs to be large; what scales is the edge and the numb
 | Origin overload despite queue | hold p99, DB CPU | controller halves the admit rate; shed seat-map refreshes before holds | slower admission, no errors for admitted users |
 | Redis (waiting room) restart | health check | numbers are in signed tokens; restore `serving` from its last durable checkpoint | status pauses seconds |
 | Inventory DB primary failover | replication health | synchronous replica, RPO 0; pause admissions; extend active holds by the outage length | a minute of "please wait" |
-| PSP slow or down | auth latency, error rate | holds in `PAYING` extended; circuit breaker ([`resilience.py`](../reliability/resilience.py)); pause admissions so seats aren't held by people who cannot pay | checkout waits |
+| PSP slow or down | auth latency, error rate | holds in `PAYING` extended; circuit breaker ([`resilience.hpp`](../reliability/resilience.hpp)); pause admissions so seats aren't held by people who cannot pay | checkout waits |
 | Sweeper stops | expired-hold backlog | lazy expiry keeps sales correct; alert on backlog | stale seat map |
 | Retry storm from clients | request rate per token | idempotency keys; jittered client retries; per-token rate limits | none |
 | Bot surge at open | edge bot scores, ASN spikes | block/challenge at the edge; queue tokens bound to device and account | humans unaffected |
@@ -492,13 +504,14 @@ The inventory core never needs to be large; what scales is the edge and the numb
 | Hold latency for admitted users | p99 < 500 ms | fairness inside the room |
 | Hold success rate | tracked, not an SLO (conflicts are normal) | spot seat-map staleness |
 | Waiting room availability | 99.99% during onsale | the front door |
-| Admission order inversions | < 0.1% admitted out of number order | fairness |
+| Admission order inversions (pairs of people let in in the wrong order, as a share of all pairs) | < 0.1% | fairness |
 | Queue status staleness | < 5 s | trust |
 | Time to sell out, conversion per admit | dashboards | tune $L$, TTL, admit rate |
 
 Run a dedicated "onsale war room" dashboard: admit rate, concurrent shoppers, hold p99, DB CPU and
-lock waits, PSP latency, bot block rate, remaining inventory. Load-test each mega onsale's cell ahead
-of time with recorded traffic shapes ([`observability`](../observability/) for burn-rate alerts).
+lock waits, PSP latency, bot block rate, remaining inventory. Load-test each mega onsale's cell
+ahead of time with recorded traffic shapes ([`observability`](../observability/) for burn-rate
+alerts: errors now ÷ errors the SLO allows).
 
 ## 11. Cost
 
@@ -550,7 +563,8 @@ Principal-only insights:
 - **Isolate the blast radius.** A mega onsale gets its own cell so a famous tour cannot take down every
   other event's checkout, which is how flash sales become company-wide incidents.
 - **Randomization moves the bot incentive from speed to identity count.** Once arriving at T−1 s
-  stops helping, the winning strategy becomes holding 10,000 accounts and taking 10,000 draws. The
+  stops helping, the winning strategy becomes holding 10,000 accounts and taking 10,000 draws: of 2M
+  draws 25,000 win, so they buy about 10,000 × 25,000 / 2,000,000 = 125 admissions. The
   random pre-queue is only fair when paired with something scarce per human: verified
   registration, a payment-instrument fingerprint unique per event, phone or device attestation.
   Say what the attacker will do next after your mechanism works.
@@ -761,6 +775,6 @@ Principal-only insights:
 - **US Better Online Ticket Sales (BOTS) Act** (2016): outlaws circumventing ticket purchase limits
   with bots.
 - **Kleppmann, *Designing Data-Intensive Applications*** (O'Reilly, 2017), chapter 7: write skew and
-  phantoms with the meeting-room booking example, materialized in [`anomalies.py`](../databases/anomalies.py).
+  phantoms with the meeting-room booking example, materialized in [`anomalies.hpp`](../databases/anomalies.hpp).
 - Related designs: [`26-hotel-reservation.md`](26-hotel-reservation.md) (multi-night inventory,
   overbooking, payments), [`02-rate-limiter.md`](02-rate-limiter.md), [`17-payment-system.md`](17-payment-system.md).

@@ -2,7 +2,7 @@
 
 > **Asked at:** Google (Maps), Meta, Amazon, Uber, DoorDash, Yelp, Microsoft (Bing Maps) · **Difficulty:** ★★☆ · **Time:** 45–60 min
 > **Concepts:** [`search_geo`](../search_geo/) (geohash, quadtree, S2/H3), [`caching`](../caching/), [`databases`](../databases/), [`partitioning`](../partitioning/), [`messaging`](../messaging/) (CDC), [`blob_storage`](../blob_storage/) (photos), [`replication`](../replication/)
-> **Prerequisite reading:** sections 10–14 of [`search_geo/README.md`](../search_geo/README.md) with [`search_geo/geohash.py`](../search_geo/geohash.py) and [`search_geo/quadtree.py`](../search_geo/quadtree.py); the CDC indexing pipeline (section 8 of the same README); cache-aside and invalidation in [`caching`](../caching/).
+> **Prerequisite reading:** sections 10–14 of [`search_geo/README.md`](../search_geo/README.md) with [`search_geo/geohash.hpp`](../search_geo/geohash.hpp) and [`search_geo/quadtree.hpp`](../search_geo/quadtree.hpp); the CDC indexing pipeline (section 8 of the same README); cache-aside and invalidation in [`caching`](../caching/).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -45,7 +45,7 @@ cost is not the index at all, it is the photos.
 
 | Non-functional | Target | Why |
 |---|---|---|
-| Search latency | p99 < 200 ms server-side | Interactive map panning |
+| Search latency | p99 < 200 ms server-side (99 of 100 are faster) | Interactive map panning |
 | Details latency | p99 < 100 ms | Most traffic |
 | Availability | 99.99% reads, 99.9% writes | Reads are the product; edits can wait |
 | Consistency | Eventual for search (≤ 1 min), read-your-writes for an owner's own edits | Search is a derived view |
@@ -58,7 +58,7 @@ cost is not the index at all, it is the photos.
 ## 2. Back-of-the-envelope estimates
 
 Assumptions: 100M DAU; 5 searches per user per day; 3 detail views per search; 200M places;
-1% of places edited per day; peak/average = 3 (lunch and dinner in big markets).
+1% of places edited per day; peak/average = 3 (lunch and dinner in big markets); a day has 86,400 s.
 
 **Read QPS**
 
@@ -66,8 +66,8 @@ Assumptions: 100M DAU; 5 searches per user per day; 3 detail views per search; 2
 \text{search: } \frac{100\text{M} \cdot 5}{86{,}400} = \frac{5 \times 10^{8}}{86{,}400} \approx 5{,}800/\text{s},\ \text{peak} \approx 17{,}400/\text{s} \qquad \text{details: } 3\times \Rightarrow 17{,}400/\text{s},\ \text{peak} \approx 52{,}000/\text{s}
 ```
 
-**Write QPS:** $200\text{M} \times 1\% = 2\text{M}$ edits/day $= 23$/s. Rating aggregates from
-~10M reviews/day add 116/s. Reads outnumber writes ~250:1 for search alone.
+**Write QPS:** 1% of 200M places = 2M edits/day = 23/s. Rating aggregates from ~10M reviews/day add
+116/s. Searches alone outnumber edits ~250:1, and all index updates together ~42:1.
 
 **Storage**
 
@@ -122,13 +122,13 @@ Authorization: Bearer <token>
   used so the client can draw it. Viewport search uses `bbox=minLat,minLng,maxLat,maxLng`.
 - **Pagination:** an opaque, signed keyset token encoding `(index snapshot, last score,
   last place_id)`; offsets would skip or repeat results as the index refreshes
-  ([`api_design/pagination.py`](../api_design/pagination.py)). Cap at ~5 pages: people
+  ([`api_design/pagination.hpp`](../api_design/pagination.hpp)). Cap at ~5 pages: people
   refine rather than scroll.
 - **Details:** `GET /v1/places/{id}` with `ETag`; an owner passes `min_version` from their last
   write to get read-your-writes.
 - **Owner writes:** `POST /v1/places` with `Idempotency-Key`; `PATCH /v1/places/{id}` with
   `If-Match: "<version>"` so two editors cannot silently overwrite each other
-  ([`api_design/etag.py`](../api_design/etag.py)); `412` on conflict.
+  ([`api_design/etag.hpp`](../api_design/etag.hpp)); `412` on conflict.
 - **Rate limits:** per API key and per IP (scraping is the main abuse); `429` with
   `Retry-After`.
 
@@ -202,13 +202,13 @@ flowchart LR
     CDN --> OBJ[("Object storage<br/>photos")]
 ```
 
-**Read path.** The search service looks up local density, picks a radius (or uses the
-viewport), checks the candidate cache, otherwise queries the index shard covering that area
-with geo + category + filters and a cheap score, re-ranks the top few hundred with the full
-formula using the user's exact location, and hydrates names and thumbnails from the details
-cache. **Write path.** Owner edits commit to Postgres; CDC streams the row change to Kafka;
-the indexer recomputes derived fields (Bayesian rating, open-hours bitmap) and upserts the
-document with its version; the same event invalidates the details cache.
+**Read path.** The search service looks up local density, picks a radius (or uses the viewport),
+checks the candidate cache of the user's cell, otherwise queries the index shard covering that cell
+plus a margin (6.5), using geo + category + filters and a cheap score, re-ranks the top few hundred
+with the full formula using the user's exact location, and hydrates names and thumbnails from the
+details cache. **Write path.** Owner edits commit to Postgres; CDC streams the row change to Kafka;
+the indexer recomputes derived fields (Bayesian rating, open-hours bitmap) and upserts the document
+with its version; the same event invalidates the details cache.
 
 ```mermaid
 sequenceDiagram
@@ -224,10 +224,10 @@ sequenceDiagram
     S->>S: radius for 60 candidates, round to 1.2 km bucket
     S->>Q: get dr5ru6 ramen r1200
     Q-->>S: miss
-    S->>I: geo_distance 1.2 km, category 431, open bitmap slot now
-    I-->>S: 74 candidates with cheap scores
+    S->>I: geo_distance 1.76 km around the cell centre, category 431, open bitmap slot now
+    I-->>S: 158 candidates with cheap scores
     S->>Q: put candidates, TTL 60 s
-    S->>S: exact distance from user, full score, keep 20
+    S->>S: exact distance from user, 74 within 1.2 km, full score, keep 20
     S->>H: multi-get 20 summaries
     H-->>S: names, thumbnails
     S-->>U: 20 results, search_radius_m 1200, page token
@@ -256,31 +256,32 @@ sequenceDiagram
 
 ### 6.1 The spatial index
 
-A lat/lng B-tree selects a band 2 km tall around the planet: with 200M places over ~120
-degrees of populated latitude that is ~30,000 rows to return a few dozen
-([`search_geo`](../search_geo/) section 10). You need a key whose 1-D order keeps 2-D
-neighbours together, or a tree built for two dimensions.
+A lat/lng B-tree selects a band 2 km (0.018 degrees) tall around the planet: with 200M places over
+~120 degrees of populated latitude that is 200M × 0.018 / 120 = 30,000 rows to return a few dozen
+([`search_geo`](../search_geo/) section 10). You need a key whose 1-D order keeps 2-D neighbours
+together, or a tree built for two dimensions.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
-| Geohash keys in a sorted store | Prefix = cell = key range; query 3x3 cells or an exact cover, filter by haversine | Any KV store, Redis `GEOSEARCH`; readable | Distortion near poles; edge effects need neighbours | Plain KV backends, cell ids for caching |
+| Geohash keys in a sorted store | Prefix = cell = key range; query 3x3 cells or an exact cover, filter by haversine (the distance along the Earth's surface) | Any KV store, Redis `GEOSEARCH`; readable | Distortion near poles; edge effects need neighbours | Plain KV backends, cell ids for caching |
 | Quadtree in memory | Split leaves above capacity | Adapts to density | Pointer structure; must be rebuilt per replica | Custom in-memory index |
-| S2 / H3 cells | Hilbert-ordered cube cells / hexagons; coverings | Low distortion, 64-bit ids, coverer API | Opaque ids; library dependency | Sharding, analytics, company-wide cell standard |
+| S2 / H3 cells | Cells in Hilbert-curve order (a path through all cells that always steps to a neighbour, so close cells get close ids) on a cube / hexagons; coverings | Low distortion, 64-bit ids, coverer API | Opaque ids; library dependency | Sharding, analytics, company-wide cell standard |
 | **BKD tree (Lucene `geo_point`)** | k-d tree blocks on disk inside each segment | Geo + text + filters + scoring in one query | General engine overhead (~150 GB vs 20 GB) | Default for place search |
 | R-tree (PostGIS GiST) | Bounding-box tree in the database | Polygons, joins, transactions | Database CPU on the read path | Small scale, polygon-heavy |
 
-Numbers you can quote from the module: a single geohash cell misses 39% of true neighbours
-(recall 0.61 over 140 queries in [`search_geo/search_check.py`](../search_geo/search_check.py));
-the 3x3 block finds all but reads 33x the hits for a 1 km circle; an exact cover at precision
-6–7 reads 1.15–2.5x the hits for 16–238 seeks. A quadtree with capacity 16 never has a leaf
-above 16 points where a fixed grid's fullest cell had 291.
+Numbers you can quote from the module: a single geohash cell misses 39% of true neighbours (recall
+0.61: of the places truly in range, 61% were returned, over 140 queries in
+[`search_geo/search_check.cpp`](../search_geo/search_check.cpp)); the 3x3 block finds all but reads
+33x the hits for a 1 km circle; an exact cover at precision 6–7 reads 1.15–2.5x the hits for 16–238
+seeks. A quadtree with capacity 16 never has a leaf above 16 points where a fixed grid's fullest
+cell had 291.
 
 **Choice: a Lucene-based engine (Elasticsearch/OpenSearch) with `geo_point`** for the search
 tier: one query does geo filtering, category and attribute filters and a scoring function,
 and it is a well-trodden operational path. Store an S2 or geohash cell id per document anyway:
 it is the shard key, the cache key and the analytics dimension. If the interviewer removes the
 engine, build per-category sorted arrays of `(geohash12, place_id)` (the `GeohashIndex` of
-[`search_geo/geohash.py`](../search_geo/geohash.py)): an exact cover becomes a few binary-search
+[`search_geo/geohash.hpp`](../search_geo/geohash.hpp)): an exact cover becomes a few binary-search
 range scans, ~100 B per place, 20 GB per replica. That is ~7x smaller than the general
 engine and the right move at 100x QPS.
 
@@ -296,7 +297,8 @@ A fixed radius returns 25,000 candidates downtown and nothing in the countryside
 | **Density map → radius** | Precomputed places per cell per category; solve for the radius that yields a target candidate count | One round trip; predictable cost | A map to rebuild nightly | Default |
 
 **Choice: density-derived radius with one expansion as fallback.** For a target of $N$
-candidates and local density $\rho$ (places/km² of that category):
+candidates and local density $\rho$ (places/km² of that category), a circle of radius $r$ holds
+$N = \pi r^2 \rho$ places; solve for $r$:
 
 ```math
 r = \sqrt{\frac{N}{\pi \rho}} \qquad \text{ramen downtown: } \rho = 2{,}000 \times 0.6\% = 12,\ N = 60 \Rightarrow r = \sqrt{\frac{60}{37.7}} \approx 1.26 \text{ km}
@@ -313,27 +315,29 @@ than $k$ after filters (open now removes many at 3 a.m.), double once.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
-| Distance only | Sort by haversine | Predictable | A 2.1-star place next door wins | "Sort by distance" mode |
+| Distance only | Sort by haversine distance | Predictable | A 2.1-star place next door wins | "Sort by distance" mode |
 | Rating only | Sort by mean stars | Simple | 5.0 from 3 reviews beats 4.6 from 500 | Never raw |
 | **Blended score** | $w_1 \cdot \text{bayes} + w_2 \cdot e^{-d/d_0} + w_3 \cdot \text{popularity} + w_4 \cdot \text{text}$ | Balances quality and convenience | Weights need offline metrics and A/B tests | Default |
 | Learned ranker | Gradient-boosted trees over features, top few hundred | Best relevance | Training data, feature store | After v1 |
 
-**Bayesian average** shrinks small samples toward the global mean $m$ with prior weight $C$:
+**Bayesian average** shrinks small samples toward the global mean $m$ with prior weight $C$, as if
+every place started with $C$ = 20 imaginary reviews of 3.8 stars:
 
 ```math
 \text{bayes} = \frac{C m + n \bar r}{C + n} \qquad m = 3.8,\ C = 20: \quad \frac{76 + 3 \cdot 5.0}{23} = 3.96 \quad \text{vs} \quad \frac{76 + 500 \cdot 4.6}{520} = 4.57
 ```
 
-so the well-reviewed 4.6 outranks the lucky 5.0. **Distance decay** $e^{-d/d_0}$ with $d_0$
-tied to the chosen radius (dense areas penalise distance faster, since walking 1 km downtown
-skips hundreds of alternatives).
+so the well-reviewed 4.6 outranks the lucky 5.0. **Distance decay** $e^{-d/d_0}$ is 1 at the door,
+0.37 at distance $d_0$ and 0.14 at $2d_0$, with $d_0$ tied to the chosen radius (dense areas
+penalise distance faster, since walking 1 km downtown skips hundreds of alternatives).
 
 **"Open now" is a time-zone problem.** Hours are stored in local time with an IANA zone;
-daylight-saving transitions and holiday overrides make "local 11:00–22:00" map to different
-UTC instants on different days. The indexer precomputes, for the next 7 days, a UTC bitmap of
-15-minute slots: $7 \times 96 = 672$ bits = 84 bytes per place, rebuilt nightly and on every
-hours edit. "Open now" becomes one bit test at slot $\lfloor (t - t_0) / 15 \text{ min} \rfloor$,
-with no time-zone arithmetic on the query path and correct across zone borders and DST.
+daylight-saving transitions and holiday overrides make "local 11:00–22:00" map to different UTC
+instants on different days. The indexer precomputes, for the next 7 days, a UTC bitmap of 15-minute
+slots: $7 \times 96 = 672$ bits = 84 bytes per place, rebuilt nightly and on every hours edit. "Open
+now" becomes one bit test at slot $\lfloor (t - t_0) / 15 \text{ min} \rfloor$ (rounded down; $t_0$
+is the start of the bitmap), with no time-zone arithmetic on the query path and correct across zone
+borders and DST.
 
 Two-stage execution: the index applies hard filters and a cheap score to pick a few hundred
 candidates; the search service computes exact distances from the user's true position and the
@@ -353,7 +357,7 @@ count, so Manhattan and Montana can share a shard only if their counts add up. A
 cover lands in one shard most of the time; at a border the search service queries both and
 merges (the 3x3 lesson at shard scale). Scatter-gather to all shards would turn one slow
 replica into every query's tail ([`search_geo`](../search_geo/) section 7: at 16 shards a 1%
-hiccup rate already hits ~15% of queries).
+hiccup rate already hits $1 - 0.99^{16} = 0.15$, ~15% of queries).
 
 **Replication across 3 regions, sized per region.** Globally the peak needs only
 $17{,}400 / (2{,}000 \times 0.6) \approx 15$ node-equivalents (assuming ~2,000 geo-filtered
@@ -391,17 +395,28 @@ service bypasses a cache entry older than that.
 | Layer | Key | TTL | Hit ratio driver |
 |---|---|---|---|
 | CDN | image URL (immutable, versioned) | 1 year | Popular places' photos |
-| **Candidate cache** | (geohash-6 of query point, category, radius bucket, filter set, open slot) | 60 s | Zipf over busy cells × common categories |
+| **Candidate cache** | (cell of the query point: geohash-6 for radius buckets from 1.2 km, geohash-7 below; category, radius bucket, filter set, open slot) | 60 s | Zipf over busy cells × common categories |
 | Details cache (Redis, cache-aside) | `place_id` | 1 h + CDC invalidation | Zipf over places |
 | Density map | in process | nightly | n/a |
 
 Caching **final results** per exact point is useless (no two users stand at the same point);
-caching per snapped point returns wrong distances. Caching **candidates** per geohash-6 cell
-(805 m × 611 m in Paris) and re-ranking with the user's exact location keeps answers exact
-while letting everyone in the cell share the expensive part. Details use cache-aside with
-delete-on-CDC-event; the stale-set race and its fixes are in
-[`caching/races.py`](../caching/races.py). Size: 52k/s over a Zipf catalogue; caching the
-hottest 20% of places (40M × ~1 KB = 40 GB, two replicas) is near the cost optimum shape of
+caching per snapped point returns wrong distances. Caching **candidates** per cell and re-ranking
+with the user's exact location lets everyone in the cell share the expensive part, and keeps answers
+exact **only if the fetch covers every user in the cell**. A geohash-6 cell measures 805 m × 611 m in
+Paris (1,223 m wide at the equator, × cos 48.9°). A list fetched within 1.2 km of one user misses on
+average 20% of what lies within 1.2 km of another user in that cell.
+
+So fetch around the cell centre with radius $r + h$, where $h$ is half the cell's diagonal (505 m in
+Paris, 555 m in Manhattan), and drop by exact distance from the user afterwards. A place within $r$
+of a user who stands at most $h$ from the centre is never more than $r + h$ from the centre (the
+triangle inequality). The margin costs area: $(1.76/1.2)^2 = 2.1$ times the candidates in Manhattan.
+Keep it near 2x by taking the largest cell with $h$ at most about $r/2$: geohash-6 from 1.2 km up,
+geohash-7 ($h \approx 0.1$ km) for the 250 m and 600 m buckets, where a geohash-6 margin would read
+up to 10x.
+
+Details use cache-aside with delete-on-CDC-event; the stale-set race and its fixes are in
+[`caching/races.hpp`](../caching/races.hpp). Size: 52k/s over a Zipf catalogue; caching the hottest
+20% of places (40M × ~1 KB = 40 GB, two replicas) is near the cost optimum shape of
 [`caching`](../caching/) section 12.
 
 ## 7. Scaling and evolution
@@ -429,7 +444,7 @@ hot shards within minutes (section 6.4).
 | CDC connector stuck | Lag metric, canary edit not visible in 2 min | Restart from the last committed WAL position; backfill by `updated_at` | Search stale for edits |
 | Bad index mapping or analyzer deploy | Canary queries, zero-result rate | Build a new index, switch an alias, keep old for rollback | None if staged |
 | Postgres primary fails | Replication health | Promote a replica; owner writes pause ~30 s | Edits fail briefly; reads unaffected |
-| Redis cluster loss | Hit ratio drop | Gutter pool, request coalescing ([`caching/stampede.py`](../caching/stampede.py)); DB replicas sized for a cold cache | Slower details |
+| Redis cluster loss | Hit ratio drop | Gutter pool, request coalescing ([`caching/stampede.hpp`](../caching/stampede.hpp)); DB replicas sized for a cold cache | Slower details |
 | Hot cell (stadium event, tourist hub) | Shard p99 | Candidate cache absorbs; extra replicas of that shard | None |
 | Wrong hours for a timezone change | Customer reports; DST canaries | Bitmap rebuilt nightly from tz database updates | "Open" shown wrongly |
 
@@ -438,9 +453,10 @@ hot shards within minutes (section 6.4).
 - **User location is sensitive.** Log only coarsened locations (geohash-6, ~1 km) with short
   retention; never log location with user id in analytics without consent; aggregate heatmaps
   only above a minimum count per cell (the Strava lesson in [`search_geo`](../search_geo/)).
-- **Trilateration:** exact distances to a place from many query points reveal its exact
-  location. For home-based businesses or private listings, show an area, round distances
-  (e.g. to 100 m) and jitter the displayed pin.
+- **Trilateration:** exact distances to a place from many query points reveal its exact location:
+  each distance is a circle around the query point, and three circles meet in one point. For
+  home-based businesses or private listings, show an area, round distances (e.g. to 100 m) and
+  jitter the displayed pin.
 - **Fake listings and hijacked pages:** owner verification (postcard, phone, document checks)
   before edits go live; edits to name, address and phone go through moderation.
 - **Ranking manipulation:** review fraud detection lives in the review service; ranking uses
@@ -452,7 +468,7 @@ hot shards within minutes (section 6.4).
 
 | SLI | SLO / alert |
 |---|---|
-| Search p99 latency, by region and density bucket | < 200 ms; burn-rate alerts |
+| Search p99 latency, by region and density bucket | < 200 ms; burn-rate alerts (errors now ÷ errors the SLO allows) |
 | Zero-result rate, by country | Alert on 2x baseline (a broken filter or shard) |
 | Index freshness: synthetic edit on a test place until searchable | < 60 s; page at 5 min |
 | CDC lag | < 10 s |
@@ -497,15 +513,17 @@ bytes saves more than the entire search tier costs.
 - **Density, not distance, is the design parameter.** Derive the radius from the expected
   candidate count; every downstream cost then becomes predictable.
 - **Cache candidates, not answers.** Location makes answers unique; candidates per cell are
-  shared, and exact re-ranking keeps correctness.
+  shared. Fetched with a margin of half a cell diagonal and re-ranked by exact distance, they give
+  the answer of an uncached query, at most 60 s old.
 - **Time is the hidden dimension.** "Open now" across time zones, DST and holidays is a
   precomputation problem, done at write time.
 - **The bill is pictures.** The geo index is a rounding error next to image delivery.
 - **Ranking is a feedback loop with a business owner.** Popularity → impressions → clicks →
-  popularity starves new places (the Bayesian prior pins a 0-review place at $m = 3.8$ forever if
-  it never gets shown). Reserve a small exploration budget per result page, measure it, and own
-  the policy questions that ride on the same score (sponsored results, fairness to new
-  businesses, regulator scrutiny of self-preferencing) explicitly, not as weights someone tuned.
+  popularity starves new places (the Bayesian prior pins a 0-review place at $m = 3.8$ forever if it
+  never gets shown). Reserve a small exploration budget per result page (for example 1 of 20 slots
+  for a place with fewer than 10 reviews), measure it, and own the policy questions that ride on the
+  same score (sponsored results, fairness to new businesses, regulator scrutiny of
+  self-preferencing) explicitly, not as weights someone tuned.
 - **What not to build:** a custom spatial index before a general engine stops meeting latency
   or cost; adopt a cell system once and share it across teams.
 
@@ -556,9 +574,11 @@ bytes saves more than the entire search tier costs.
    <details><summary>Answer</summary>
 
    Best-first search on a tree (pop nodes by minimum possible distance; a popped point is the
-   next nearest) or ring search on a grid until k found plus one more ring, because a point in
-   ring 2's corner can beat one in ring 1. With the density map, one expanded radius query
-   usually suffices.
+   next nearest) or ring search on a grid: search ring after ring, and stop when the k-th best
+   distance so far is no larger than the distance from you to the edge of the searched block. "One
+   more ring after k are found" is not enough: standing at the right edge of your cell, a place in a
+   corner of ring 1 can be 2.49 cell sides away and a place in ring 3 only 2.01. With the density
+   map, one expanded radius query usually suffices.
 
    </details>
 
@@ -673,14 +693,14 @@ bytes saves more than the entire search tier costs.
    <details><summary>What changes</summary>
 
    Availability is too volatile for the index of section 6.1 (every booking would be a reindex), so
-   it becomes a join at query time: the index returns geo candidates (74 in the sequence of section
-   5), the search service batch-checks their availability against the reservation service, and only
-   then ranks and paginates. If 10% of the 17,400 searches/s at peak use the filter, that is ~130k
-   availability lookups/s, so cache per `(place, slot)` for a few seconds, rely on the booking step
-   to re-check, and fetch more candidates than needed because filtering after retrieval underfills
-   pages ([`partitioning`](../partitioning/) section 10). The page token must tolerate availability
-   changing between pages, so it encodes the last score and place id, never an offset into a
-   filtered list.
+   it becomes a join at query time: the index returns geo candidates (74 after the distance check in
+   the sequence of section 5), the search service batch-checks their availability against the
+   reservation service, and only then ranks and paginates. If 10% of the 17,400 searches/s at peak
+   use the filter, that is ~130k availability lookups/s, so cache per `(place, slot)` for a few
+   seconds, rely on the booking step to re-check, and fetch more candidates than needed because
+   filtering after retrieval underfills pages ([`partitioning`](../partitioning/) section 10). The
+   page token must tolerate availability changing between pages, so it encodes the last score and
+   place id, never an offset into a filtered list.
 
    </details>
 

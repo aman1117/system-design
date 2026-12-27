@@ -6,7 +6,7 @@
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
-The algorithm is the easy third of this problem, and [`reliability/rate_limiters.py`](../reliability/rate_limiters.py)
+The algorithm is the easy third of this problem, and [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)
 already proves seven of them correct. The hard two thirds: counting one key's requests that
 arrive at dozens of gateways in several regions without a synchronous hop you can't afford,
 staying up when the counter store doesn't, and making rejection so cheap that an attacker
@@ -48,9 +48,9 @@ per key and rule.
 
 | Property | Target |
 |---|---|
-| Added latency | p50 < 0.5 ms, p99 < 2 ms on the allow path; ~0 on the cached-deny path |
+| Added latency | p50 < 0.5 ms, p99 < 2 ms on the allow path (half of the requests, and 99 of 100, are faster than this); ~0 on the cached-deny path |
 | Availability | The API's availability must not drop because of the limiter: 99.999% effective, by failing over to local limits |
-| Accuracy | High-volume keys: in any 1 s window, admit at most 1.1x what the published policy allows ($b + r \cdot 1$ s for a token bucket); security limits (logins, OTPs): exact |
+| Accuracy | High-volume keys: in any 1 s window, admit at most 1.1x what the published policy allows ($b + r \cdot 1$ s for a token bucket: $b$ = burst size in requests, $r$ = requests refilled per second); security limits (logins, OTPs): exact |
 | Throughput | 350,000 legitimate requests/s at peak, plus 10x that in rejected abusive traffic, decided locally (deny cache, leases, valid-key Bloom filter: section 6.3) |
 | Rule propagation | < 10 s to every gateway; shadow mode before enforcement |
 
@@ -61,13 +61,22 @@ per key and rule.
 Assumptions: **10 B API requests/day**, 3 regions, peak 3x average, **2 rule checks per request**
 (one per-key group, one per-IP), 10 M active API keys, ~5 M distinct IPs active in any minute.
 
-- **Global request rate:** $10^{10} / 86{,}400 = 115{,}741$/s average, x3 = **350,000/s peak**.
+- **Global request rate:** a day has 86,400 s: $10^{10} / 86{,}400 = 115{,}741$/s average, x3 =
+  **350,000/s peak**.
 - **Per region:** each region is sized to take **half** the global peak so it can absorb a failed region: **175,000/s**.
 - **Remote checks per region:** with all rules of one key co-located (section 4), 2 Lua calls per request: $175{,}000 \times 2 = 350{,}000$ calls/s.
-- **Counter-store shards:** assume a Redis primary runs a short GCRA script ~80,000 times/s (one command thread); at 70% target: $350{,}000 / 56{,}000 = 6.25$ → **7 primaries + 7 replicas = 14 nodes per region**, 42 in total.
+- **Counter-store shards:** assume a Redis primary runs a short GCRA script ~80,000 times/s (one
+  command thread, so ~12 µs per script); kept at most 70% busy, that is 56,000/s:
+  $350{,}000 / 56{,}000 = 6.25$ → **7 primaries + 7 replicas = 14 nodes per region**, 42 in total.
 - **State:** a GCRA entry is one 8-byte timestamp; with key name and Redis overhead ~100 B. Keys: $10^7 \times 2$ rule groups $\times 100\ \text{B} = 2$ GB; IPs: $5 \times 10^6 \times 100\ \text{B} = 0.5$ GB. Entries expire when the bucket refills, so idle keys cost nothing. **~3 GB per region.**
-- **Latency:** in-zone RTT 0.2–0.5 ms plus ~20 µs of Lua: ~0.5 ms p50, 1–2 ms p99 with queueing at 70% utilization ([`estimation/`](../estimation/) sections 5–7).
-- **Gateways** (`servers_needed` in [`estimation/estimate.py`](../estimation/estimate.py)): 20,000 req/s each at 70%: $\lceil 175{,}000/14{,}000 \rceil = 13$; survive 1 of 3 zones: $3 \times \lceil 13/2 \rceil = 21$; N+2 = **23 per region**.
+- **Latency:** in-zone RTT 0.2–0.5 ms plus ~12 µs of Lua: ~0.5 ms p50, 1–2 ms p99. Queueing is a
+  small part of it: at 70% busy the 12 µs become $12 / (1 - 0.7) = 40$ µs on average and
+  $\ln 100 = 4.6$ times that, ~0.2 ms, at p99; the rest is network jitter
+  ([`estimation/`](../estimation/) sections 5–7).
+- **Gateways** (`servers_needed` in [`estimation/estimate.hpp`](../estimation/estimate.hpp)): 20,000
+  req/s each at 70% is 14,000/s: $\lceil 175{,}000/14{,}000 \rceil = 13$ (rounded up); to survive 1
+  of 3 zones, any two must hold 13, so 7 per zone: $3 \times \lceil 13/2 \rceil = 21$; two spares
+  (N+2) = **23 per region**.
 - **Abusive traffic:** an attack at 10x legitimate load is 1.75 M req/s per region. If every rejected request cost a remote call, the counter store would need 10x the shards. **Rejections must be decided locally.**
 - **Rules:** 100,000 per-customer overrides x ~500 B = 50 MB of config, pushed to every gateway.
 
@@ -100,7 +109,7 @@ message CheckResponse {
 
 **To the client:** a 429 that tells it exactly when to come back. Without `Retry-After`, clients
 retry immediately and turn a limit into a retry storm (the metastable loop in
-[`reliability/metastable.py`](../reliability/metastable.py)).
+[`reliability/metastable.hpp`](../reliability/metastable.hpp)).
 
 ```http
 HTTP/1.1 429 Too Many Requests
@@ -154,13 +163,14 @@ quota_usage(customer_id, period, used, limit, updated_at)        -- durable, bil
 rules(rule_id, version, spec_json, mode, created_by, approved_by) -- versioned config
 ```
 
-**Why Redis (or any single-threaded in-memory store with server-side scripts).** The operation
-is read-compute-write on a few keys that must be atomic. A Lua script runs without interleaving,
-so the check and the debit happen in one round trip with no locks or compare-and-swap loops.
-State is soft: losing it means briefly over-admitting, not losing data, so asynchronous
-replication is fine. **Partition key:** the rule key's hash tag, so every rule of one API key
-lands in the same Redis Cluster slot (CRC16 of the tag mod 16,384) and one script can check them
-**all-or-nothing**: if the per-route rule passes but the overall rule denies, nothing is debited.
+**Why Redis (or any single-threaded in-memory store with server-side scripts).** The operation is
+read-compute-write on a few keys that must be atomic. A Lua script runs without interleaving, so the
+check and the debit happen in one round trip with no locks or compare-and-swap loops. State is soft:
+losing it means briefly over-admitting, not losing data, so asynchronous replication is fine.
+**Partition key:** the rule key's hash tag, so every rule of one API key lands in the same Redis
+Cluster slot (CRC16 of the tag mod 16,384: the remainder after dividing by 16,384, always 0 to
+16,383) and one script can check them **all-or-nothing**: if the per-route rule passes but the
+overall rule denies, nothing is debited.
 
 **Quotas are different.** "1 M requests per month" is a commercial contract: count it from usage
 events in a durable store (the [`17-payment-system.md`](17-payment-system.md) style of ledger),
@@ -237,14 +247,24 @@ each by brute force, and its accuracy table (all configured as "100 per second")
 | Token bucket / **GCRA** | one timestamp (GCRA) | average $r$, bursts up to $b$: any interval $d$ admits $\le b + rd$ | 1.79x measured with $b = 100$ (promise $b + r \cdot 1$ s = 200 = 2x); this doc's $b = 200$ promises 300 = **3x** | **Per-key API limits** |
 | Fixed window | counter + window id | $\le N$ per aligned window | **2.00x** on the boundary attack | Daily/monthly quotas aligned with billing |
 | Sliding log | every timestamp ($8N$ bytes) | exactly $\le N$ in any window | 1.00x (the only exact one) | Small exact limits: 5 logins / 15 min |
-| Sliding window counter | two counters | $\le N + \text{prev} \cdot f$ | 1.06x on this trace, but **1.99x on a ramp attack** | High-volume per-IP limits with window semantics; halve $N$ if an adversary picks the timing |
+| Sliding window counter | two counters | $\le N + \text{prev} \cdot f$ (prev = count of the last window, $f$ = share of this window already elapsed) | 1.06x on this trace, but **1.99x on a ramp attack** | High-volume per-IP limits with window semantics; halve $N$ if an adversary picks the timing |
 | Leaky bucket (queue) | a FIFO | output spaced $\ge 1/r$ | (it delays, not drops) | Shaping calls *to* a fragile downstream |
 
-**Choice: GCRA for per-key limits.** It is the token bucket (`reliability_check.py` runs both on
-12,000 decisions with exact rational arithmetic and they agree on every one) but stores a single
-theoretical arrival time (TAT) instead of tokens plus a timestamp, so one `GET`, a comparison and
-one `SET` implement it. With $T = 1/r$, a request of cost $c$ at time $t$ is allowed iff
-$\max(\text{TAT}, t) + cT - t \le bT$. The script, checking every rule of one key all-or-nothing:
+**Why the two-counter window leaks.** It admits while $\text{curr} + \text{prev} \cdot (1-f) \le N$,
+as if last window's requests had been spread evenly. The ramp attack sends all 100 just before the
+boundary, then a steady stream: as $f$ grows, the old 100 are discounted and about $100f$ more get
+in, while all of them still lie inside one real second.
+
+**Choice: GCRA for per-key limits.** It is the token bucket (`reliability_check.cpp` runs both on
+12,000 decisions with exact fractions, because rounded decimals could make two correct limiters
+disagree on a tie, and they agree on every one) but stores a single theoretical arrival time (TAT)
+instead of tokens plus a timestamp, so one `GET`, a comparison and one `SET` implement it. TAT is
+the moment the bucket is full again. Take 100/s, so one token every $T = 10$ ms, and $b = 2$: at
+time 0 the first request moves TAT to 10 ms, the second to 20 ms, and a third is denied, because it
+would need 30 ms of credit and the bucket holds $2 \times 10$; at 10 ms it fits. In general, with
+$T = 1/r$, a request of cost $c$ at time $t$ is allowed iff $\max(\text{TAT}, t) + cT - t \le bT$,
+which says "at least $c$ tokens are left", because the bucket holds
+$b - (\max(\text{TAT}, t) - t)/T$ tokens. The script, checking every rule of one key all-or-nothing:
 
 ```lua
 -- KEYS: the TAT keys of one API key's rules (same hash tag). ARGV: T_1, b_1, ..., T_n, b_n, cost
@@ -283,15 +303,18 @@ across a window boundary ([`reliability`](../reliability/) section 8).
 ### 6.2 Where to count: central, split, synced or leased
 
 One key's requests arrive at 23 gateways per region. The four options, with the measurements
-from `simulate_distributed` in [`reliability/rate_limiters.py`](../reliability/rate_limiters.py)
+from `simulate_distributed` in [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)
 (10 nodes, a key limited to 100/s, Poisson demand, 60 s):
 
 | Option | How it works | Admitted / limit | Store round trips | Pros | Cons | Use when |
 |---|---|---|---|---|---|---|
 | Central counter | Every request runs the Lua check | 1.00 at 300/s demand | 18,095 (one per request) | Exact | RTT on every request; hot keys hit one shard | Low/medium volume keys, security limits |
-| Static split | Each of N nodes enforces limit / N locally | 1.00 uniform; **0.75** if half the traffic is pinned to one node | 0 | Free, no dependency | Under-admits skewed traffic (sticky connections) | Fallback mode only |
+| Static split | Each of N nodes enforces limit / N locally | 1.00 uniform; **0.75** if half the traffic is pinned to one node (at 150/s demand) | 0 | Free, no dependency | Under-admits skewed traffic (sticky connections) | Fallback mode only |
 | Local + sync every S | Nodes admit against last global count + own count, push deltas every S | 1.03 (S = 10 ms), 1.27 (100 ms), 2.93 (1 s) | 60,072 / 6,370 / 1,120 | No RTT on the request path | Overshoot $\approx \text{demand} \cdot S$; frequent syncs cost more than central | Very high volume where +10–30% is fine |
 | **Token leases** | A node takes a batch of tokens from the central bucket and spends them locally | $\le 1.0$ (tokens pre-debited); slight under-admission | one per lease | Exact upper bound, few round trips | Leased-but-unused tokens wasted; lease sizing | **Hot keys** |
+
+Where the 0.75 comes from: each of the 10 nodes may admit 10/s. The pinned node sees 82.5/s and
+admits 10; the other nine see 7.5/s each and admit ~7.2: $10 + 9 \times 7.2 = 75$ of the allowed 100.
 
 The overshoot of local + sync follows from the blind interval:
 $\text{admitted} \approx \min(\text{demand}, \text{limit} + \text{demand} \cdot S)$; at 300/s and
@@ -314,9 +337,9 @@ choosing the key.
 |---|---|---|---|---|
 | Bigger shards | Vertical scaling | Simple | One key is still one thread | Never sufficient |
 | **Deny cache** | After a denial, the gateway remembers "denied until $t$" (exact from GCRA) and rejects locally | A denied key costs ~0 remote calls until $t$ | For a key just over its limit, $t$ is only $1/r$ away | **Always** |
-| **Token leases** | A gateway seeing a key above a threshold leases $L \cdot P / G$ tokens for a period $P$ | Calls drop from the request rate to $G/P$ | Under-admission when demand shifts between gateways; adaptive lease sizes fix most of it | Hot legitimate keys and attackers alike |
+| **Token leases** | A gateway seeing a key above a threshold leases $L \cdot P / G$ tokens for a period $P$ ($L$ = limit per second, $G$ = number of gateways) | Calls drop from the request rate to $G/P$ | Under-admission when demand shifts between gateways; adaptive lease sizes fix most of it | Hot legitimate keys and attackers alike |
 | Edge per-IP limits | Coarse limits at the CDN or L4 | Cheapest rejection | Coarse; NAT and IPv6 complicate per-IP keys | First layer |
-| Hot-key detection | Space-Saving top-k per gateway ([`partitioning/hotkeys.py`](../partitioning/hotkeys.py)) | Finds keys to switch to leases | Detection lag of seconds | Always on |
+| Hot-key detection | Space-Saving top-k per gateway ([`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp)) | Finds keys to switch to leases | Detection lag of seconds | Always on |
 
 **The numbers.** For a key limited to $L = 50{,}000$/s across $G = 23$ gateways with $P = 100$ ms,
 each gateway leases $\sim 50{,}000 \times 0.1 / 23 \approx 217$ tokens per period: store calls fall
@@ -327,14 +350,15 @@ lookup instead of a ~0.5 ms round trip.
 
 **The deny cache alone is not enough** for a key slightly over its limit: GCRA says "retry in
 1 ms", so every gateway still calls once per millisecond (23,000 calls/s). Leases fix this;
-alternatively, deny for $\max(\text{retry\_after}, 50\ \text{ms})$ and accept a small
+alternatively, deny for `retry_after` or 50 ms, whichever is longer, and accept a small
 under-admission for a key that is already misbehaving.
 
 **Nor does it help against invalid keys.** The cheapest 10x flood sends a fresh random API key on
 every request: each key is new, so the deny cache never hits, and validating it would cost a
 key-store lookup per request (1.75 M/s per region). Put a **Bloom filter of valid API keys** on
-every gateway: $10^7$ keys at 1% false positives is $9.6 \times 10^7$ bits = **12 MB**
-([`probabilistic/bloom.py`](../probabilistic/bloom.py)), rebuilt and pushed with the config every
+every gateway: 1% false positives cost $-\ln 0.01 / (\ln 2)^2 = 9.6$ bits per key, so $10^7$ keys
+need $9.6 \times 10^7$ bits, ÷ 8 = **12 MB**
+([`probabilistic/bloom.hpp`](../probabilistic/bloom.hpp)), rebuilt and pushed with the config every
 few minutes (new keys are also added incrementally; revoked keys still pass the filter and are
 caught by the authoritative lookup). A key the filter rejects gets a local 401 at ~100 ns; only
 the 1% false positives reach the key store, and a short-TTL **negative cache** of those stops a
@@ -347,7 +371,7 @@ The limiter sits in front of everything, so its failure modes are the API's fail
 
 | Failure | Option | Consequence |
 |---|---|---|
-| Redis slow (p99 spikes) | Strict 5 ms timeout + circuit breaker per shard ([`reliability/resilience.py`](../reliability/resilience.py) `CircuitBreaker`) | Callers never wait more than 5 ms for a decision |
+| Redis slow (p99 spikes) | Strict 5 ms timeout + circuit breaker per shard ([`reliability/resilience.hpp`](../reliability/resilience.hpp) `CircuitBreaker`) | Callers never wait more than 5 ms for a decision |
 | Redis unreachable, rule is a fairness/API limit | **Fail open to a local fallback**: static split, limit / G per gateway | Accuracy degrades to the static-split row (0.75–1.0x), never "unlimited" |
 | Redis unreachable, rule is a security limit (login, OTP, password reset) | **Fail closed** (or a very conservative local limit) | Some legitimate logins fail; no brute-force window |
 | Redis primary fails over to an async replica | Accept | Recent TAT updates lost: each affected key can briefly get up to one extra burst ($b$); bounded and self-healing |
@@ -359,7 +383,7 @@ Because the cost (a consensus round per request, see [`consensus/`](../consensus
 latency) buys exactness you don't need: losing a few hundred milliseconds of counts on a
 failover over-admits one burst. Rate limiting is the canonical case for **soft state**:
 eventually right, always available. Locks such as Redlock are a particularly poor fit: their
-safety depends on timing assumptions ([`consensus/lock.py`](../consensus/lock.py) shows why fencing
+safety depends on timing assumptions ([`consensus/lock.hpp`](../consensus/lock.hpp) shows why fencing
 tokens are needed), and you would be adding a lock to every API call.
 
 **Shadow mode** is the other half of safety: every new rule or limit change runs in `mode:
@@ -375,29 +399,33 @@ synchronous cross-region round trip per request (70–150 ms): unacceptable.
 |---|---|---|---|---|
 | Home region | All checks for a key go to its home region | Exact | +70–150 ms for remote traffic; home-region outage blocks the key | Never on the request path |
 | Static regional split | Each region enforces 1,000 / 3 | Simple, no coordination | A customer at their limit with 90% of traffic in one region gets ~43% of it (333 + 50 + 50) | Customers pinned to a region |
-| **Demand-weighted split** | Every 1 s each region publishes its per-key admitted counts (a G-counter per region, [`replication/crdt.py`](../replication/crdt.py)); each region's share is recomputed from recent demand | Converges to the right split in seconds; no request-path RTT | Under-admits for ~1 sync interval when demand shifts; overshoots only if regions borrow unused capacity from stale views | **Default for global rules** |
+| **Demand-weighted split** | Every 1 s each region publishes its per-key admitted counts (a G-counter per region, [`replication/crdt.hpp`](../replication/crdt.hpp)); each region's share is recomputed from recent demand | Converges to the right split in seconds; no request-path RTT | Under-admits for ~1 sync interval when demand shifts; overshoots only if regions borrow unused capacity from stale views | **Default for global rules** |
 | Central lease server | Regions lease capacity from a global allocator (Google's Doorman works this way) | Bounded total, explicit fairness policies | Another critical service; lease RTT on refresh | Shared global resources (a downstream with fixed capacity) |
 
-**What goes wrong, and in which direction.** Shares computed from one snapshot always sum to
-1,000, so a pure *shift* of demand (500/s moves from region A to region B) cannot overshoot: B is
-still on its old, small share and **under-admits** for one interval plus the RTT (~1.1 s) while A's
-share goes unused. To avoid those false 429s, implementations let a region borrow the unused slack,
+**What goes wrong, and in which direction.** Shares computed from one snapshot always sum to 1,000,
+so a pure *shift* of demand (500/s moves from region A to region B) cannot overshoot: B is still on
+its old, small share and **under-admits** for one interval plus the RTT (~1.1 s) while A's share
+goes unused. To avoid those false 429s, implementations let a region borrow the unused slack,
 allowance = 1,000 − (others' last-seen admitted). That brings overshoot back, but only when several
-regions rise *concurrently* from stale views: region C, last seen at 333/s, goes quiet while A and
-B both surge; each computes $1{,}000 - 333 = 667$, and together they admit $2 \times 667 = 1{,}333$
-in that interval (1.33x). The **conservative headroom** fix: each region may use its own last-seen
-admitted count plus only $1/3$ of the slack, $(1{,}000 - \sum \text{last-seen}) / 3$ (here
-$0 + 222$ for A and B, $333 + 222$ for C), so even if all three regions surge at once the total
-stays ≤ 1,000, **provided all three compute from the same snapshot**. Mixed snapshots break it:
-if A has received a new snapshot and computes 407 while B, on an older one, computes 370 and C 333,
-together they allow 1,110. So snapshots are **epoch-numbered**: every region computes epoch $e$'s
-allowance from epoch $e$'s reports only, using its *own* count from epoch $e$ (not its live count),
-and all switch at the same epoch boundary. A region still missing a peer's report for epoch $e$
-does not take any slack: it keeps its previous allowance capped at its own epoch-$e$ count, which
-is never above the share the others assume it has, so the sum still fits (the cost is a few false
-429s in that region for one interval). The price of the scheme is a slower ramp (a surging region gains a third of the slack per
-interval, so it reaches a new share in a few seconds instead of one). For most commercial limits
-either error is invisible; where it isn't, the limit is regional by contract.
+regions rise *concurrently* from stale views: region C, last seen at 333/s, goes quiet while A and B
+both surge; each computes $1{,}000 - 333 = 667$, and together they admit $2 \times 667 = 1{,}333$ in
+that interval (1.33x). The **conservative headroom** fix: each region may use its own last-seen
+admitted count plus only $1/3$ of the slack, $(1{,}000 - \sum \text{last-seen}) / 3$ (here $0 + 222$
+for A and B, $333 + 222$ for C), so even if all three regions surge at once the total stays ≤ 1,000
+(the last-seen counts plus three thirds of the slack are exactly 1,000), **provided all three
+compute from the same snapshot**. Mixed snapshots break it. Say the last interval's counts (A, B, C)
+were (0, 0, 333) and the new ones are (222, 222, 0). A has the new ones: $222 + 556/3 = 407$. B
+still has the old A and C, but uses its live 222: $222 + 445/3 = 370$. C uses its live 0 with the
+old zeros of A and B: $1{,}000/3 = 333$. Together they allow 1,110. So snapshots are
+**epoch-numbered**: every region computes epoch $e$'s allowance from epoch $e$'s reports only, using
+its *own* count from epoch $e$ (not its live count), and all switch at the same epoch boundary. A
+region still missing a peer's report for epoch $e$ does not take any slack: it keeps its previous
+allowance capped at its own count of epoch $e$, which is never above the share the others assume it
+has, so the sum still fits (the cost is a few false 429s in that region for one interval). The price
+of the scheme is a slower ramp (a surging region gains a third of the slack per interval, so it
+reaches a new share in a few seconds instead of one: after 3 intervals $(2/3)^3 = 0.30$ of the gap
+is left). For most commercial limits either error is invisible; where it isn't, the limit is
+regional by contract.
 
 **Ask whether the global limit is even a requirement:** most customers are fine with
 "1,000/s per region", which needs no cross-region coordination at all.
@@ -476,12 +504,12 @@ million requests.
 | **Total, self-built** | | **~11,000** |
 | Managed per-request product for all traffic | 10 B/day x 30 = 300 B requests x \$0.60 / M | **~180,000** |
 
-At this volume building is ~16x cheaper than a per-request managed product; at 10 M requests/day
-the managed product costs ~\$180/month and building is absurd. That flip point is the build-vs-buy
-answer. **Main lever for the self-built version:** remote checks per request. Leases for every key
-above ~100/s cut Redis ops by an order of magnitude, and the deny cache makes attacks nearly
-free. The more important cost is the one avoided: abusive traffic reaching backends that cost
-far more per request than the limiter.
+At this volume building is ~16x cheaper than a per-request managed product; at 10 M requests/day the
+managed product costs ~\$180/month and building is absurd. The flip point is the build-vs-buy
+answer: \$11,000 ÷ \$0.60 per million ≈ 18 B requests a month, about 600 M a day. **Main lever for
+the self-built version:** remote checks per request. Leases for every key above ~100/s cut Redis ops
+by an order of magnitude, and the deny cache makes attacks nearly free. The more important cost is
+the one avoided: abusive traffic reaching backends that cost far more per request than the limiter.
 
 ## 12. What great looks like: senior vs staff vs principal
 
@@ -499,7 +527,7 @@ far more per request than the limiter.
 1. **Rate limits are not overload protection.** 10,000 customers each under their limit can still
    exceed your capacity. You need per-customer limits (fairness), concurrency limits, and
    priority-aware load shedding (Stripe's four limiters; the adaptive throttling in
-   [`reliability/resilience.py`](../reliability/resilience.py)). Say this unprompted.
+   [`reliability/resilience.hpp`](../reliability/resilience.hpp)). Say this unprompted.
 2. **Accuracy is a budget you spend in round trips.** Write the overshoot formula, decide per rule
    how much exactness is worth, and lower the configured limit to absorb the expected overshoot
    instead of paying for exactness everywhere.
@@ -577,7 +605,8 @@ far more per request than the limiter.
    <details><summary>Answer</summary>
 
    Check: which rule denied (the 429 body names it); whether a second rule (per route, per IP)
-   is tighter; burst size (a burst of 150 drains the bucket and then 60/s exceeds what refilled);
+   is tighter; burst size (with $b = 100$, a burst of 150 loses 50 at once although the average is
+   only 60/s; afterwards nothing is denied, because 100/s refill is more than 60/s used);
    whether their requests have a cost > 1; whether traffic is pinned to one gateway while in
    fallback (static split under-admits); and whether they share the key across many workers.
    Per-key usage dashboards answer this in minutes.
@@ -685,13 +714,15 @@ far more per request than the limiter.
 
    Per-key GCRA cannot do this: principal insight 1 of section 12 says thousands of customers each
    under their limit can still exceed capacity. The protected quantity becomes in-flight work: by
-   Little's law 50,000 queries/s at 20 ms is 1,000 concurrent queries, so the rule becomes a
-   concurrency limit, split over the 69 gateways of section 11 (~14 slots each) and redistributed by
-   demand through a central lease server, the Doorman row of section 6.5. Because the database slows
-   down before it collapses, make the limit adaptive (AIMD or a latency-gradient controller that
-   removes slots when p99 rises) and shed by priority when slots run out, so checkout queries keep
-   their slots while batch exports wait ([`reliability`](../reliability/) section 6). Per-customer
-   GCRA stays in front for fairness; it just stops being mistaken for protection.
+   Little's law 50,000 queries/s at 20 ms is 1,000 concurrent queries (each holds a slot for 0.02 s,
+   so $50{,}000 \times 0.02$ are busy at any moment), so the rule becomes a concurrency limit, split
+   over the 69 gateways of section 11 (~14 slots each) and redistributed by demand through a central
+   lease server, the Doorman row of section 6.5. Because the database slows down before it
+   collapses, make the limit adaptive (AIMD, which adds a slot after a good interval and halves the
+   slots after a bad one, or a latency-gradient controller that removes slots when p99 rises) and
+   shed by priority when slots run out, so checkout queries keep their slots while batch exports
+   wait ([`reliability`](../reliability/) section 6). Per-customer GCRA stays in front for fairness;
+   it just stops being mistaken for protection.
 
    </details>
 

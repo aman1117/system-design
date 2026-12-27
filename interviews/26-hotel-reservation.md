@@ -2,7 +2,7 @@
 
 > **Asked at:** Booking.com, Expedia, Airbnb, Amazon, Google, Microsoft, Meta, Stripe, Uber · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`databases`](../databases/) (multi-row invariants, write skew, constraints), [`consensus`](../consensus/) (RPO 0, failover without split brain), [`api_design`](../api_design/) (idempotency, webhooks, ETags), [`architecture`](../architecture/) (sagas, outbox), [`caching`](../caching/) (derived read models), [`messaging`](../messaging/) (CDC, outbox), [`search_geo`](../search_geo/) (geo search)
-> **Prerequisite reading:** sections 5, 9 and 10 of [`databases`](../databases/) with [`anomalies.py`](../databases/anomalies.py), section 3 of [`api_design`](../api_design/) with [`idempotency.py`](../api_design/idempotency.py) and [`webhooks.py`](../api_design/webhooks.py), [`architecture/saga.py`](../architecture/saga.py), [`messaging/outbox.py`](../messaging/outbox.py)
+> **Prerequisite reading:** sections 5, 9 and 10 of [`databases`](../databases/) with [`anomalies.hpp`](../databases/anomalies.hpp), section 3 of [`api_design`](../api_design/) with [`idempotency.hpp`](../api_design/idempotency.hpp) and [`webhooks.hpp`](../api_design/webhooks.hpp), [`architecture/saga.hpp`](../architecture/saga.hpp), [`messaging/outbox.hpp`](../messaging/outbox.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -59,6 +59,9 @@ inventory, rates and restrictions; confirmations to guest and hotel.
 | Payment correctness | exactly one charge per intended charge; every charge maps to a reservation | Money |
 | Availability | 99.99% booking; search may degrade (fewer results, stale prices) | |
 
+**Reading the targets:** p99 < 300 ms means that 99 of every 100 searches take less than 300 ms.
+99.99% availability allows about 4.3 minutes of failure in 30 days.
+
 **Out of scope:** ranking models, reviews, loyalty, the PSP internals ([`17-payment-system.md`](17-payment-system.md)),
 the hotel's PMS.
 
@@ -80,35 +83,36 @@ updates/s** platform-wide.
 **Searches**
 
 ```math
-2\text{M} \times 500 = 1\text{B searches/day} = 11.6\text{k/s avg} \Rightarrow \approx 35\text{k/s peak}
+2\text{M} \times 500 = 1\text{ billion searches/day} = 11.6\text{k/s avg} \Rightarrow \approx 35\text{k/s peak}
 ```
 
 A search over 2,000 properties x 5 room types x 3 nights touches 30,000 inventory cells. Done against
 the inventory database: 35k x 30k = **1.05 billion cell reads/s**. That rules out querying the source
 of truth on the search path.
 
-**Inventory table:** 10M room types x 365 nights = **3.65B rows** x ~40 B = 146 GB (~300 GB with
-indexes), sharded by property.
+**Inventory table:** 10M room types x 365 nights = **3.65 billion rows** x ~40 bytes = 146 GB (~300
+GB with indexes), sharded by property.
 
 **Availability matrix for search** (a compact, derived copy): per room type per night a 2-byte count:
 
 ```math
-10\text{M room types} \times 365 \times 2\text{ B} = 7.3\text{ GB}
+10\text{M room types} \times 365 \times 2\text{ bytes} = 7.3\text{ GB}
 ```
 
 The whole planet's availability fits in RAM on one search node; partition by region anyway for
-throughput and locality. Rates are bigger: 10M x 3 rate plans x 365 nights x 4 B = 44 GB, partitioned
-the same way.
+throughput and locality. Rates are bigger: 10M x 3 rate plans x 365 nights x 4 bytes = 44 GB,
+partitioned the same way.
 
 **Reservations:** 2M/day x 2 KB = 4 GB/day ≈ 1.5 TB/year. **Payments:** if half are prepaid, 1M
 charges/day ≈ 12/s.
 
-**So what.** (1) The write path is ~1,000 row updates/s: a relational database with real transactions,
-sharded by property, is easy; spend the design effort on **correctness**, not throughput. (2) The read
-path is 500x more requests and, in cells touched (1.05B/s vs ~1,000 row updates/s), about a million
-times larger; it must be served from a **derived, slightly stale** availability index in
-memory, with a live re-check at offer and booking time bridging the two worlds. (3) Money moves through
-a PSP outside your transactions: idempotency, a saga and reconciliation, not 2PC.
+**So what.** (1) The write path is ~1,000 row updates/s: a relational database with real
+transactions, sharded by property, is easy; spend the design effort on **correctness**, not
+throughput. (2) The read path is 500x more requests and, in cells touched (1.05 billion/s vs ~1,000
+row updates/s), about a million times larger; it must be served from a **derived, slightly stale**
+availability index in memory, with a live re-check at offer and booking time bridging the two
+worlds. (3) Money moves through a PSP outside your transactions: idempotency, a saga and
+reconciliation, not 2PC.
 
 ## 3. API design
 
@@ -121,7 +125,7 @@ GET /v1/search?dest=city:paris&checkin=2026-12-20&checkout=2026-12-23&guests=2&r
                   "rooms_left_hint": 3}], "next_cursor": "eyJ..."}
 ```
 
-Keyset cursors over the ranked list ([`pagination.py`](../api_design/pagination.py)); `rooms_left_hint`
+Keyset cursors over the ranked list ([`pagination.hpp`](../api_design/pagination.hpp)); `rooms_left_hint`
 is advisory.
 
 **Offer** (live re-check against the inventory database; returns a signed, expiring offer that freezes
@@ -150,11 +154,11 @@ Idempotency-Key: 3b1f7c2e-...
 ```
 
 Same key + different body → 422; concurrent duplicate → 409 in flight; retries replay the stored
-response, including the reservation id ([`idempotency.py`](../api_design/idempotency.py)). Keys are
+response, including the reservation id ([`idempotency.hpp`](../api_design/idempotency.hpp)). Keys are
 scoped to the user and kept ≥ 24 h.
 
 **Cancel / modify:** `POST /v1/reservations/rsv_88:cancel` and `PATCH /v1/reservations/rsv_88`
-(`{"checkout": "2026-12-24"}`), both with `If-Match: "1"` ([`etag.py`](../api_design/etag.py)) so a
+(`{"checkout": "2026-12-24"}`), both with `If-Match: "1"` ([`etag.hpp`](../api_design/etag.hpp)) so a
 cancel racing a modification cannot silently win; `412` on a stale version.
 
 **Hotel side** (extranet or channel manager, authenticated per property):
@@ -167,7 +171,7 @@ PUT /v1/properties/h_42/inventory
 ```
 
 **PSP webhooks** (payment succeeded/failed, 3-D Secure completed) are verified with HMAC and a timestamp
-tolerance and processed idempotently by event id ([`webhooks.py`](../api_design/webhooks.py)).
+tolerance and processed idempotently by event id ([`webhooks.hpp`](../api_design/webhooks.hpp)).
 
 ## 4. Data model and storage choice
 
@@ -268,7 +272,7 @@ flowchart LR
 4. **Inventory DB** is the booking source of truth, consensus-replicated so failover loses no
    acknowledged booking and can't produce two primaries (section 7).
 5. **Outbox → event log** feeds the search index, confirmations, channel sync and analytics, so none of
-   them is a dual write ([`outbox.py`](../messaging/outbox.py)).
+   them is a dual write ([`outbox.hpp`](../messaging/outbox.hpp)).
 
 ```mermaid
 sequenceDiagram
@@ -313,7 +317,7 @@ sell a 20th–23rd stay. That is also why search must evaluate the minimum over 
 
 **The bug to name first.** "SELECT availability for the nights; if enough, INSERT a reservation" is
 write skew via phantom: two guests both read "1 left", both insert, both commit. It is the
-"double booking" row of the [`anomalies.py`](../databases/anomalies.py) table, red under READ COMMITTED,
+"double booking" row of the [`anomalies.hpp`](../databases/anomalies.hpp) table, red under READ COMMITTED,
 MySQL REPEATABLE READ and snapshot isolation alike.
 
 | Option | How it works | Pros | Cons | Use when |
@@ -348,21 +352,28 @@ still treat a deadlock error (`40P01` in PostgreSQL) as retryable with the same 
 negligible: 116 bookings/s spread over 10M room types; even New Year's Eve in one city is a few
 bookings/s per hot row.
 
-**Overbooking is policy, oversell is a bug.** `overbook_limit` comes from the hotel. How would a revenue
-manager set it? Model a 100-room type where each booking shows up independently with probability
-$p = 0.95$, a stay earns $R = 200$ only if the guest shows, and walking a guest (relocation +
-compensation) costs $W = 1{,}000$. Accept one more booking beyond $b$ if its expected value is positive:
+**Overbooking is policy, oversell is a bug.** `overbook_limit` comes from the hotel. How would a
+revenue manager set it? Model a 100-room type where each booking shows up independently with
+probability $p = 0.95$, a stay earns $R = 200$ only if the guest shows, and walking a guest
+(relocation + compensation) costs $W = 1{,}000$. With $b$ bookings already accepted, let $q_b$ be
+the chance that the house is full without the new guest, that is, that at least 100 of those $b$
+guests show up. If the new guest comes (chance $p$), you earn $R$ when a room is free and lose $W$
+when none is. Accept while this is positive on average:
 
 ```math
-p\big[(1 - q_b) R - q_b W\big] > 0 \iff q_b = P(\text{shows among } b \ge 100) < \frac{R}{R + W} = \frac{1}{6}
+p\big[(1 - q_b) R - q_b W\big] > 0 \iff q_b (R + W) < R \iff q_b < \frac{R}{R + W} = \frac{200}{1{,}200} = \frac{1}{6}
 ```
 
-Exact binomial tails: $q_{100} = 0.006$, $q_{101} = 0.036$, $q_{102} = 0.110$, $q_{103} = 0.237$. So the
-101st, 102nd and 103rd bookings each pass the test, the 104th fails: **limit = 103 (3% overbooking)**. Expected profit rises from 19,000 to 19,397
-per night (+2.1%) at a cost of 0.144 expected walks per night. With $W = 400$ the threshold is 1/3 and
-the limit becomes 104. The system's job is to enforce whatever limit the hotel sets *exactly*, publish
-`reserved` vs `total` to the hotel, and support the walk process (status `WALKED`, relocation booking)
-when the bet loses.
+$q_{100} = 0.95^{100} = 0.006$, because all 100 must come.
+$q_{101} = 101 \times 0.05 \times 0.95^{100} + 0.95^{101} = 0.036$, because at most one may stay
+away. In the same way $q_{102} = 0.110$ and $q_{103} = 0.237$. So the 101st, 102nd and 103rd
+bookings each pass the test, the 104th fails: **limit = 103 (3% overbooking)**. Expected profit
+rises from 19,000 to 19,397 per night (+2.1%) at a cost of 0.144 expected walks per night. With
+$W = 400$ the threshold is 1/3 and the limit becomes 104. The model assumes that guests decide
+independently: a group or bad weather makes many of them come or stay away together, a full house is
+then more likely, and the safe limit is lower. The system's job is to enforce whatever limit the
+hotel sets *exactly*, publish `reserved` vs `total` to the hotel, and support the walk process
+(status `WALKED`, relocation booking) when the bet loses.
 
 ### 6.3 Availability search at 35k queries/s
 
@@ -395,17 +406,17 @@ you not knowing whether the card was charged; a client retry can double everythi
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| 2PC across DB and PSP | prepare both, commit both | atomic in theory | PSPs don't participate in 2PC; blocking ([`two_pc.py`](../consensus/two_pc.py)) | never |
+| 2PC across DB and PSP | prepare both, commit both | atomic in theory | PSPs don't participate in 2PC; blocking ([`two_pc.hpp`](../consensus/two_pc.hpp)) | never |
 | Charge first, then reserve | capture, then decrement inventory | simple | sold out after charging → refunds, fees, angry guests | never |
 | **Hold → authorize → confirm → capture (saga)** | inventory held first, payment authorized with an idempotency key, then confirm in one DB txn; capture per rate plan; compensations release holds and void authorizations | no money for unavailable rooms; every step retryable | more states; needs a sweeper and reconciliation | **the target** |
 
-**Choice: an orchestrated saga** exactly as [`architecture/saga.py`](../architecture/saga.py) builds it:
+**Choice: an orchestrated saga** exactly as [`architecture/saga.hpp`](../architecture/saga.hpp) builds it:
 compensatable steps first (hold inventory), the pivot (authorization), then retriable steps (confirm,
 capture, notify). The rules that make it correct:
 
 - **Every external call carries a deterministic idempotency key** (`rsv_88:auth`, `rsv_88:capture:1`),
   stored in `payments` with a unique index *before* the call. A retry after a timeout reuses the key, so
-  the PSP returns the original result instead of charging again: the [`idempotency.py`](../api_design/idempotency.py)
+  the PSP returns the original result instead of charging again: the [`idempotency.hpp`](../api_design/idempotency.hpp)
   pattern, on the client side of someone else's API.
 - **Unknown outcome is a state.** On timeout, the payment row stays `UNKNOWN`; a resolver queries the PSP
   by idempotency key or waits for the webhook. Never create a new key for the same intent.
@@ -441,7 +452,7 @@ why `WALKED` is a first-class status.
 |---|---|---|
 | 10x search | search fleet CPU | more stateless search nodes; cache head queries; precompute "from price" per property and date bucket |
 | 10x properties (vacation rentals) | matrix 73 GB; rate cache | partition by region; per-node memory budgets; unit variant uses exclusion constraints |
-| 10x bookings | still ~10k row updates/s: shard count | more property shards (resharding with [`resharding.py`](../partitioning/resharding.py) patterns) |
+| 10x bookings | still ~10k row updates/s: shard count | more property shards (resharding with [`resharding.hpp`](../partitioning/resharding.hpp) patterns) |
 | Multi-region | latency, RPO, split brain | home each property's shard in one region (single writer); synchronous consensus replication across 3 nearby regions/zones; search and offers served from every region |
 
 **Why consensus here.** An async replica promoted after a primary failure loses the bookings in the lag
@@ -449,9 +460,9 @@ window, and the guest arrives holding a confirmation for a reservation that no l
 that keeps accepting writes during a partition while a replica is promoted produces two primaries and
 oversells. A Raft/Paxos-replicated store (Spanner, CockroachDB, or MySQL/PostgreSQL with a
 consensus-managed failover and fencing) gives RPO 0 and one leader per shard
-([`consensus`](../consensus/) sections 5–10, fencing in [`lock.py`](../consensus/lock.py)). The cost is the
+([`consensus`](../consensus/) sections 5–10, fencing in [`lock.hpp`](../consensus/lock.hpp)). The cost is the
 RTT to the nearest majority per commit, tens of milliseconds across regions
-([`quorum_latency.py`](../consensus/quorum_latency.py)), which a ~100/s, human-paced booking path absorbs easily.
+([`quorum_latency.hpp`](../consensus/quorum_latency.hpp)), which a ~100/s, human-paced booking path absorbs easily.
 
 ## 8. Reliability and failure modes
 
@@ -492,8 +503,9 @@ RTT to the nearest majority per commit, tens of milliseconds across regions
 | Stuck sagas (reservations `HELD`/`UNKNOWN` > 30 min) | 0 | orphaned holds and charges |
 | Event-log lag to search | p99 < 10 s | freshness budget |
 
-Dashboards per region and per large chain; burn-rate alerts ([`slo.py`](../observability/slo.py)) on
-booking latency and error rate; a daily report of walks and overbooking outcomes for hotels.
+Dashboards per region and per large chain; burn-rate alerts (error rate ÷ allowed error rate,
+[`slo.hpp`](../observability/slo.hpp)) on booking latency and error rate; a daily report of walks and
+overbooking outcomes for hotels.
 
 ## 11. Cost
 
@@ -507,7 +519,7 @@ Assumed prices (approximate): 8-vCPU VM \$0.35/h ≈ \$255/month; DB node \$0.70
 | Reservation, offer, payment services | 20 x \$255 | 5,100 |
 | Event log and stream consumers | | 3,000 |
 | Rate cache and misc | | 3,000 |
-| Property images (CDN) | 1B searches x 10 new thumbnails x 15 KB = 150 TB/day = 4.5 PB/month x \$0.01/GB | 45,000 |
+| Property images (CDN) | 1 billion searches x 10 new thumbnails x 15 KB = 150 TB/day = 4.5 PB/month x \$0.01/GB | 45,000 |
 | **Infrastructure total** | | **≈ 80,000** |
 
 Images, not databases, dominate the infrastructure bill: the lever is thumbnail size (modern formats,
@@ -543,12 +555,13 @@ Principal-only insights:
   `WALKED` and `UNKNOWN` from day one.
 - **Money dwarfs machines.** The highest-leverage engineering in this product is payment routing and
   retry correctness, not shaving search servers.
-- **Holds are inventory you are not selling.** By Little's law, abandoned holds lock
-  (attempt rate x abandonment x hold time) rooms: a hotel getting 10 booking attempts/hour on New
-  Year's Eve with 30% abandoned at a 15-minute expiry has 10 x 0.3 x 0.25 h = 0.75 rooms invisibly
-  blocked at any moment, over a third of the inventory when 2 rooms are left. Release holds on explicit
-  abandon signals (3-D Secure failure, closed checkout), shorten them as payment completes faster,
-  and watch "held" on hot nights as closely as "reserved".
+- **Holds are inventory you are not selling.** By Little's law (number present = arrivals per hour x
+  hours each one stays), abandoned holds lock (attempt rate x abandonment x hold time) rooms: a
+  hotel getting 10 booking attempts/hour on New Year's Eve with 30% abandoned at a 15-minute expiry
+  has 10 x 0.3 x 0.25 h = 0.75 rooms invisibly blocked at any moment, over a third of the inventory
+  when 2 rooms are left. Release holds on explicit abandon signals (3-D Secure failure, closed
+  checkout), shorten them as payment completes faster, and watch "held" on hot nights as closely as
+  "reserved".
 
 ## 13. Common mistakes and red flags
 
@@ -645,10 +658,11 @@ Principal-only insights:
 9. How would you choose the overbooking limit for a property?
    <details><summary>Answer</summary>
 
-   From the show-up probability (history by season, lead time, rate plan), revenue per room and the cost
-   of walking a guest. Accept the next booking while $P(\text{shows} \ge \text{capacity}) < R/(R+W)$; with
-   $p = 0.95$, 100 rooms, $R = 200$, $W = 1{,}000$ the limit is 103. That is the hotel's revenue
-   management decision; the platform exposes it as `overbook_limit` per night and enforces it exactly.
+   From the show-up probability (history by season, lead time, rate plan), revenue per room and the
+   cost of walking a guest. Accept the next booking while the chance that the house is already full
+   is below $R/(R+W)$; with $p = 0.95$, 100 rooms, $R = 200$, $W = 1{,}000$ the limit is 103. That
+   is the hotel's revenue management decision; the platform exposes it as `overbook_limit` per night
+   and enforces it exactly.
 
    </details>
 
@@ -713,15 +727,15 @@ Principal-only insights:
    <details><summary>What changes</summary>
 
    Your inventory DB stops being the source of truth for those properties and becomes a cache of
-   someone else's, and a dependency at 99.5% caps a synchronous booking path far below the 99.99%
-   target. The decision that flips is the booking contract: accept the booking as
-   `PENDING_HOTEL_CONFIRMATION` with a hold in your copy, confirm asynchronously within minutes, and
-   compensate (release, void the authorization, rebook) if the chain declines. Most chain systems
-   offer no idempotency keys, so send your reservation id as their reference and treat a timeout as
-   `UNKNOWN`, resolved by querying that reference before any retry, exactly the no-key PSP case of
-   the [`payment system`](17-payment-system.md). Put a circuit breaker per chain, a small owned
-   allotment as fallback while the breaker is open, and reconcile your copy against the chain daily
-   ([`reliability`](../reliability/)).
+   someone else's, and a dependency at 99.5% caps a synchronous booking path at 0.9999 x 0.995 =
+   99.49%, far below the 99.99% target. The decision that flips is the booking contract: accept the
+   booking as `PENDING_HOTEL_CONFIRMATION` with a hold in your copy, confirm asynchronously within
+   minutes, and compensate (release, void the authorization, rebook) if the chain declines. Most
+   chain systems offer no idempotency keys, so send your reservation id as their reference and treat
+   a timeout as `UNKNOWN`, resolved by querying that reference before any retry, exactly the no-key
+   PSP case of the [`payment system`](17-payment-system.md). Put a circuit breaker per chain, a
+   small owned allotment as fallback while the breaker is open, and reconcile your copy against the
+   chain daily ([`reliability`](../reliability/)).
 
    </details>
 
@@ -750,7 +764,7 @@ Principal-only insights:
   and database transactions, the client-side discipline of section 6.4.
 - **Stripe, "Designing robust and predictable APIs with idempotency"** (Stripe blog, 2017) and **Brandur
   Leach, "Implementing Stripe-like Idempotency Keys in Postgres"** (2017): keys, recovery points and
-  atomic phases, implemented in [`api_design/idempotency.py`](../api_design/idempotency.py).
+  atomic phases, implemented in [`api_design/idempotency.hpp`](../api_design/idempotency.hpp).
 - **PostgreSQL documentation: exclusion constraints (9.0) and range types (9.2)**, with `btree_gist` for
   equality on scalar columns: the single-unit booking model of section 4.
 - **Kleppmann, *Designing Data-Intensive Applications*** (O'Reilly, 2017), chapter 7: write skew and

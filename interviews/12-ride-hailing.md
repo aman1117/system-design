@@ -2,7 +2,7 @@
 
 > **Asked at:** Uber, Lyft, DoorDash, Grab, Amazon, Google, Meta, Microsoft · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`search_geo`](../search_geo/) (moving-object index, S2/H3), [`stream_processing`](../stream_processing/) (event-time windows, surge), [`consensus`](../consensus/) (leases, fencing), [`networking`](../networking/) (persistent connections), [`partitioning`](../partitioning/) (hot cells), [`reliability`](../reliability/) (degradation, cells), [`databases`](../databases/) (conditional writes), [`api_design`](../api_design/) (idempotency)
-> **Prerequisite reading:** section 15 of [`search_geo`](../search_geo/) and [`driver_index.py`](../search_geo/driver_index.py), [`consensus/lock.py`](../consensus/lock.py) (fencing tokens), [`stream_processing/stream.py`](../stream_processing/stream.py) (sliding windows), [`api_design/idempotency.py`](../api_design/idempotency.py)
+> **Prerequisite reading:** section 15 of [`search_geo`](../search_geo/) and [`driver_index.hpp`](../search_geo/driver_index.hpp), [`consensus/lock.hpp`](../consensus/lock.hpp) (fencing tokens), [`stream_processing/stream.hpp`](../stream_processing/stream.hpp) (sliding windows), [`api_design/idempotency.hpp`](../api_design/idempotency.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -44,7 +44,7 @@ both sides see live position and trip state; the fare is charged and the trip re
 
 | Property | Target | Why |
 |---|---|---|
-| Request-to-offer latency | p50 < 2 s, p99 < 5 s (excluding driver think time) | The rider is watching a spinner |
+| Request-to-offer latency | p50 < 2 s, p99 < 5 s (half, and 99 of 100, are faster; excluding driver think time) | The rider is watching a spinner |
 | Location freshness | p99 position age < 8 s (two intervals) | Stale supply means bad matches and ETAs |
 | Assignment correctness | Never two concurrent rides per driver, never two drivers per ride | The invariant you defend |
 | Trip-state durability | Acknowledged transitions never lost (RPO 0) | Billing, safety, disputes |
@@ -60,7 +60,10 @@ Assumptions (round numbers, not any company's figures): 20M completed trips/day;
 (20% cancelled or unfulfilled); 3 quotes per request; 1M drivers online at the global peak, updating
 every 4 s (as in [`search_geo`](../search_geo/) section 15, so its measurements carry over); a driver
 is busy 1,200 s per trip (5 min pickup + 15 min ride). Global peak/avg = 2x because time zones smooth
-the curve; one city's Friday night is 3–5x its own average, a stadium exit 10x in a few cells.
+the curve (two cities that average 1 and peak at 5, twelve hours apart, together average 2 but peak
+near 5, not 10); one city's Friday night is 3–5x its own average, a stadium exit 10x in a few cells.
+
+With 86,400 s in a day:
 
 ```math
 \frac{25\text{M requests}}{86{,}400\text{ s}} = 289\text{/s avg} \Rightarrow \approx 600\text{/s peak}, \qquad \frac{20\text{M trips}}{86{,}400\text{ s}} = 231\text{/s} \Rightarrow 463\text{/s peak}
@@ -74,9 +77,12 @@ you match against.
 \frac{1{,}000{,}000\text{ drivers}}{4\text{ s}} = 250{,}000\text{ writes/s}, \qquad 250{,}000 \times 200\text{ B} = 50\text{ MB/s} = 400\text{ Mb/s}
 ```
 
-With 500 m cells only 10% of updates change cell (`p_cross_formula` in
-[`driver_index.py`](../search_geo/driver_index.py): $4s/(\pi c) - s^2/(\pi c^2) = 0.100$ for
-$s = 40$ m, $c = 500$ m): **25k cell-set moves/s**; the rest overwrite a position in place.
+With cells of side $c = 500$ m and drivers moving $s = 40$ m between updates, only 10% of updates
+change cell. A step at angle $t$ crosses a vertical side with chance $s \lvert \cos t \rvert / c$, on
+average $2s/(\pi c)$; horizontal sides add the same, and corners counted twice are subtracted:
+$4s/(\pi c) - s^2/(\pi c^2) = 0.100$ (`p_cross_formula` in
+[`driver_index.hpp`](../search_geo/driver_index.hpp)). That is **25k cell-set moves/s**; the rest
+overwrite a position in place.
 
 | Quantity | Arithmetic | Peak |
 |---|---|---|
@@ -90,14 +96,15 @@ $s = 40$ m, $c = 500$ m): **25k cell-set moves/s**; the rest overwrite a positio
 | Storage | Arithmetic | Per year |
 |---|---|---|
 | Trips | 20M x 2 KB = 40 GB/day | 14.6 TB (44 TB with 3 replicas) |
-| Location history | avg 500k online / 4 s = 125k/s x 86,400 = 10.8B points/day x 30 B (columnar) = 324 GB/day | ~118 TB (1.1 TB/day raw) |
+| Location history | avg 500k online / 4 s = 125k/s x 86,400 = 10.8B points/day x 30 B (columnar) = 324 GB/day | ~118 TB (as raw 200 B messages: 2.2 TB/day) |
 | Live index | 1M x ~64 B | **64 MB of RAM in total** |
 
-**Machines** (replace with load-test numbers): with [`networking`](../networking/) `ws_fanout.py`'s
+**Machines** (replace with load-test numbers): with [`networking`](../networking/) `ws_fanout.hpp`'s
 assumptions one 64 GB box holds ~700k connections, but you run ~50k per box so a crash means 50k
-reconnects, not 700k: 2M / 50k = 40, plus N+2 per region ≈ 48. Routing at ~5 ms CPU per ETA (graph
-query + traffic + ML correction): 15.5k/s x 5 ms = 77.5 busy cores, ~155 at 50% utilization ≈ 20
-eight-core machines.
+reconnects, not 700k: 2M / 50k = 40, plus two spares (N+2) in each of four regions = 48. Routing at
+~5 ms CPU per ETA (graph query + traffic + ML correction): 15.5k/s x 5 ms = 77.5 busy cores (each
+second brings 77.5 s of work, and one core does 1 s of work per second), ~155 at 50% utilization ≈
+20 eight-core machines.
 
 **So what.** (1) The supply index is tiny and write-dominated: in memory, soft state, never through a
 replicated database. (2) Hard state is ~4.6k writes/s: a strongly consistent store is affordable, so
@@ -124,7 +131,7 @@ message LocationUpdate {
 ```
 
 **Quote:** a signed, expiring token, so the ride service verifies it instead of looking it up and the
-rider pays the price they saw (HMAC as in [`api_design/webhooks.py`](../api_design/webhooks.py)):
+rider pays the price they saw (HMAC as in [`api_design/webhooks.hpp`](../api_design/webhooks.hpp)):
 
 ```http
 POST /v1/quotes   {"pickup": {"lat": 37.7793, "lng": -122.4193}, "dropoff": {...}, "product": "standard"}
@@ -142,7 +149,7 @@ Idempotency-Key: 6f1c3e0a-...            (one UUID per tap intent)
 ```
 
 Errors: `409 RIDE_ALREADY_ACTIVE`, `410 QUOTE_EXPIRED`, `422` same key with a different body (the
-fingerprint rule of [`idempotency.py`](../api_design/idempotency.py)), `429` with `Retry-After`.
+fingerprint rule of [`idempotency.hpp`](../api_design/idempotency.hpp)), `429` with `Retry-After`.
 
 **Offer and accept:** pushed `{"type": "OFFER", "offer_id": "o_55", "ride_id": "r_01J",
 "pickup_eta_s": 180, "expires_at": "...", "epoch": 912}`; the driver calls
@@ -150,10 +157,10 @@ fingerprint rule of [`idempotency.py`](../api_design/idempotency.py)), `429` wit
 `200 {"state": "DRIVER_ASSIGNED"}` or `409 {"code": "OFFER_EXPIRED" | "OFFER_WITHDRAWN"}`.
 
 **Trip events:** `POST /v1/rides/{id}:arrive | :start | :complete | :cancel`, each with the ride's
-`version` as `If-Match` ([`etag.py`](../api_design/etag.py)); a stale version gets `412`, so a delayed
+`version` as `If-Match` ([`etag.hpp`](../api_design/etag.hpp)); a stale version gets `412`, so a delayed
 "arrived" never overwrites "on trip". Per-rider and per-driver token buckets
-([`rate_limiters.py`](../reliability/rate_limiters.py)); trip history with keyset cursors
-([`pagination.py`](../api_design/pagination.py)).
+([`rate_limiters.hpp`](../reliability/rate_limiters.hpp)); trip history with keyset cursors
+([`pagination.hpp`](../api_design/pagination.hpp)).
 
 ## 4. Data model and storage choice
 
@@ -172,7 +179,7 @@ NewSQL such as Spanner/CockroachDB):
 
 ```sql
 CREATE TABLE rides (
-  ride_id BIGINT PRIMARY KEY,             -- Snowflake-style (partitioning/ids.py)
+  ride_id BIGINT PRIMARY KEY,             -- Snowflake-style (partitioning/ids.hpp)
   city_id INT NOT NULL, rider_id BIGINT NOT NULL, driver_id BIGINT,
   state TEXT NOT NULL,                    -- MATCHING, DRIVER_ASSIGNED, ARRIVED, ON_TRIP, COMPLETED, CANCELLED
   version INT NOT NULL, quote JSONB NOT NULL, fare_cents INT,
@@ -203,7 +210,7 @@ that city's shard when they go `AVAILABLE` there (one row move, at most a few pe
 pair), so dispatch never needs a cross-shard transaction.
 
 **Logs and derived data:** Kafka `driver-locations` (key `driver_id`, 3-day retention) and
-`ride-events` (the rides table's outbox, [`messaging/outbox.py`](../messaging/outbox.py)); history in
+`ride-events` (the rides table's outbox, [`messaging/outbox.hpp`](../messaging/outbox.hpp)); history in
 columnar files in object storage by `date/city`; `surge:{city}:{cell}` in a KV store, written every
 10 s with a 60 s TTL.
 
@@ -247,12 +254,12 @@ flowchart LR
 1. **Gateways** terminate ~2M streams and keep a registry `user_id → gateway` so dispatch can push.
 2. **Location service** validates (`seq`, speed plausibility against spoofing), updates the city's
    index shard, and appends to Kafka without waiting: the index is the fast path, the log the durable one.
-3. **Supply index** = `driver_index.GridIndex`: O(1) update, ring-search kNN, TTL expiry; megacities
-   split by cell ranges; each shard has a hot replica.
+3. **Supply index** = `driver_index.GridIndex`: O(1) update (the same cost at any fleet size),
+   ring-search kNN, TTL expiry; megacities split by cell ranges; each shard has a hot replica.
 4. **Pricing** signs quotes from the pickup cell's surge, the route and fare rules.
 5. **Ride service** owns the state machine, writes transitions conditionally, publishes via the outbox.
 6. **Dispatch** is partitioned by city with one leader per partition holding a lease with a fencing
-   epoch ([`consensus/lock.py`](../consensus/lock.py)); it batches requests, queries the index,
+   epoch ([`consensus/lock.hpp`](../consensus/lock.hpp)); it batches requests, queries the index,
    re-ranks by ETA and sends offers.
 7. **Stream jobs** compute supply/demand per cell (surge), ETA features and analytics.
 8. **Payments** consumes `COMPLETED`, idempotent on `ride_id`.
@@ -297,7 +304,7 @@ never be accepted.
 | PostGIS + GiST | `UPDATE ... SET geom`; `ORDER BY geom <-> pt LIMIT k` | SQL, exact geometry | every update = new row version + index entry + WAL + vacuum, durably, for data that expires in 20 s | small fleets, admin queries |
 | Redis GEO | sorted set scored by a 52-bit geohash, one key per city | simple, fast | no per-member TTL (sweeper), one key per status filter, one key = one shard (a megacity is one hot key) | medium scale, quick start |
 | In-memory grid service | `cell → set`, `driver → pos`; touch sets only on cell change | O(1) updates, 10% touch sets, TTL and filters built in, 64 MB per 1M drivers | a service to build and run | **the target** |
-| Quadtree ([`quadtree.py`](../search_geo/quadtree.py)) | density-adaptive cells | great for skewed static points | moving points cause split/merge churn | static places ([`13-proximity-service.md`](13-proximity-service.md)) |
+| Quadtree ([`quadtree.hpp`](../search_geo/quadtree.hpp)) | density-adaptive cells | great for skewed static points | moving points cause split/merge churn | static places ([`13-proximity-service.md`](13-proximity-service.md)) |
 
 **Choice: in-memory grid, sharded by city, soft state.** [`search_geo`](../search_geo/) measured it:
 with 500 m cells a 1 km query examined 40 drivers to return 28 and the 5 nearest took 2 rings.
@@ -308,7 +315,7 @@ with 500 m cells a 1 km query examined 40 drivers to return 28 and the 5 nearest
   driver lazily at query time and in a sweep. "Offline" is "no recent updates".
 - **Cell ids everywhere.** H3/S2 ids are the shard key, the surge key and the analytics key
   ([`search_geo`](../search_geo/) section 13). Queries near a shard border ask the neighbour: the 3x3
-  lesson of [`geohash.py`](../search_geo/geohash.py).
+  lesson of [`geohash.hpp`](../search_geo/geohash.hpp).
 - **Hot cells are a read problem.** 5,000 drivers at an airport is a 5,000-element set scanned by many
   queries; keep it ordered by idle time (airports run FIFO queues) and cap candidates examined.
 
@@ -318,16 +325,22 @@ with 500 m cells a 1 km query examined 40 drivers to return 28 and the 5 nearest
 |---|---|---|---|---|
 | Greedy straight-line | closest available driver | no routing calls | 300 m across a river can be 15 min | prototypes |
 | Greedy by ETA | kNN 20, route each, take the best | good per request | order-dependent: request 1 takes the driver request 2 needed | sparse areas |
-| Batched assignment | every 1–2 s, requests x drivers ETA matrix, min-cost bipartite matching (Hungarian/auction) | minimizes total pickup time | adds up to the window to latency | dense cities at peak |
+| Batched assignment | every 1–2 s, requests x drivers ETA matrix, min-cost bipartite matching (one driver per request, smallest total pickup time; Hungarian/auction) | minimizes total pickup time | adds up to the window to latency | dense cities at peak |
 | Broadcast offer | several drivers, first accept wins | fast acceptance | drivers race; needs exactly-one arbitration | low acceptance rates |
 | Forward dispatch | assign a driver finishing a nearby trip | less idle time | depends on drop-off ETA accuracy | high utilization |
 
-**Choice: batched in dense areas, greedy-by-ETA in sparse ones.** Cost check: a dense area at peak has
-~50 open requests and ~150 candidates per 2 s window; 50 one-to-many routing calls give a 50 x 150
-matrix; Hungarian on a padded 150 x 150 is $O(n^3) \approx 3.4$M operations, milliseconds. The price is
-up to 2 s of latency inside a 5 s p99 budget. You cannot prove the gain on a whiteboard, so say how
-you'd measure it: **switchback experiments** by city and time slot, because riders in one city share
-drivers and per-user A/B tests are biased (section 15).
+**Why batching pays.** Two drivers are 1 and 2 minutes from the first request, 2 and 10 from the
+second. Greedy gives the first request its nearest driver, and the second waits 10: 11 minutes in
+total. The best pairing takes 2 + 2 = 4.
+
+**Choice: batched in dense areas, greedy-by-ETA in sparse ones.** Cost check: a dense area at peak
+has ~50 open requests and ~150 candidates per 2 s window; 50 one-to-many routing calls give a 50 x
+150 matrix; Hungarian on a padded 150 x 150 takes about $n^3 = 150^3 = 3.4$ million steps,
+milliseconds. The price is up to 2 s of latency inside a 5 s p99 budget. You cannot prove the gain
+on a whiteboard, so say how you'd measure it: **switchback experiments** by city and time slot,
+because riders in one city share drivers and per-user A/B tests are biased: if the new method takes
+the closest cars, the old group is left with worse ones, and the difference looks bigger than it is
+(section 15).
 
 ### 6.3 Exactly one assignment
 
@@ -336,13 +349,13 @@ accept can arrive after the offer expired and the ride was re-offered.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Redis lock per driver | `SET NX PX`, then write | fast | an expired-lease holder paused by GC still writes ([`lock.py`](../consensus/lock.py)); failover can lose the lock | never alone for an invariant |
+| Redis lock per driver | `SET NX PX`, then write | fast | an expired-lease holder paused by GC still writes ([`lock.hpp`](../consensus/lock.hpp)); failover can lose the lock | never alone for an invariant |
 | Conditional write (CAS) | `UPDATE ... WHERE status = 'AVAILABLE'` | the DB decides atomically; 0 rows = lost race | wasted work if many dispatchers fight | always, as the safety net |
 | Single writer per city | one dispatch leader per partition | no contention, natural batching | two leaders can overlap during failover | the normal path |
 | Lease + fencing epoch | election via etcd/ZooKeeper; writes carry the epoch; lower epochs rejected | makes "two leaders" harmless | coordination service in the control path | with the two above |
 
 **Choice: single writer for efficiency, fencing epoch + conditional writes for safety.** The leader's
-lease comes from a Raft-backed service ([`raft.py`](../consensus/raft.py)) with a monotonically
+lease comes from a Raft-backed service ([`raft.hpp`](../consensus/raft.hpp)) with a monotonically
 increasing epoch, and every write carries it:
 
 ```sql
@@ -361,7 +374,7 @@ COMMIT;
 This is the "one atomic statement" toolbox of [`databases`](../databases/) section 10 plus the
 fencing token of [`consensus`](../consensus/) section 13: a deposed leader's write to a driver the new
 leader has touched has a lower epoch and matches 0 rows (for full fencing, also check a per-city
-`dispatch_epoch` row in the same transaction, as the storage does in `lock.py`); a late accept matches
+`dispatch_epoch` row in the same transaction, as the storage does in `lock.hpp`); a late accept matches
 0 rows; a double accept is one (idempotency key `o_55`); and because the ride row must still be
 `MATCHING`, a ride offered twice by two leaders is still assigned at most once.
 At 600 assignments/s the row locks live for one round trip. Why keep a leader at all? Uncoordinated
@@ -377,15 +390,16 @@ dispatchers would all pick the same best drivers and lose races constantly: the 
 | Event-time stream job | Kafka → Flink, sliding 2 min windows every 10 s per H3 cell, watermarks, checkpoints | correct with out-of-order events, exactly-once state, replayable | a streaming platform to run | **the target** |
 
 **Choice: event-time sliding windows**, exactly `SlidingWindows` + `WindowOperator` in
-[`stream.py`](../stream_processing/stream.py) with aligned checkpoints from
-[`checkpoint.py`](../stream_processing/checkpoint.py). State: 300 cities x ~3,000 active H3 res-8 cells
+[`stream.hpp`](../stream_processing/stream.hpp) with aligned checkpoints from
+[`checkpoint.hpp`](../stream_processing/checkpoint.hpp). State: 300 cities x ~3,000 active H3 res-8 cells
 (~0.7 km² each) = 900k cells x 12 panes (2 min / 10 s) x ~40 B ≈ **430 MB**: small. Filter the 250k/s
 input to status changes and per-cell counts early.
 
 - **Event time:** phones buffer updates in tunnels; processing-time windows miscount exactly when the
-  network is bad (the negative control in `streaming_check.py`).
+  network is bad (the negative control in `streaming_check.cpp`).
 - **Smooth and clamp:** raw ratios oscillate (price up → riders leave → price down); smooth over H3
-  k-rings and time; cap where policy or regulation requires.
+  k-rings (the cell and all cells up to k steps away: 7 cells for k = 1, 19 for k = 2) and time; cap
+  where policy or regulation requires.
 - **Quote lock:** the signed quote freezes the multiplier; the request path never reprices.
 - **Fail safe:** surge entries have a 60 s TTL; if the job dies they expire and pricing falls back to a
   city default, a deliberate degraded mode instead of a frozen Friday-night price.
@@ -398,13 +412,13 @@ input to status changes and per-cell counts early.
 | 10x requests in one city | that city's dispatch leader, routing | split dispatch by cell clusters; cap candidates; cached (cell, cell, 5-min) ETA grid for a coarse first pass |
 | 10x routing | CPU and cost | one-to-many matrix queries; cache coarse ETAs; ML correction on cheaper graph queries |
 | New products (delivery, pooling) | the ride state machine, the matching objective | generalize to jobs/tasks; pooling uses insertion heuristics; keep the supply index and assignment invariant shared |
-| Multi-region | latency, blast radius | home each city to its nearest region as a cell ([`architecture`](../architecture/) `cells.py`); pre-assigned failover region; global services (accounts, payments) off the per-request path |
+| Multi-region | latency, blast radius | home each city to its nearest region as a cell ([`architecture`](../architecture/) `cells.hpp`); pre-assigned failover region; global services (accounts, payments) off the per-request path |
 
 **Region failover for trip state.** Async replication loses acknowledged transitions in the lag
 (RPO > 0). Put rides and driver_state on a consensus-replicated store with replicas in three nearby
 regions: each write pays the RTT to the nearest other replica, since the leader plus one follower is a
 majority of three (tens of ms,
-[`quorum_latency.py`](../consensus/quorum_latency.py)), affordable at 4.6k human-triggered writes/s.
+[`quorum_latency.hpp`](../consensus/quorum_latency.hpp)), affordable at 4.6k human-triggered writes/s.
 The soft state is rebuilt in the new region within one update interval after gateways reconnect.
 For total loss of a home region, the driver app can hold a signed digest of its active ride and
 replay it to the new region (Uber's 2015 talk describes this, section 15). What does not change at
@@ -420,7 +434,7 @@ replay it to the new region (Uber's 2015 talk describes this, section 15). What 
 | Accept after expiry | CAS matches 0 rows | `409 OFFER_EXPIRED`, driver back to available | "offer expired" |
 | Kafka down | producer errors | index path does not wait for Kafka; surge falls back by TTL | stale surge, analytics gap |
 | Routing overloaded | latency burn | shed nearby-car ETAs, then quotes, never dispatch; fallback straight-line x city speed | rougher ETAs |
-| Retry storm after brownout | goodput falls as load rises | retry budgets, jitter, shedding ([`metastable.py`](../reliability/metastable.py)) | avoided metastable outage |
+| Retry storm after brownout | goodput falls as load rises | retry budgets, jitter, shedding ([`metastable.hpp`](../reliability/metastable.hpp)) | avoided metastable outage |
 | Home region outage | multi-signal health | consensus quorum outside; promote failover region; rebuild soft state | seconds to a minute for that region's cities |
 | Bad dispatch deploy | canary match/accept rates | city-by-city rollout, auto rollback | canary cities only |
 
@@ -449,8 +463,9 @@ replay it to the new region (Uber's 2015 talk describes this, section 15). What 
 | ETA error | median absolute error vs actual | model or traffic-feed regressions |
 | Stream lag (event time behind wall clock) | < 30 s | surge correctness |
 
-Dashboards per city: a global average hides a dead city. Multi-window burn-rate alerts
-([`observability`](../observability/) `slo.py`) on request latency and transition errors.
+Dashboards per city: a global average hides a dead city. Multi-window burn-rate alerts (errors now ÷
+errors the SLO allows, [`observability`](../observability/) `slo.hpp`) on request latency and
+transition errors.
 
 ## 11. Cost
 
@@ -507,7 +522,7 @@ Principal-only insights:
 
 - 30 minutes on geohash vs quadtree, none on double assignment.
 - Location updates into a durable replicated database.
-- "Use a distributed lock" without fencing ([`lock.py`](../consensus/lock.py)).
+- "Use a distributed lock" without fencing ([`lock.hpp`](../consensus/lock.hpp)).
 - Matching by straight-line distance and stopping there.
 - Processing-time surge counters, or repricing at request time.
 - Ignoring shard borders; using global peak for city capacity (or vice versa).
@@ -557,7 +572,8 @@ Principal-only insights:
 5. How do you compute 15k ETAs/s cheaply?
    <details><summary>Answer</summary>
 
-   Preprocess the road graph (contraction hierarchies or customizable route planning) for
+   Roads are links with travel times, and an ETA is the smallest sum of times along a path.
+   Preprocess that graph (contraction hierarchies or customizable route planning) for
    sub-millisecond queries; use one-to-many queries for the dispatch matrix; apply live traffic as
    edge-weight updates; correct the graph ETA with a learned model; cache coarse (cell, cell, time
    bucket) ETAs for dots and first passes.
@@ -588,7 +604,7 @@ Principal-only insights:
    <details><summary>Answer</summary>
 
    The idempotency key makes retries replay the stored response
-   ([`idempotency.py`](../api_design/idempotency.py)); the partial unique index on active rides rejects
+   ([`idempotency.hpp`](../api_design/idempotency.hpp)); the partial unique index on active rides rejects
    a second ride even with a new key (`409 RIDE_ALREADY_ACTIVE` with the existing id).
 
    </details>
@@ -706,6 +722,6 @@ Principal-only insights:
   "Switchback Tests and Randomized Experimentation Under Network Effects at DoorDash"** (2018): why
   user-level A/B tests are biased in two-sided marketplaces.
 - **Google S2 Geometry** (s2geometry.io): Hilbert-curve cells; the curve is built in
-  [`search_geo/space_curves.py`](../search_geo/space_curves.py).
+  [`search_geo/space_curves.hpp`](../search_geo/space_curves.hpp).
 - Related: [`13-proximity-service.md`](13-proximity-service.md) (static, read-heavy points),
   [`06-chat-system.md`](06-chat-system.md) (connection gateways), [`17-payment-system.md`](17-payment-system.md).

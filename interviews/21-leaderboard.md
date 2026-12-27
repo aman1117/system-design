@@ -2,7 +2,7 @@
 
 > **Asked at:** game studios (Riot, Epic, EA, Activision Blizzard, Roblox, King), Amazon, Microsoft (Xbox), Google, Meta · **Difficulty:** ★★☆ · **Time:** 45 min
 > **Concepts:** [`caching`](../caching/) (Redis sorted sets, hot keys, stampedes), [`partitioning`](../partitioning/) (hot keys, scatter-gather, range vs hash), [`databases`](../databases/) (rank queries, idempotent updates), [`stream_processing`](../stream_processing/) (windows, exactly-once), [`observability`](../observability/) (sketches for approximate rank), [`estimation`](../estimation/) (fan-out tail)
-> **Prerequisite reading:** section 11 of [`caching`](../caching/) and [`hot_keys.py`](../caching/hot_keys.py), section 8 of [`partitioning`](../partitioning/) and [`hotkeys.py`](../partitioning/hotkeys.py), [`partitioning/secondary_index.py`](../partitioning/secondary_index.py) (scatter-gather), [`observability/sketches.py`](../observability/sketches.py)
+> **Prerequisite reading:** section 11 of [`caching`](../caching/) and [`hot_keys.hpp`](../caching/hot_keys.hpp), section 8 of [`partitioning`](../partitioning/) and [`hotkeys.hpp`](../partitioning/hotkeys.hpp), [`partitioning/secondary_index.hpp`](../partitioning/secondary_index.hpp) (scatter-gather), [`observability/sketches.hpp`](../observability/sketches.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -53,6 +53,9 @@ remove banned players.
 | Availability | 99.95%; degrade to slightly stale boards rather than errors | Not on the gameplay critical path |
 | Season end | final standings reproducible and auditable | Rewards, disputes |
 
+**Reading the targets:** p99 < 50 ms means that 99 of every 100 reads take less than 50 ms. 99.95%
+availability allows about 22 minutes of failure in 30 days.
+
 **Out of scope:** matchmaking, the game server, skill rating (Elo/TrueSkill) internals, rewards
 delivery.
 
@@ -97,10 +100,11 @@ hash entry + the member string; measure with `MEMORY USAGE`):
 | **Total primary** | 640M | | **~102 GB**, ~205 GB with one replica each |
 
 **Rank cost.** Redis's skip list promotes a node with probability 1/4, so 100M members need about
-$\log_4(10^8) \approx 13$ levels and a search visits roughly $\log_4 N / p \approx 13 \times 4 = 53$
-nodes (Pugh's bound): each is a likely cache miss (~100 ns), so a rank lookup costs single-digit
-microseconds. A single Redis shard serves on the order of 100k simple operations/s (one core);
-budget ~50k/s per shard to keep headroom.
+$\log_4(10^8) \approx 13.3$ levels. Follow a search path backwards: at each node it goes up a level
+with chance $p = 1/4$, so each level takes $1/p = 4$ steps on average, and a search visits roughly
+$13.3 \times 4 \approx 53$ nodes (Pugh's bound). Each is a likely cache miss (~100 ns), so a rank
+lookup costs single-digit microseconds. A single Redis shard serves on the order of 100k simple
+operations/s (one core); budget ~50k/s per shard to keep headroom.
 
 **Durable data:** events 500M/day x 100 B = 50 GB/day ≈ **18 TB/year** in the log archive;
 per-player totals 100M x 2 families (season, all-time) x 50 B = 10 GB.
@@ -146,17 +150,18 @@ GET /v1/boards/season-12:global/players/p_1?around=5
       "above": [...5 entries...], "below": [...5 entries...] }
 ```
 
-For players outside the exact tier (section 6.2 at scale) the response says `"rank_type":
-"approximate"` and returns a percentile; the client renders "top 2%".
+For players outside the exact tier (section 6.2 at scale) the response says
+`"rank_type": "approximate"` and returns a percentile; the client renders "top 2%". The percentile
+is the share of players ranked below: $1 - 1{,}843{,}227 / 100{,}000{,}000 = 0.9816$.
 
 **Friends board:** `GET /v1/boards/season-12:global/friends/p_1` → friends sorted by score with
 ranks within the friend group. **Browse:** `GET /v1/boards/{board}/entries?cursor=...&limit=50` with
-an opaque keyset cursor on `(encoded_score, player_id)` ([`pagination.py`](../api_design/pagination.py)):
+an opaque keyset cursor on `(encoded_score, player_id)` ([`pagination.hpp`](../api_design/pagination.hpp)):
 offset pagination at rank 40,000,000 would walk 40M entries.
 
 Board ids encode window and scope: `daily-2026-11-18:country-IN`, `weekly-2026-W47:global`,
 `season-12:global`. Rate limits per player on reads (token bucket,
-[`rate_limiters.py`](../reliability/rate_limiters.py)); `404` for unknown boards; `410 BOARD_CLOSED`
+[`rate_limiters.hpp`](../reliability/rate_limiters.hpp)); `404` for unknown boards; `410 BOARD_CLOSED`
 for archived windows (served from the archive instead).
 
 ## 4. Data model and storage choice
@@ -196,15 +201,18 @@ lb:{season-12:global}:top1000    cached JSON of the top 1,000, refreshed every s
 
 **Score encoding with a tie-break.** Redis scores are IEEE doubles: integers are exact only up to
 $2^{53} \approx 9.0 \times 10^{15}$. Equal scores sort by member string, which is arbitrary. To rank
-ties by "who got there first", pack the time into the low bits. A 97-day season needs
-$2^{23}$ s = 8,388,608 s, leaving 30 bits for the score (max 1,073,741,823):
+ties by "who got there first", pack the time into the low bits. A 97-day season needs $2^{23}$ s =
+8,388,608 s, leaving 30 bits for the score (max 1,073,741,823). Example: score 4,410, reached 100 s
+after the start, is stored as 4,410 x 8,388,608 + 8,388,507 = 37,002,149,787. In general:
 
 ```math
 \text{encoded} = \text{score} \cdot 2^{23} + (2^{23} - 1 - t_{\text{seconds since window start}}) < 2^{53}
 ```
 
-Higher score wins; at equal score, a smaller $t$ gives a larger remainder and ranks higher. Decode
-with integer division by $2^{23}$. A weekly board needs only 20 bits of time (604,800 s < 2^20).
+Higher score wins; at equal score, a smaller $t$ gives a larger remainder and ranks higher. Decode:
+divide by $2^{23}$ and round **down** (37,002,149,787 gives 4,410 again). Rounding toward zero, as
+`/` does in many languages, would turn a total of −10 into −9. A weekly board needs only 20 bits of
+time (604,800 s is less than $2^{20} = 1{,}048{,}576$).
 
 | Access pattern | Store | Key | Peak rate | Consistency |
 |---|---|---|---|---|
@@ -239,7 +247,7 @@ flowchart LR
 ```
 
 1. **Ingestion** authenticates game servers, verifies the signature, dedupes by match id
-   ([`idempotency.py`](../api_design/idempotency.py)) and appends one event per player to Kafka, keyed
+   ([`idempotency.hpp`](../api_design/idempotency.hpp)) and appends one event per player to Kafka, keyed
    by player so a player's events stay ordered.
 2. **Score aggregator** (a consumer group, one partition per worker) applies each event to
    `player_totals` with a conditional write, computes the new absolute values and a per-player
@@ -277,24 +285,24 @@ sequenceDiagram
 
 ### 6.1 Which data structure gives a rank?
 
-"Rank" = how many players have a higher score. You need it in $O(\log N)$ for one player and the
-top N in $O(\log N + N)$.
+"Rank" = how many players have a higher score. With $N$ players on the board you need it in
+$O(\log N)$ steps for one player, and the top $k$ in $O(\log N + k)$.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| SQL `SELECT COUNT(*) WHERE score > :s` with an index | B-tree range count | familiar, durable | a B-tree does not store subtree counts: counting 50M higher entries reads 50M index entries (seconds); see [`query_plan.py`](../databases/query_plan.py) | small boards, offline reports |
+| SQL `SELECT COUNT(*) WHERE score > :s` with an index | B-tree range count | familiar, durable | a B-tree does not store subtree counts: counting 50M higher entries reads 50M index entries (seconds); see [`query_plan.hpp`](../databases/query_plan.hpp) | small boards, offline reports |
 | Redis sorted set | skip list whose forward pointers store **spans**; rank = sum of spans along the search path, plus a hash for score by member | $O(\log N)$ rank, range by rank and score, `ZADD GT` for best-score | one key lives on one shard; memory ~100 B/member | **up to ~100M per board** |
 | Order-statistic tree in a custom service | balanced tree with subtree sizes | same complexity, your own memory layout | you build replication, persistence, ops | you outgrow Redis's per-key limits |
 | Score histogram (Fenwick tree over buckets) | count players per score bucket; rank ≈ players in higher buckets + interpolation | tiny memory, $O(\log B)$, shards trivially (sum counts) | approximate: error ≤ the population of one bucket | the long tail at huge scale |
 
 **Choice: Redis sorted sets for exact boards**, with the histogram as the scaling escape hatch
 (6.2). Mechanism worth saying out loud: Redis keeps a skip list (Pugh 1990) with level probability
-1/4 (average 1.33 forward pointers per node) and stores at each pointer how many nodes it skips; the
-search for a score accumulates those spans, so the rank falls out of the same $O(\log N)$ walk. Small
-sets (≤ 128 entries by default) use a compact listpack instead. The operations you will use:
-`ZADD key GT` (Redis 6.2+: only raise a best score), `ZADD` with an absolute value for cumulative
-totals, `ZREVRANK`, `ZRANGE key start stop REV WITHSCORES` (6.2+; the older `ZREVRANGE` is
-deprecated but equivalent), `ZMSCORE` (6.2+, friends),
+1/4, so a node has $1 + 1/4 + 1/16 + \cdots = 4/3$ forward pointers on average. It stores at each
+pointer how many nodes it skips; the search for a score accumulates those spans, so the rank falls
+out of the same $O(\log N)$ walk. Small sets (≤ 128 entries by default) use a compact listpack
+instead. The operations you will use: `ZADD key GT` (Redis 6.2+: only raise a best score), `ZADD`
+with an absolute value for cumulative totals, `ZREVRANK`, `ZRANGE key start stop REV WITHSCORES`
+(6.2+; the older `ZREVRANGE` is deprecated but equivalent), `ZMSCORE` (6.2+, friends),
 `ZREMRANGEBYRANK` (trim), `ZCOUNT` (count in a score range, used for sharded ranks).
 
 ### 6.2 One board beyond one node
@@ -310,16 +318,18 @@ The global season board is 10 GB and ~72k ops/s at today's scale. At 10x (1B pla
 | Exact top tier + approximate tail | sorted set holds only scores ≥ the 10,000th; a histogram over all scores answers percentiles | tiny, fast, shards trivially | tail ranks approximate | **huge boards: the product usually wants this** |
 
 **Choice: one key with replicas now; exact top 10k + histogram for the tail at 10x.** The numbers:
-hash-sharding with $K = 16$ makes every "my rank" call 16 parallel `ZCOUNT`s; if each shard's p99 is
-2 ms with 1% of calls slow, $P(\text{at least one slow}) = 1 - 0.99^{16} = 15\%$, so the p99 of the
+hash-sharding with $K = 16$ makes every "my rank" call 16 parallel `ZCOUNT`s. If each shard's p99 is
+2 ms, 1% of its calls are slower. All 16 are fast with chance $0.99^{16} = 0.85$ (if they are slow
+independently of each other), so 15% of the merged calls wait for a slow shard, and the p99 of the
 merged call is set by the slow tail. The tiered design avoids that: the top tier is 10,000 members
-(1 MB), and the histogram with 100,000 score buckets is 100,000 counters x 8 B = 800 KB, updated with
-two increments per score change (old bucket −1, new bucket +1) and queried in $O(\log B)$ with a
-Fenwick tree. Its error is at most one bucket's population; with buckets chosen at quantile
-boundaries of last week's distribution, 1B players / 100,000 buckets = 10,000 players per bucket,
-i.e. ±0.001 percentile. Nobody can tell rank 48,213,557 from 48,213,560, and nobody needs to;
-quantile sketches with mergeable guarantees are the same idea ([`sketches.py`](../observability/sketches.py),
-DDSketch).
+(1 MB), and the histogram with 100,000 score buckets is 100,000 counters x 8 bytes = 800 KB, updated
+with two increments per score change (old bucket −1, new bucket +1) and queried in $O(\log B)$ with
+a Fenwick tree. (The tree stores the sums of blocks of 1, 2, 4, 8, ... buckets, so "how many players
+are above this bucket" is a sum of at most 17 blocks.) The histogram's error is at most one bucket's
+population; with buckets chosen at quantile boundaries of last week's distribution, 1B players /
+100,000 buckets = 10,000 players per bucket, i.e. ±0.001 percentile. Nobody can tell rank 48,213,557
+from 48,213,560, and nobody needs to; quantile sketches with mergeable guarantees are the same idea
+([`sketches.hpp`](../observability/sketches.hpp), DDSketch).
 
 ### 6.3 Windows: daily, weekly, season, and the reset
 
@@ -332,7 +342,7 @@ DDSketch).
 
 **Choice: one key per fixed window, keyed by event time.** The aggregator derives the key from
 `ended_at`, not arrival time, so a result delayed past midnight still lands in yesterday's board while
-it is open for late data (allowed lateness, [`stream.py`](../stream_processing/stream.py)). At close plus
+it is open for late data (allowed lateness, [`stream.hpp`](../stream_processing/stream.hpp)). At close plus
 grace (say 10 minutes), the scheduler snapshots the board to the archive (`ZRANGE key 0 -1 REV`
 streamed in pages of rank ranges), publishes final standings from the snapshot, and sets a 7-day
 TTL. Ask which timezone
@@ -353,7 +363,7 @@ The aggregator applies `points` to `player_totals` inside a conditional write th
 id; whatever happens next (crash, retry, Kafka redelivery) the next attempt reads the same total and
 issues the same `ZADD p_1 <encoded total>`, which is idempotent. This is "at-least-once delivery +
 idempotent effect = exactly-once result" from [`messaging`](../messaging/) and the transactional/
-idempotent sinks of [`checkpoint.py`](../stream_processing/checkpoint.py).
+idempotent sinks of [`checkpoint.hpp`](../stream_processing/checkpoint.hpp).
 
 **Absolute writes are idempotent but not ordered: fence them with a per-player version.** Picture a
 consumer-group rebalance. Aggregator A (paused by GC, about to lose partition 7) has computed
@@ -444,8 +454,9 @@ must read a replica, not a cache older than the score.
 | Aggregator consumer lag | p99 < 1 s | the dominant term of the 2 s budget (6.4) |
 | Hottest key ops/s vs budget | < 70% | hot key early warning |
 
-Dashboards per board family; alert with burn rates on latency SLOs ([`slo.py`](../observability/slo.py));
-the nightly audit compares sampled ranks with a recount from `player_totals`.
+Dashboards per board family; alert with burn rates (error rate ÷ allowed error rate) on latency SLOs
+([`slo.hpp`](../observability/slo.hpp)); the nightly audit compares sampled ranks with a recount from
+`player_totals`.
 
 ## 11. Cost
 
@@ -606,7 +617,7 @@ Principal-only insights:
     <details><summary>Answer</summary>
 
     The top N is already cached; serve it from the CDN with a 1 s TTL. Cache each player's rank for
-    1–2 s in the API tier (singleflight per player, [`stampede.py`](../caching/stampede.py)), add replicas
+    1–2 s in the API tier (singleflight per player, [`stampede.hpp`](../caching/stampede.hpp)), add replicas
     for the hot key ahead of time (the event is scheduled), and shed browsing of deep pages first.
 
     </details>
@@ -695,7 +706,7 @@ platform documentation.
   Experience, 1994): the binary indexed tree behind the histogram rank in 6.2.
 - **Masson, Rim and Lee, "DDSketch: A Fast and Fully-Mergeable Quantile Sketch with Relative-Error
   Guarantees"** (VLDB 2019): mergeable percentile estimation, implemented in
-  [`observability/sketches.py`](../observability/sketches.py).
+  [`observability/sketches.hpp`](../observability/sketches.hpp).
 - **AWS Database Blog, "Build a real-time gaming leaderboard with Amazon ElastiCache for Redis"**
   (2019): a sorted set (`ZADD`, `ZREVRANK`, `ZREVRANGE`) on a managed Redis service replaces a
   relational `ORDER BY` for ranks, with player details merged from MySQL.

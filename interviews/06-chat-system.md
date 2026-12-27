@@ -2,7 +2,7 @@
 
 > **Asked at:** Meta (WhatsApp, Messenger), Microsoft (Teams), Slack/Salesforce, Discord, Google, Amazon, Uber (rider-driver chat), Stripe and most consumer companies · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`networking`](../networking/), [`messaging`](../messaging/), [`databases`](../databases/), [`partitioning`](../partitioning/), [`replication`](../replication/), [`consensus`](../consensus/), [`reliability`](../reliability/), [`blob_storage`](../blob_storage/)
-> **Prerequisite reading:** real-time communication and scaling WebSockets in [`networking`](../networking/) (run [`networking/ws_fanout.py`](../networking/ws_fanout.py)), delivery semantics and the outbox in [`messaging`](../messaging/), fencing tokens in [`consensus`](../consensus/), the Discord message-partitioning case study in [`partitioning`](../partitioning/). Offline delivery uses [`07-notification-system.md`](07-notification-system.md).
+> **Prerequisite reading:** real-time communication and scaling WebSockets in [`networking`](../networking/) (run [`networking/ws_fanout.hpp`](../networking/ws_fanout.hpp)), delivery semantics and the outbox in [`messaging`](../messaging/), fencing tokens in [`consensus`](../consensus/), the Discord message-partitioning case study in [`partitioning`](../partitioning/). Offline delivery uses [`07-notification-system.md`](07-notification-system.md).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -44,7 +44,7 @@ notification when offline; group membership management.
 
 | Property | Target | Reasoning |
 |---|---|---|
-| Delivery latency | p99 < 500 ms sender-to-recipient when both online in one region; < 1 s cross-region | Conversation feels live under ~1 s |
+| Delivery latency | p99 < 500 ms sender-to-recipient (99 of 100 messages) when both online in one region; < 1 s cross-region | Conversation feels live under ~1 s |
 | Durability | An acknowledged message is never lost (single tick = persisted) | Users treat the tick as a promise |
 | Ordering | Total order **within a conversation**, identical on all devices; no global order | Global order is unnecessary and unscalable |
 | Exactly-once *display* | No duplicates, no gaps visible to the user | Transport is at-least-once; dedupe by ids |
@@ -61,7 +61,7 @@ Assumptions (the same as the chat example in [`estimation`](../estimation/)): **
 groups), **30% of DAU online** at peak, peak = **2x** average (chat is less spiky than feeds),
 200 B per message (100 B text + metadata), 10% of messages carry media of ~100 KB.
 
-**Messages and deliveries**
+**Messages and deliveries** (a day has 86,400 s)
 
 ```math
 \frac{500\text{M} \times 40}{86{,}400} = \frac{2\times 10^{10}}{86{,}400} \approx 231\text{k msgs/s avg};\quad \times 2 = 463\text{k/s peak};\quad \times 1.5 = 694\text{k deliveries/s peak}
@@ -70,35 +70,38 @@ groups), **30% of DAU online** at peak, peak = **2x** average (chat is less spik
 **Receipts:** delivered + read per delivery = 2 × 694 k = **1.39 M receipt frames/s** (before
 batching: a read receipt covers "everything up to seq N", so batching cuts it several-fold).
 
-**Presence (the hidden multiplier):** each user goes online/offline ~20 times a day:
-500 M × 20 / 86,400 = **116 k transitions/s**. If each is pushed to ~50 online contacts:
-116 k × 50 = **5.8 M presence frames/s, 8x the message deliveries**. Section 6.4 fixes this.
+**Presence (the hidden multiplier):** each user goes online/offline ~20 times a day: 500 M × 20 /
+86,400 = **116 k transitions/s**. If each is pushed to ~50 online contacts: 116 k × 50 = **5.8 M
+presence frames/s on average, ~17x the 347 k message deliveries/s** (231 k × 1.5, also on average).
+Section 6.4 fixes this.
 
 **Concurrent connections:** 30% × 500 M = **150 M** WebSockets at peak.
 
-**Connection servers.** With the `ws_fanout.py` assumptions (64 GB box, half for connections,
-32 KB per connection, 10^6 file descriptors, 70% target): $\min(64 \cdot 2^{20} \cdot 0.5/32,\ 10^6) \times 0.7 = 700\text{k}$
-connections per box:
+**Connection servers.** With the `ws_fanout.hpp` assumptions (64 GB box, half for connections,
+32 KB per connection, 10^6 file descriptors, 70% target): 64 GB is $64 \cdot 2^{20}$ KB, so half of it
+holds 1.05 M connections, the descriptors cap that at 10^6, and
+$\min(64 \cdot 2^{20} \cdot 0.5/32,\ 10^6) \times 0.7 = 700\text{k}$ connections per box (N+2 = two
+spare boxes):
 
 ```math
 \frac{150\text{M}}{700\text{k}} \approx 215 \text{ boxes};\quad \text{survive a zone loss (3 zones)}: 215 \times \tfrac{3}{2} \approx 322;\quad + \text{N+2 per zone} \approx 330
 ```
 
-Fan-out CPU check: ~694 k messages + ~700 k batched receipts + ~350 k lazy presence + ~300 k
-typing ≈ 2 M frames/s; at 200 k frames/s × 0.7 per box that is ~15 boxes. **The tier is
-memory-bound by more than 10x.** The most sensitive assumption is memory per connection: at the
-[`estimation`](../estimation/) module's 64 KB and 500 k × 0.6 per box it is ~750 boxes; WhatsApp
-reported over 2 M connections on one tuned server in 2012, which would make it ~100. Say this
-out loud and load-test it.
+Fan-out CPU check at peak: ~694 k messages + ~700 k batched receipts + ~700 k lazy presence (350 k
+on average, x2) + ~300 k typing ≈ 2.4 M frames/s; at 200 k frames/s × 0.7 per box that is ~18 boxes.
+**The tier is memory-bound by more than 10x.** The most sensitive assumption is memory per
+connection: at the [`estimation`](../estimation/) module's 64 KB and 500 k × 0.6 per box it is ~750
+boxes; WhatsApp reported over 2 M connections on one tuned server in 2012, which would make it ~100.
+Say this out loud and load-test it.
 
 **Storage**
 
 | Item | Arithmetic | Result |
 |---|---|---|
 | Text, server-side history | 2×10^10 × 200 B = 4 TB/day; × 365 = 1.46 PB/year; × 3 replicas | **4.38 PB/year** |
-| Text, store-and-forward (delete on delivery) | ~231 k/s × 200 B × mean residence ~10 min for the undelivered tail (assume) | **~30 GB** resident, plus 30-day undelivered tail |
+| Text, store-and-forward (delete on delivery) | ~231 k/s × 200 B × mean residence ~10 min for the undelivered tail (assume); Little's law: amount present = arrival rate × time each item stays | **~30 GB** resident, plus 30-day undelivered tail |
 | Media | 2×10^9 × 100 KB = 200 TB/day; × 365 | **73 PB/year** (blob storage) |
-| Session registry | 150 M sessions × ~100 B | 15 GB (one small Redis cluster) |
+| Session registry | 150 M sessions × ~100 B; ~700 k lookups/s at ~70 k per node | 15 GB, spread over ~10 Redis primaries for the lookups, not for the memory |
 
 **Bandwidth:** text 463 k × 200 B = 93 MB/s = **0.74 Gb/s** at peak (negligible); media upload
 200 TB / 86,400 s = 2.3 GB/s = **18.5 Gb/s** average, downloads ~1.5x that, via CDN.
@@ -152,7 +155,7 @@ ping every 30–60 s (mobile networks drop idle NAT mappings silently).
 **REST:**
 
 - `GET /v1/conversations/{id}/messages?before_seq=1000&limit=50` → keyset pagination on `seq`
-  (stable under concurrent inserts, see [`api_design/pagination.py`](../api_design/pagination.py)).
+  (stable under concurrent inserts, see [`api_design/pagination.hpp`](../api_design/pagination.hpp)).
 - `POST /v1/conversations` `{ "type": "group", "members": [...], "title": "..." }` with an
   `Idempotency-Key`; `POST /v1/conversations/{id}/members`, `DELETE .../members/{user}`.
 - `POST /v1/media/uploads` → `{ "media_id", "upload_url" (presigned PUT, 15 min), "max_bytes" }`;
@@ -160,7 +163,7 @@ ping every 30–60 s (mobile networks drop idle NAT mappings silently).
 
 **Errors and limits:** `{"type":"error","client_msg_id":...,"code":"RATE_LIMITED","retry_after_ms":2000}`;
 per-user token bucket on sends (e.g. 20 msgs/s burst, lower for new accounts), per-conversation
-limits for large groups ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)).
+limits for large groups ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)).
 A `FORBIDDEN` on send means the user left or was removed from the group.
 
 ## 4. Data model and storage choice
@@ -201,9 +204,16 @@ CREATE TABLE user_inbox   (user_id bigint, inbox_seq bigint, conv_id bigint, seq
   kind text, PRIMARY KEY (user_id, inbox_seq)) WITH default_time_to_live = 2592000;
 ```
 
-**Session registry** (Redis cluster, volatile): `sess:{user_id}` → hash `{device_id: gateway_id}`
-with a 90 s TTL refreshed by heartbeats. **Presence** in memory in the presence service:
-`user_id → (status, last_seen)`. **Devices:** `user_id → [device_id, platform, push_token]`.
+**Session registry** (Redis cluster, volatile): `sess:{user_id}` → hash `{device_id: gateway_id}`,
+written when a device connects and removed by its gateway when the socket closes or misses its
+heartbeats (only if the entry still names that gateway). Liveness is kept per *gateway*, not per
+session: `gw:{gateway_id}` has a 15 s TTL that the gateway renews every 5 s, and a session whose
+gateway has no key counts as offline. That is 66 writes/s for 330 gateways. A 90 s TTL on every
+session would need 150 M / 90 s = 1.7 M writes/s, 33 times the ~50 k/s of connects. A restarted
+gateway takes a new id, so its old entries never come back to life.
+
+**Presence** in memory in the presence service: `user_id → (status, last_seen)`. **Devices:**
+`user_id → [device_id, platform, push_token]`.
 
 **Access patterns**
 
@@ -306,7 +316,7 @@ sequenceDiagram
     CS-->>D: batch of updates, more false
     D->>D: dedupe, detect gaps, render
     D->>CS: ack new inbox cursor, the newest msg_id applied
-    CS->>SR: register device d_3 on gateway G, TTL 90 s
+    CS->>SR: register device d_3 on gateway G, live while key gw G is renewed
 ```
 
 ## 6. Deep dives
@@ -316,30 +326,34 @@ sequenceDiagram
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | Single server per conversation (sticky) | All members of a conversation connect to the same box | No routing | Impossible for users in many conversations; hot boxes | Toy systems |
-| **Session registry + direct RPC** | `user_id → gateway_ids` in Redis; chat service calls the gateway | One hop, exact; registry is small (15 GB) | Registry writes on every connect (~50 k/s); stale entries on crash (TTL) | 1:1 and small groups |
+| **Session registry + direct RPC** | `user_id → gateway_ids` in Redis; chat service calls the gateway | One hop, exact; registry is small (15 GB) | Registry writes on every connect and disconnect (~50 k/s); entries of a crashed gateway look live until its key expires (≤ 15 s) | 1:1 and small groups |
 | Pub/sub topic per user | Gateway subscribes to `user:{id}` on a broker (Redis pub/sub, NATS) | Simple fan-out, no registry | 150 M topics; broker becomes the bottleneck and SPOF | Mid scale |
 | **Topic per conversation, gateways subscribe** | A gateway subscribes to a channel when its first local member connects; publish sends one copy per subscribed gateway | Large channels cost one copy per gateway, not per member | Subscription churn; per-channel state | Large groups and channels (Slack, Discord) |
 
-The `ws_fanout.py` formula gives the copies per message for a group of $g$ members, each
-online with probability $p$, spread over $S$ gateways:
+A 1:1 chat has one recipient, online 30% of the time: 0.3 copies per message. In general, a given
+gateway hosts none of $g$ recipients, each online with probability $p$ and spread over $S$ gateways,
+with chance $(1 - p/S)^g$, so it gets a copy with chance one minus that. Adding this up over all $S$
+gateways gives the average number of copies, $E[\text{copies}]$ (`ws_fanout.hpp`):
 
 ```math
 E[\text{copies}] = S\left(1 - \left(1 - \tfrac{p}{S}\right)^{g}\right) \approx \min(p\,g,\ S)
 ```
 
-With $S = 330$ and $p = 0.3$: a 1:1 chat costs ~0.3 copies, a 100-member group ~30, a
-100,000-member channel ~330 (every gateway). **Choice:** registry + direct RPC for conversations
-under ~1,000 members; conversation topics with gateway subscriptions above that, with per-gateway
-batching every ~100–200 ms for huge channels (Discord's Manifold groups sends per destination
-node, the same idea; see the [`networking`](../networking/) case study).
+With $S = 330$ and $p = 0.3$: a 1:1 chat ($g = 1$) costs ~0.3 copies, a 100-member group ($g = 99$)
+~30, a 100,000-member channel ~330 (every gateway). **Choice:** registry + direct RPC for
+conversations under ~1,000 members; conversation topics with gateway subscriptions above that, with
+per-gateway batching every ~100–200 ms for huge channels (Discord's Manifold groups sends per
+destination node, the same idea; see the [`networking`](../networking/) case study).
 
 **Deploys are the hard part.** A gateway holding 700 k sockets that restarts triggers 700 k
 reconnects. The [`networking`](../networking/) `reconnect_storm` model shows the stakes: with
-lockstep 1 s retries, recovery of 50 k clients took 109 s with 2.5 M handshake attempts; with
-exponential backoff and full jitter, the median client was back in 5.1 s with 15x fewer attempts.
-So: drain gateways gradually (close ~1% of sockets per second with a "reconnect elsewhere"
-frame), jitter every reconnect, make resume cheap (resume token + inbox cursor, no full sync),
-and keep TLS handshake headroom (~2x the drain rate).
+lockstep 1 s retries, half of the 50 k clients were back after 55 s and all after 109 s, with 2.5 M
+handshake attempts (everyone knocks in the same 0.1 s, so only 500 get in per round:
+$50{,}000 + 49{,}500 + \dots + 500 = 2.5$ M). With exponential backoff and full jitter (after the
+$k$-th failure wait a random time between 0 and $2^k$ s, at most 60 s), half were back after 5.1 s and
+all after 60 s, with 16x fewer attempts. So: drain gateways gradually (close ~1% of sockets per
+second with a "reconnect elsewhere" frame), jitter every reconnect, make resume cheap (resume token +
+inbox cursor, no full sync), and keep TLS handshake headroom (~2x the drain rate).
 
 ### 6.2 Ordering and idempotency: who assigns the sequence number
 
@@ -355,10 +369,10 @@ milliseconds; neither gives a total order.
 | **Single owner per conversation with a lease** | Consistent hashing picks an owner; it holds `last_seq` in memory, assigns seq, writes with its fencing epoch | One in-memory increment; gap-free seq lets clients detect loss | Owner failover must be fenced; hot conversations on one owner | Default |
 | Kafka partition offset as order | Key by `conv_id`; the partition offset orders messages | Ordering and durability from the log | Offsets are per partition, not per conversation (not gap-free); consumer hop adds latency | When the log is already the system of record |
 
-**Choice:** single owner with lease and fencing ([`consensus`](../consensus/), `lock.py`). The
+**Choice:** single owner with lease and fencing ([`consensus`](../consensus/), `lock.hpp`). The
 owner for `cv_8812` holds a lease with epoch 7. On each send it: (1) checks a small LRU of recent
 `client_msg_id → seq` (a retry replays the original ack, the idempotency-key pattern from
-[`api_design/idempotency.py`](../api_design/idempotency.py)); (2) assigns `seq = last_seq + 1`;
+[`api_design/idempotency.hpp`](../api_design/idempotency.hpp)); (2) assigns `seq = last_seq + 1`;
 (3) writes the message with a conditional on the partition's `owner_epoch ≤ 7` (a stale owner
 from epoch 6, e.g. after a GC pause, is rejected instead of writing a different message as seq
 1042); (4) acks. A new owner bumps `owner_epoch` (in the current bucket **and** the next one, see
@@ -417,8 +431,9 @@ per-channel `last_seen_seq` and fetch on open (fan-out on read). **Choice:** inb
 and groups below ~1,000 members, per-conversation cursors above.
 
 **Receipts** are monotone: "read up to 1042" never goes backwards, so store them as max-registers
-(`last_read_seq = max(old, new)`), a CRDT that merges correctly under duplicates and reordering
-(the same pointwise-max merge as `GCounter` in [`replication/crdt.py`](../replication/crdt.py)).
+(`last_read_seq = max(old, new)`), a CRDT that merges correctly under duplicates and reordering,
+because max does not care about order or repetition: max(a, b) = max(b, a) and max(a, a) = a
+(the same pointwise-max merge as `GCounter` in [`replication/crdt.hpp`](../replication/crdt.hpp)).
 A group "read by all" indicator is `min(last_read_seq)` over members, computed on demand for
 groups and not shown for big channels.
 
@@ -444,11 +459,13 @@ With E2EE, that system message is also the key-management point, and the two dir
   sender key and distributes a fresh one pairwise to the remaining members (the WhatsApp security
   whitepaper: all participants "clear their Sender Key and start over"), so the removed device
   cannot read anything sent after the removal. Cost: in a 256-member group with ~3 devices each,
-  each of the ~255 members that sends again pays ~760 pairwise encryptions for its new key, so
-  rotate lazily (on each sender's next send), not all at once.
+  each of the ~255 members that sends again pays 254 × 3 ≈ 760 pairwise encryptions for its new key.
+  All at once that is 255 × 760 ≈ 194,000, growing with the square of the group, so rotate lazily (on
+  each sender's next send).
 - **Addition distributes, it does not rotate.** Existing members send their *current* sender-key
-  state to the new member's devices over pairwise sessions. The chain key only ratchets forward,
-  so the newcomer can decrypt from the join point on, not earlier messages.
+  state to the new member's devices over pairwise sessions. The chain key only ratchets forward
+  (each key is a one-way hash of the one before), so the newcomer can decrypt from the join point
+  on, not earlier messages.
 - **State the history policy.** "New members see messages from `joined_seq` on" is what the
   ratchet gives you for free and what `members.joined_seq` enforces on a server-history product.
   Showing pre-join history to a newcomer in an E2EE group needs an explicit re-share by an existing
@@ -458,15 +475,16 @@ With E2EE, that system message is also the key-management point, and the two dir
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Eager broadcast | On every status change, push to all online contacts | Always fresh | 116 k transitions/s × 50 = 5.8 M frames/s (8x messages) | Small apps |
+| Eager broadcast | On every status change, push to all online contacts | Always fresh | 116 k transitions/s × 50 = 5.8 M frames/s (~17x messages) | Small apps |
 | **Lazy subscription** | Clients subscribe to presence only for contacts currently on screen (chat open, contact list visible); TTL'd subscriptions | ~10–20x fewer frames; scales with attention, not graph size | Slightly stale when opening a chat (fetch once on open) | Default |
 | Pull on open | Fetch "last seen" when opening a conversation; no push | Cheapest | No live updates | Huge contact lists, large channels |
 | Approximate counts | "~1.2k online" via sampling or sketches ([`probabilistic`](../probabilistic/)) | Constant cost | Not per-user | Large channels |
 
-Liveness comes from **heartbeats** (every 30–60 s) with a grace period, not TCP close: mobile
-clients disappear without FIN. Debounce flaps: a user who backgrounds the app for 5 s should not
-generate two transitions. With lazy subscription at ~3 interested viewers per transition:
-116 k × 3 ≈ **350 k frames/s**, a 16x reduction.
+A user's liveness comes from **heartbeats** to the gateway (every 30–60 s) with a grace period, not
+TCP close: mobile clients disappear without FIN. Debounce flaps: a user who backgrounds the app for
+5 s should not generate two transitions. With lazy subscription at ~3 interested viewers per
+transition: 116 k × 3 ≈ **350 k frames/s**, a ~17x reduction: about one presence frame per delivered
+message.
 
 **Typing indicators**: never persisted, never retried, sent at most once per 3 s per user per
 conversation, dropped first under load ([`reliability`](../reliability/) load shedding with
@@ -494,11 +512,11 @@ quorum, which costs one more RTT. State the choice.
 
 | Failure | Detection | Mitigation | User impact |
 |---|---|---|---|
-| Gateway crash | LB health checks; socket drops | Clients reconnect with jitter to another gateway, resume with cursor; registry entries expire by TTL | Seconds of reconnect; no loss (persisted before ack) |
+| Gateway crash | LB health checks; socket drops; its `gw:` key expires (≤ 15 s) | Clients reconnect with jitter to another gateway, resume with cursor; all sessions of the dead gateway count as offline, so push takes over | Seconds of reconnect; no loss (persisted before ack) |
 | Gateway fleet deploy | Planned | Gradual drain (~1%/s), "reconnect elsewhere" frame, handshake headroom | Invisible if paced |
 | Conversation owner dies | Lease expiry | New owner after lease timeout (~5–10 s), reads `last_seq`, fencing epoch rejects zombie writes | Sends to those conversations stall for seconds; client retries with same `client_msg_id` |
 | Message store node/replica loss | Quorum errors | RF 3, quorum writes; hinted handoff and repair ([`replication`](../replication/)) | None |
-| Session registry down | Errors | Treat recipients as offline: send push, devices sync on next foreground; never broadcast to all gateways | Delivery via push and sync, seconds slower |
+| Session registry down | Errors | Treat recipients as offline: send push, devices sync on next foreground; never broadcast to all gateways. A shard that comes back empty is refilled by the gateways from their open sockets, paced over ~10 min (≤ 250 k writes/s) | Delivery via push and sync, seconds slower |
 | Push provider outage | Error rate per provider | Retry with backoff, collapse; messages are still stored | Offline users notified late |
 | Reconnect storm after network blip | Handshake rate spike | Jittered backoff, server "retry-after", admission control on handshakes | Slower reconnection, no meltdown |
 | Hot conversation (viral group) | Per-owner QPS | Move owner to dedicated capacity; batch deliveries; rate-limit senders | Slight latency in that group |
@@ -533,10 +551,10 @@ quorum, which costs one more RTT. State the choice.
 | Connection success | 99.9% of connects within 3 s | Gateway handshake metrics |
 | Push delivery | p95 < 10 s from send to provider accept | Push service metrics |
 
-Dashboards: concurrent connections per gateway and memory per connection, handshake rate,
-registry hit/miss, owner lease churn, store write p99, Kafka lag for push, frames/s by type
-(messages vs receipts vs presence vs typing: watch the ratio). Burn-rate alerts on send success
-and delivery latency ([`observability`](../observability/)).
+Dashboards: concurrent connections per gateway and memory per connection, handshake rate, registry
+hit/miss, owner lease churn, store write p99, Kafka lag for push, frames/s by type (messages vs
+receipts vs presence vs typing: watch the ratio). Burn-rate alerts (errors now ÷ errors the SLO
+allows) on send success and delivery latency ([`observability`](../observability/)).
 
 ## 11. Cost
 
@@ -565,8 +583,8 @@ infrequent-access storage (\$0.0125 vs \$0.023), compress text, and raise connec
 | Dimension | Senior | Staff | Principal |
 |---|---|---|---|
 | Scope / requirements | 1:1 and group messages over WebSockets, offline push | Ordering, receipts, multi-device, presence; asks group size limits | Asks about retention and E2EE first because they decide storage, search, moderation and multi-device design; separates must-deliver from best-effort traffic |
-| Data & storage | Messages table keyed by conversation | `(conv_id, bucket)` key with bounded partitions; per-user inbox log; registry with TTL | Chooses store-and-forward vs server history explicitly with cost and privacy consequences; data lifecycle (retention, deletion, legal hold) designed in |
-| Scaling | "Add WebSocket servers behind a load balancer" | Sizes gateways by memory per connection; registry vs channel subscriptions by group size | Derives copies-per-message, identifies presence as 8x message traffic and fixes it; plans the reconnect storm as a capacity event |
+| Data & storage | Messages table keyed by conversation | `(conv_id, bucket)` key with bounded partitions; per-user inbox log; registry with liveness per gateway, not per session | Chooses store-and-forward vs server history explicitly with cost and privacy consequences; data lifecycle (retention, deletion, legal hold) designed in |
+| Scaling | "Add WebSocket servers behind a load balancer" | Sizes gateways by memory per connection; registry vs channel subscriptions by group size | Derives copies-per-message, identifies presence as ~17x message traffic and fixes it; plans the reconnect storm as a capacity event |
 | Failure handling | Retries | Persist-before-ack, client dedupe, gap detection, owner failover | Fencing epochs against zombie owners, priority shedding (messages > receipts > presence > typing), per-region conversation homing with a stated RPO |
 | Cost / operability | Not discussed | Machine counts | Shows retention dominates cost; gateways deployable daily without user-visible impact; canary-pair latency SLO |
 | Evolution | — | Adding media and groups | Path to E2EE and multi-device without a rewrite; channels of 1 M members via relay tier |
@@ -577,7 +595,7 @@ infrequent-access storage (\$0.0125 vs \$0.023), compress text, and raise connec
    orders of magnitude, makes server search possible or impossible, defines the breach blast
    radius, and dictates how new devices get history. It is a product, legal and privacy decision
    that you surface and get made, not a database choice you make silently.
-2. **Presence and receipts, not messages, are the load.** Eager presence is ~8x message
+2. **Presence and receipts, not messages, are the load.** Eager presence is ~17x message
    deliveries at these assumptions. Make it attention-driven (subscribe to what is on screen),
    batch receipts as cumulative watermarks, and give the classes of traffic different
    guarantees and shed order.
@@ -736,10 +754,11 @@ infrequent-access storage (\$0.0125 vs \$0.023), compress text, and raise connec
 
    Section 7 forwards every send to the conversation's home region and back through the recipient's
    region; with the home in a third region that is two intercontinental one-way legs (each roughly
-   half of a 70–150 ms RTT) plus the quorum write, and the tails compound. Place the owner in one
-   participant's region, so a send costs one intercontinental leg plus a local quorum write, and
-   move ownership when the active participants change: the old owner releases its lease, the new
-   owner bumps `owner_epoch` (current and next bucket) and reads `last_seq`, exactly the failover of section 6.2
+   half of a 70–150 ms RTT) plus the quorum write: at 150 ms RTT, 2 × 75 + 5 ms already use 155 of
+   the 300 ms, and the tails compound. Place the owner in one participant's region, so a send costs
+   one intercontinental leg plus a local quorum write, and move ownership when the active
+   participants change: the old owner releases its lease, the new owner bumps `owner_epoch` (current
+   and next bucket) and reads `last_seq`, exactly the failover of section 6.2
    ([`consensus`](../consensus/) section 13). Handover needs hysteresis, or a conversation that
    alternates between continents thrashes. Acknowledging only after a cross-region quorum, the RPO 0
    option of section 7, now competes for the same 300 ms and stays off by default.

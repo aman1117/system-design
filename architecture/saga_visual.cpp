@@ -74,7 +74,7 @@ class LoudNetwork : public Network {
         const auto report = [&](const std::string& result) {
             print("  orchestrator ──{}({})──▶ {}\n      {}", r.op, r.key, service.name, result);
             show(services_);
-            pause();
+            lab::pause();
         };
         try {
             const std::string answer = Network::call(service, r);
@@ -109,7 +109,7 @@ void part1() {
     print("\n  outcome: {}. The hotel received 3 messages but executed {} operations (one reserve, one cancel); the refused charge needed no refund; "
           "every seat and room is back; alice still has ${}.",
           cyan(upper(outcome)), services.hotel.executions, services.payment.balances.at("alice"));
-    pause();
+    lab::pause();
 }
 
 void part2() {
@@ -125,13 +125,13 @@ void part2() {
         Orchestrator(services.all(), net, log, crash).start("trip-B", {"FL1", "HT1", "alice", 900});
     } catch (const Crash&) {
         print("{}", red("\n  ✗✗ ORCHESTRATOR CRASHED after LOG #7. Its memory is gone; the log is not.\n"));
-        pause();
+        lab::pause();
     }
     print("  A new orchestrator starts and replays the saga log:");
     int n = 0;
     for (const LogRecord& r : log.records) print("    #{} {}{}", ++n, r.type, r.step >= 0 ? f(" step {}", r.step + 1) : "");
     print("  -> steps 1-3 done, past the pivot: only forward from here.\n");
-    pause();
+    lab::pause();
     const std::string outcome = Orchestrator(services.all(), net, log, crash).resume("trip-B");
     print("\n  outcome: {}. alice was charged exactly once (payment executions={}), both holds confirmed, {} log records in total.", cyan(upper(outcome)),
           services.payment.executions, log.records.size());

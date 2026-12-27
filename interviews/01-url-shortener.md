@@ -43,7 +43,7 @@ per-link clicks by hour, top referrers and countries, approximate uniques, withi
 
 | Property | Target | Why |
 |---|---|---|
-| Redirect latency | p99 < 10 ms server-side in region (the rare cross-region read of a seconds-old link, section 7, is ~70–80 ms and budgeted separately) | The redirect is pure overhead before the real page |
+| Redirect latency | p99 < 10 ms (99 of 100 requests are faster), server-side in region (the rare cross-region read of a seconds-old link, section 7, is ~70–80 ms and budgeted separately) | The redirect is pure overhead before the real page |
 | Redirect availability | 99.99% (52.6 min/year) | An outage breaks every link ever printed or emailed |
 | Create availability | 99.9% | Can degrade without breaking existing links |
 | Durability and integrity | An acknowledged link is never lost, never points elsewhere | Silent remapping is the unforgivable bug (and a phishing vector) |
@@ -58,7 +58,8 @@ per-link clicks by hour, top referrers and countries, approximate uniques, withi
 Assumptions: **100 M new links/day**, **100 clicks per link created** (10 B redirects/day), daily
 peak 3x average, links kept **forever** (plan 10 years), long URL ~100 B (cap 2 KB).
 
-- **Writes:** $100 \times 10^6 / 86{,}400 = 1{,}157$/s average, x3 = **3,500/s peak** (bulk imports: ~12,000/s for minutes).
+- **Writes:** a day has 86,400 s, so $100 \times 10^6 / 86{,}400 = 1{,}157$/s average, x3 =
+  **3,500/s peak** (bulk imports: ~12,000/s for minutes).
 - **Reads:** $10 \times 10^9 / 86{,}400 = 115{,}741$/s average, x3 = **350,000/s peak**; one viral link alone can take tens of thousands per second.
 - **Code space:** $100 \times 10^6 \times 365 = 36.5 \times 10^9$ links/year, $3.65 \times 10^{11}$ in 10 years.
 
@@ -68,26 +69,42 @@ peak 3x average, links kept **forever** (plan 10 years), long URL ~100 B (cap 2 
 | 7 | $62^7 = 3.5 \times 10^{12}$ | 96 | 10.4% |
 | 8 | $62^8 = 2.2 \times 10^{14}$ | ~6,000 | 0.17% |
 
-Seven characters carry $7 \log_2 62 = 41.7$ bits; a 40-bit counter (section 6.1) gives
+Seven characters carry $7 \log_2 62 = 41.7$ bits: $62^7 \approx 2^{41.7}$, as many cases as 41.7
+yes/no answers can tell apart. A 40-bit counter (section 6.1) gives
 $2^{40} = 1.1 \times 10^{12}$ codes, i.e. $1.1 \times 10^{12} / 36.5 \times 10^9 = 30$ years.
 
 - **Link storage:** a row is ~200 B (code, URL, owner, timestamps, status, URL hash); with engine overhead and the owner index budget 500 B: $10^8 \times 500\ \text{B} = 50$ GB/day $= 18.3$ TB/year, **55 TB/year with 3 replicas**, 550 TB after 10 years.
-- **Redirect bandwidth:** a 302 is ~500 B: $350{,}000 \times 500\ \text{B} = 175$ MB/s $= 1.4$ Gb/s at peak. Trivial.
+- **Redirect bandwidth:** a 302 is ~500 B: $350{,}000 \times 500\ \text{B} = 175$ MB/s, times 8 bits
+  per byte $= 1.4$ Gb/s at peak. Trivial.
 - **Click events:** ~200 B each (code, time, IP prefix, UA class, referrer, country): $10^{10} \times 200\ \text{B} = 2$ TB/day $= 730$ TB/year, **40x the link data**.
-- **Cache (the hit ratio follows from the sizing):** clicks are Zipf over links and skewed to
-  recent ones. Assume ~90% of clicks go to links created in the last 30 days
-  ($3 \times 10^9$ links) and, within those, the top 20% get ~80% of the clicks (80/20). Caching
-  that top 20% costs $0.2 \times 3 \times 10^9 \times 300\ \text{B} = 180$ GB and hits
-  $0.9 \times 0.8 \approx 72\%$ of requests; the in-process L1 (section 6.3) and the older links
-  that are still hot (LRU keeps what is requested, not what is new) lift that to **~75%**.
-  Doubling the cache to 360 GB (the top 40%, ~88% of recent clicks under the same 80/20 skew)
-  buys only ~5 more points.
-- **Deployment: three regions from year 1.** A 99.99% redirect target for links printed on
-  paper, and a redirect hop whose cost is network RTT rather than server time (section 6.2), rule
-  out one region. Size each
-  region for the global peak divided by the regions that survive one regional failure:
-  $350{,}000 / 2 = $ **175,000 redirects/s per region** (~117,000 on a normal day).
-- **Redirect servers** (per region, `servers_needed` in [`estimation/estimate.py`](../estimation/estimate.py)): 20,000 redirects/s per instance on the hit path, 70% utilization: $\lceil 175{,}000 / 14{,}000 \rceil = 13$, N+2 = **15 per region** (5 per zone), **45 in total**. **Capacity policy, named:** policy A (keep the SLO-safe utilization after losing a failure domain, the `z/(z-1)` rule of [`estimation`](../estimation/) `servers_needed` and [`principal`](../principal/) section 11) applied to *regions*, $3/(3-1) = 1.5$, which is exactly the "global peak ÷ 2" above; zones get no extra factor because that region-loss headroom already covers them: on a normal day a zone loss leaves 10 instances carrying 117,000/s at 58%. The double failure, a region loss *plus* a zone loss, runs 175,000/s on 10 instances at 88%: policy B's emergency-utilization territory (slightly above its ~85% guideline), accepted for an incident rather than buying 2 more instances per region.
+- **Cache (the hit ratio follows from the sizing):** clicks are Zipf over links (the $k$-th most
+  popular link gets a share proportional to $1/k$) and skewed to recent ones. Assume ~90% of clicks
+  go to links created in the last 30 days ($3 \times 10^9$ links) and, within those, the top 20% get
+  ~80% of the clicks (80/20). Caching that top 20% costs
+  $0.2 \times 3 \times 10^9 \times 300\ \text{B} = 180$ GB and hits $0.9 \times 0.8 = 0.72$ of
+  requests (of 100 clicks, 90 go to recent links and 72 of those to the cached fifth); the
+  in-process L1 (section 6.3) and the older links that are still hot (LRU keeps what is requested,
+  not what is new) lift that to **~75%**. Doubling the cache to 360 GB (the top 40%) adds little.
+  Under this skew the top share $p$ of the links takes $p^{0.139}$ of the clicks (check:
+  $0.2^{0.139} = 0.8$), so the top 40% take $0.4^{0.139} = 0.88$ of the recent clicks and
+  $0.9 \times 0.88 = 0.79$ of all: only ~5 points more.
+- **Deployment: three regions from year 1.** A 99.99% redirect target for links printed on paper,
+  and a redirect hop whose cost is network RTT rather than server time (section 6.2), rule out one
+  region. Size each region for the global peak divided by the regions that survive one regional
+  failure: $350{,}000 / 2$ = **175,000 redirects/s per region** (~117,000 on a normal day).
+- **Redirect servers** (per region, `servers_needed` in
+  [`estimation/estimate.hpp`](../estimation/estimate.hpp)): 20,000 redirects/s per instance on the hit
+  path, at most 70% busy, is 14,000/s: $\lceil 175{,}000 / 14{,}000 \rceil = 13$ (rounded up), plus
+  two spares (N+2) = **15 per region** (5 per zone), **45 in total**. **Capacity policy, named:**
+  policy A (keep the SLO-safe utilization after losing a failure domain, the `z/(z-1)` rule of
+  [`estimation`](../estimation/) `servers_needed` and [`principal`](../principal/) section 11)
+  applied to *regions*. With $z$ regions sharing the peak $P$, losing one leaves $P/(z-1)$ for each
+  survivor, so you buy $z/(z-1)$ times the peak: $3/(3-1) = 1.5$, which is exactly the "global peak
+  ÷ 2" above; zones get no extra factor because that region-loss headroom already covers them: on a
+  normal day a zone loss leaves 10 instances carrying 117,000/s at 58%. The double failure, a region
+  loss *plus* a zone loss, runs 175,000/s on 10 instances at 88%: policy B's emergency-utilization
+  territory (slightly above its ~85% guideline), accepted for an incident rather than buying 2 more
+  instances per region.
 - **Cache nodes** (per region): 180 GB / 64 GB = 3 for memory; 175,000 gets/s at 70,000 per node = 3 for throughput; x2 replicas = **6 per region, 18 in total**.
 - **Link store** (per region, a full copy each): misses are ~25% of 175,000 = **~44,000 reads/s** at the design peak (~29,000 normally) plus 3,500 writes/s. At ~5,000 point reads/s per node (the database node of the [`caching/`](../caching/) section 12 cost model) that is 9 nodes, but **storage drives node count**: 55 TB/year at ~4 TB usable per node = **14 nodes per region in year 1** (42 in total), +14 per region per year, and those serve ~70,000 reads/s. So the cache is sized for latency and the hot set, not to relieve the store: a bigger cache saves no store node while bytes, not reads, set the store's size.
 
@@ -117,7 +134,7 @@ Idempotency-Key: 6f1c2b2e-0c55-4a8e-9d0e-6c3c1b7a9f10
 
 - **Idempotency:** a retried create must not mint a second code. The key and a body fingerprint
   are kept 24 h: a retry replays the stored 201, a concurrent duplicate gets 409, the same key
-  with a different body 422 (the middleware in [`api_design/idempotency.py`](../api_design/idempotency.py)).
+  with a different body 422 (the middleware in [`api_design/idempotency.hpp`](../api_design/idempotency.hpp)).
 - **Errors:** 400 invalid URL, non-http(s), over 2 KB, or pointing at a shortener (loops); 403
   blocklisted destination; 409 alias taken; 429 with `Retry-After`.
 - **Dedupe** of the same URL by the same owner is opt-in (`"dedupe": true`): separate campaigns
@@ -135,8 +152,8 @@ interstitial (200 + HTML) for suspicious-but-unconfirmed destinations.
 
 | Endpoint | Purpose | Notes |
 |---|---|---|
-| `GET /v1/links?page_size=50&page_token=...` | Owner's links, newest first | Opaque keyset cursor on `(created_at, code)`, never offset ([`api_design/pagination.py`](../api_design/pagination.py)) |
-| `PATCH /v1/links/{code}` | Disable, change expiry | `If-Match` ETag ([`api_design/etag.py`](../api_design/etag.py)); destination edits disallowed by default (section 9) |
+| `GET /v1/links?page_size=50&page_token=...` | Owner's links, newest first | Opaque keyset cursor on `(created_at, code)`, never offset ([`api_design/pagination.hpp`](../api_design/pagination.hpp)) |
+| `PATCH /v1/links/{code}` | Disable, change expiry | `If-Match` ETag ([`api_design/etag.hpp`](../api_design/etag.hpp)); destination edits disallowed by default (section 9) |
 | `DELETE /v1/links/{code}` | Delete | Tombstoned; a code is never reissued |
 | `GET /v1/links/{code}/stats?from=&to=&granularity=hour` | Clicks, referrers, countries, uniques | From pre-aggregated tables |
 
@@ -167,7 +184,7 @@ store (DynamoDB, Cassandra/ScyllaDB, Bigtable) or sharded MySQL/PostgreSQL. You 
 **conditional put** (per-key linearizable) for uniqueness, not joins or multi-row transactions.
 **Hash-partition by `code`**: aliases would otherwise cluster on prefixes, and you never
 range-scan codes. `links_by_owner` is a global secondary index fed by the change stream (seconds
-of lag are fine; [`partitioning/secondary_index.py`](../partitioning/secondary_index.py)). Raw
+of lag are fine; [`partitioning/secondary_index.hpp`](../partitioning/secondary_index.hpp)). Raw
 clicks live in Kafka and object storage; only aggregates live in a database.
 
 ## 5. High-level design
@@ -239,48 +256,66 @@ permute and encode it, conditional put, 201.
 Snowflake-style IDs ([`04-unique-id-generator.md`](04-unique-id-generator.md)) need no central
 row but are 63 bits, i.e. 11 base62 characters: too long for a shortener.
 
+**Why not hashes or random codes?** Hashes cut to 42 bits collide long before the space is full:
+$n$ links make about $n^2/2$ pairs, each equal with chance $2^{-42}$, so one year
+($n = 3.65 \times 10^{10}$) already gives $1.5 \times 10^8$ colliding pairs (the birthday problem).
+A random code is free with chance $1-f$ when a fraction $f$ is taken, so it needs $1/(1-f)$ tries
+on average: 1.11 at 10% full, 2 at half full.
+
 **Numbers.** Block allocation is Flickr's ticket server, batched (`TicketServer` in
-[`partitioning/ids.py`](../partitioning/ids.py)). With 20 link-service instances at 3,500
+[`partitioning/ids.hpp`](../partitioning/ids.hpp)). With 20 link-service instances at 3,500
 creates/s, each burns a 10,000 block every $10{,}000/175 = 57$ s and the allocator sees
 $3{,}500/10{,}000 = 0.35$ CAS/s. Losing every instance at once wastes $20 \times 10{,}000 = 200{,}000$
 codes of $1.1 \times 10^{12}$. Each instance prefetches its next block, so an allocator outage is
 invisible for minutes.
 
-The permutation is a 4-round Feistel network on two 20-bit halves. It is a bijection on
-$[0, 2^{40})$ whatever the round function, and $2^{40} < 62^7$, so every code is exactly 7 chars:
+The permutation is a 4-round Feistel network on two 20-bit halves. It is a bijection (one-to-one:
+no two counters share a code) on $[0, 2^{40})$ whatever the round function $f$. One round turns the
+halves $(L, R)$ into $(R, L \oplus f(R))$, where $\oplus$ is XOR (`^` in the code); to undo it,
+compute $f(R)$ again and XOR once more, because $x \oplus y \oplus y = x$. So $f$ itself is never
+inverted. And $2^{40} \lt 62^7$, so every code is exactly 7 chars:
 
-```python
-ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-HALF, MASK = 20, (1 << 20) - 1
+```cpp
+const std::string ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+constexpr int HALF = 20;
+constexpr std::uint64_t MASK = (1u << HALF) - 1;  // the low 20 bits
 
-def _f(r, i, key):                    # any keyed function: Feistel is invertible regardless
-    return int.from_bytes(hmac.new(key, f"{i}:{r}".encode(), "sha256").digest()[:4], "big") & MASK
+// f: any keyed function will do, because undoing a round never needs its inverse.
+// (hmac, sha256 and from_be are in common/hash.hpp.)
+std::uint64_t mix(std::uint64_t right, int round, const std::string& key) {
+    const std::string mac = hmac(sha256, key, std::to_string(round) + ":" + std::to_string(right));
+    return from_be(mac.substr(0, 4)) & MASK;      // first 4 bytes as a number, cut to 20 bits
+}
 
-def permute(n, key, rounds=4):        # bijection on [0, 2**40)
-    left, right = n >> HALF, n & MASK
-    for i in range(rounds):
-        left, right = right, left ^ _f(right, i, key)
-    return (left << HALF) | right
+std::uint64_t permute(std::uint64_t n, const std::string& key) {  // one-to-one on [0, 2^40)
+    std::uint64_t left = n >> HALF, right = n & MASK;
+    for (int round = 0; round < 4; ++round) {
+        const std::uint64_t mixed = left ^ mix(right, round, key);
+        left = right;
+        right = mixed;
+    }
+    return left << HALF | right;
+}
 
-def encode(n, width=7):
-    out = []
-    for _ in range(width):
-        n, d = divmod(n, 62)
-        out.append(ALPHABET[d])
-    return "".join(reversed(out))
+std::string encode(std::uint64_t n) {             // base 62, always 7 characters
+    std::string code(7, '0');
+    for (int i = 6; i >= 0; --i, n /= 62) code[i] = ALPHABET[n % 62];
+    return code;
+}
 ```
 
-Counters 0, 1, 2 become codes like `32lZxcO`, `FhgFoR7`, `38TeeZ6`. Invertibility gives the
-redirect service a **free validity filter**: decode, invert, and if the counter is at or above
-the allocated high-water mark (or the string decodes to $\ge 2^{40}$), answer 404 without a cache
-or store read. Only $2^{40}/62^7 = 31\%$ of 7-char strings decode into range, and after year 1 only
-$36.5 \times 10^9 / 2^{40} = 3.3\%$ of the range is allocated: **99% of random probes are rejected
-in memory.** Custom aliases must be 8+ characters or contain `-`, so every 7-char base62 string
-belongs to the generator and the filter stays exact.
+With the key `k`, counters 0, 1, 2 become `32lZxcO`, `FhgFoR7`, `38TeeZ6`. Invertibility gives the
+redirect service a **free validity filter**: decode, invert, and if the counter is at or above the
+allocated high-water mark (or the string decodes to $\ge 2^{40}$), answer 404 without a cache or
+store read. Only $2^{40}/62^7 = 0.31$ of all 7-char strings decode into range, and after year 1 only
+$36.5 \times 10^9 / 2^{40} = 0.033$ of the range is allocated. A random probe passes both tests with
+chance $0.31 \times 0.033 = 0.01$, so **99% of random probes are rejected in memory.** Custom
+aliases must be 8+ characters or contain `-`, so every 7-char base62 string belongs to the generator
+and the filter stays exact.
 
-**What it does not give you: secrecy.** After one year, $36.5 \times 10^9 / 3.5 \times 10^{12} = 1.0\%$
-of all 7-char strings are live links, so a botnet probing 1,000 random codes/s finds ~10 live
-links/s *whatever* the generation scheme. Short codes are public (section 9).
+**What it does not give you: secrecy.** After one year, $36.5 \times 10^9$ of the
+$3.5 \times 10^{12}$ 7-char strings are live links (the same 1%), so a botnet probing 1,000 random
+codes/s finds ~10 live links/s *whatever* the generation scheme. Short codes are public (section 9).
 
 ### 6.2 Redirect semantics: 301 vs 302, browsers, CDNs, takedowns
 
@@ -296,14 +331,16 @@ clicks you see.
 
 **The hop's latency is network.** A cold HTTPS request to the short domain costs DNS, then TCP
 (1 RTT), TLS 1.3 (1 RTT) and the request (1 RTT) before the browser starts on the destination
-(`request_timeline.py` in [`networking/`](../networking/)): ~180 ms plus DNS at a 60 ms RTT, ~45 ms
+(`request_timeline.hpp` in [`networking/`](../networking/)): ~180 ms plus DNS at a 60 ms RTT, ~45 ms
 at 15 ms. Cutting server time from 5 ms to 2 ms is invisible next to that, so **regional presence
 beats server speed**: 3–5 regions behind GeoDNS or anycast, TLS resumption, HTTP/2.
 
-**Edge hit ratio.** A TTL cache with per-PoP rate $\lambda$ and TTL $T$ hits with probability
-$\lambda T / (1 + \lambda T)$ (`cdn.py` in [`networking/`](../networking/)): 99.8% for a link at
-10 clicks/s per PoP and $T = 60$ s, 50% for one click per minute. The long tail never hits at the
-edge, but the long tail is not the load.
+**Edge hit ratio.** Take one click per minute at a PoP and a 60 s TTL: each fetched copy serves
+about one more click before it expires, so one miss is followed by one hit, 50%. In general, with
+random arrivals at $\lambda$ clicks/s and TTL $T$, each miss is followed by about $\lambda T$ hits, so
+the hit probability is $\lambda T / (1 + \lambda T)$ (`cdn.hpp` in [`networking/`](../networking/)):
+99.8% for a link at 10 clicks/s per PoP and $T = 60$ s. The long tail never hits at the edge, but
+the long tail is not the load.
 
 **Choice:** 302 with a 60 s private max-age from our own regional fleets; 301 only as an opt-in
 for trusted accounts. Takedown latency = 60 s browser TTL + sub-second CDC invalidation.
@@ -311,7 +348,7 @@ for trusted accounts. Takedown latency = 60 s browser TTL + sub-second CDC inval
 ### 6.3 Hot links: a viral code on one shard
 
 Uniform codes balance **keys**, not **load**: a link at 50,000 clicks/s is one key on one cache
-shard. [`caching/hot_keys.py`](../caching/hot_keys.py) measures the effect on a Zipf workload: the
+shard. [`caching/hot_keys.hpp`](../caching/hot_keys.hpp) measures the effect on a Zipf workload: the
 shard owning the top key runs at 3.03x mean load; an in-process L1 (100 entries, 1 s TTL, 50 app
 servers) absorbs 44% of all reads and brings max/mean to 1.25.
 
@@ -323,21 +360,23 @@ servers) absorbs 44% of all reads and brings max/mean to 1.25.
 | **Coalescing + leases** | Concurrent misses share one fetch per server; the cache grants one fill lease per key | One store read per server, one fill fleet-wide | Waiters see the fetch latency | **Always** |
 
 **Stampede numbers.** A missing hot entry produces $1 + \lambda\delta$ store reads
-([`caching/stampede.py`](../caching/stampede.py)): 1,001 for $\lambda = 50{,}000$/s and
-$\delta = 20$ ms. Singleflight + leases make it one. TTLs are long (24 h, jittered ±20%) because
-the mapping is immutable: the cache is invalidated by events, not time.
+([`caching/stampede.hpp`](../caching/stampede.hpp)): the first miss, plus the $\lambda\delta$ clicks
+that arrive while the entry is being refilled ($\lambda$ = clicks/s on this link, $\delta$ = refill
+time). That is 1,001 for $\lambda = 50{,}000$/s and $\delta = 20$ ms. Singleflight + leases make it
+one. TTLs are long (24 h, jittered ±20%) because the mapping is immutable: the cache is invalidated
+by events, not time.
 
 **Penetration.** The validity filter rejects 99% of random probes; negative entries (60 s,
-deleted on create) handle the rest. A Bloom filter of all codes at 10 bits/code
-([`probabilistic/bloom.py`](../probabilistic/bloom.py)) would be
+deleted on create) handle the rest. A Bloom filter of all codes at 10 bits/code (~1% false positives,
+[`probabilistic/bloom.hpp`](../probabilistic/bloom.hpp)) would be
 $36.5 \times 10^9 \times 10 / 8 = 46$ GB after a year and 456 GB after ten: too big for every server.
 
 **Takedowns vs the stale-set race.** A reader that fetched the row before a disable and fills the
-cache after the invalidation resurrects the link: 1 bad schedule in 10 for one reader and one
-writer in [`caching/races.py`](../caching/races.py). Cache entries carry `version`, invalidation
-leaves a versioned tombstone, and older fills are rejected (CAS in memcached, Lua in Redis).
-Takedowns are also broadcast as a small blocked-codes set that every redirect server checks
-first, bounding takedown latency independently of any cache layer.
+cache after the invalidation resurrects the link: of the 10 ways to interleave a reader's 3 steps
+with a writer's 2, one ends badly ([`caching/races.hpp`](../caching/races.hpp)). Cache entries carry
+`version`, invalidation leaves a versioned tombstone, and older fills are rejected (CAS in
+memcached, Lua in Redis). Takedowns are also broadcast as a small blocked-codes set that every
+redirect server checks first, bounding takedown latency independently of any cache layer.
 
 ### 6.4 Click analytics at 350,000 events per second
 
@@ -350,22 +389,23 @@ first, bounding takedown latency independently of any cache layer.
 Redirect servers batch events (100 ms or 1,000 events) and, for hot codes, pre-aggregate
 (`code, minute, count = 812`), which also defuses the hot Kafka partition. Windows use **event
 time** with a watermark of seconds and minutes of allowed lateness
-([`stream_processing/stream.py`](../stream_processing/stream.py)). Delivery is at-least-once, and
+([`stream_processing/stream.hpp`](../stream_processing/stream.hpp)). Delivery is at-least-once, and
 the sink upserts `(code, minute)` rows keyed by window, so a replay overwrites rather than
 double-counts. **Uniques**: a HyperLogLog per (code, day), sparse for the many low-traffic links,
-dense (12 KB, ~0.81% error) for popular ones, mergeable into weeks
-([`probabilistic/hll.py`](../probabilistic/hll.py)). **Bots** (link unfurlers, email security
-scanners that pre-click every link) are a large share of clicks: classify and count them
-separately. Raw events (730 TB/year) compress ~5–10x as Parquet; keep 30–90 days raw and the
-aggregates forever.
+dense for popular ones (16,384 registers of 6 bits = 12 KB; the standard error is
+$1.04/\sqrt{16{,}384}$ = 0.81%, so about 2 of 3 counts are that close to the truth), mergeable into
+weeks ([`probabilistic/hll.hpp`](../probabilistic/hll.hpp)). **Bots** (link unfurlers, email security
+scanners that pre-click every link) are a large share of clicks: classify and count them separately.
+Raw events (730 TB/year) compress ~5–10x as Parquet; keep 30–90 days raw and the aggregates forever.
 
 ## 7. Scaling and evolution
 
-**10x (1 B links/day, 3.5 M redirects/s peak).** The 40-bit counter lasts 3 years: move new codes
-to 8 characters (a 47-bit permutation, $2^{47} < 62^8$); old codes keep working because codes are
-variable-length by design. The store grows 183 TB/year (550 TB with 3 replicas): tier links with
-no clicks in 12 months to cheaper storage. Pre-aggregate clicks per code per second in each
-server before producing. Add regions before servers: user latency is network-bound.
+**10x (1 B links/day, 3.5 M redirects/s peak).** The 40-bit counter lasts 3 years: move new codes to
+8 characters (a 47-bit permutation, $2^{47} \lt 62^8$; 47 bits do not split into two equal halves, so
+permute 48 bits and repeat until the result is below $2^{47}$); old codes keep working because codes
+are variable-length by design. The store grows 183 TB/year (550 TB with 3 replicas): tier links with
+no clicks in 12 months to cheaper storage. Pre-aggregate clicks per code per second in each server
+before producing. Add regions before servers: user latency is network-bound.
 
 **100x.** Creates reach ~116,000/s average and 350,000/s peak, yet minting stays cheap: 35 CAS/s
 on the allocator with 10,000-value blocks (raise the block size, or give each region its own
@@ -425,8 +465,9 @@ at 10x). Only the code format is irreversible, so decide it on day 1.
 | Analytics freshness (consumer lag + watermark) | p99 < 2 min |
 
 Dashboards: hit ratio per tier and store reads/s, 404s and filter rejects per IP prefix, top-k
-hot codes (Space-Saving, [`partitioning/hotkeys.py`](../partitioning/hotkeys.py)), dropped click
-events. Page on multi-window burn rates ([`observability/slo.py`](../observability/slo.py)).
+hot codes (Space-Saving, [`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp)), dropped click
+events. Page on multi-window burn rates (errors now ÷ errors the SLO allows,
+[`observability/slo.hpp`](../observability/slo.hpp)).
 
 ## 11. Cost
 
@@ -547,7 +588,7 @@ year.
    <details><summary>Answer</summary>
 
    HyperLogLog per (code, day) in the stream job: sparse for low-traffic links, dense (12 KB,
-   ~0.81% error) for popular ones; sketches merge, so weekly uniques are the union of dailies.
+   standard error 0.81%) for popular ones; sketches merge, so weekly uniques are the union of dailies.
    Hash truncated IP + user agent, never store raw identifiers. Exact sets are unbounded memory
    for viral links.
 
@@ -640,16 +681,17 @@ year.
    <details><summary>What changes</summary>
 
    After 10 years there are $3.65 \times 10^{11}$ live links and the botnet sends
-   $3.65 \times 10^{11}$ probes a year, so the code space must exceed
-   $1.3 \times 10^{23} \approx 2^{77}$; the 7-character space of section 6.1 is 10% full by then and
-   yields ~$4 \times 10^{10}$ hits a year. Codes become 16 random base62 characters (95 bits) from a
-   CSPRNG: collisions are negligible, so the conditional put almost never retries, but counter
-   blocks and the Feistel permutation go, and with them the free validity filter of 6.1 and the home
-   region encoded in the code (section 7). Every random probe now reaches the cache or the store, so
-   negative caching and per-IP and per-ASN 404 limits ([`security`](../security/) section 14) carry
-   the load the filter used to absorb, and the home region needs an explicit prefix character. A
-   code is now a capability: keep it out of analytics and logs, because one leak makes it public
-   forever.
+   $3.65 \times 10^{11}$ probes a year. Expected hits are probes × links ÷ code space, so for fewer
+   than one hit the code space must exceed
+   $(3.65 \times 10^{11})^2 = 1.3 \times 10^{23} \approx 2^{77}$; the 7-character space of section
+   6.1 is 10% full by then and yields about $4 \times 10^{10}$ hits a year. Codes become 16 random
+   base62 characters (95 bits) from a CSPRNG: collisions are negligible, so the conditional put
+   almost never retries, but counter blocks and the Feistel permutation go, and with them the free
+   validity filter of 6.1 and the home region encoded in the code (section 7). Every random probe
+   now reaches the cache or the store, so negative caching and per-IP and per-ASN 404 limits
+   ([`security`](../security/) section 14) carry the load the filter used to absorb, and the home
+   region needs an explicit prefix character. A code is now a capability: keep it out of analytics
+   and logs, because one leak makes it public forever.
 
    </details>
 
@@ -687,7 +729,7 @@ year.
   shorteners*, October 2010.
 - **Flickr ticket servers:** Kellan Elliott-McCrea, *Ticket Servers: Distributed Unique Primary
   Keys on the Cheap*, Flickr engineering blog, 2010, the counter-allocation idea behind block
-  allocation (toy: `TicketServer` in [`partitioning/ids.py`](../partitioning/ids.py)).
+  allocation (toy: `TicketServer` in [`partitioning/ids.hpp`](../partitioning/ids.hpp)).
 - **Feistel permutations:** Luby and Rackoff, *How to Construct Pseudorandom Permutations from
   Pseudorandom Functions*, SIAM Journal on Computing, 1988.
 - **HTTP semantics and caching:** RFC 9110 and RFC 9111 (IETF, 2022) define the redirect codes

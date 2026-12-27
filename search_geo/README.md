@@ -1552,7 +1552,7 @@ Answer each one out loud in under two minutes, then open the answer.
    <details><summary>Answer</summary>
 
    $\sum_t \text{idf}(t) \cdot tf (k_1+1) / (tf + k_1 (1 - b + b \cdot dl/avgdl))$. $k_1$ (1.2)
-   sets tf saturation (contribution caps at idf · $(k_1+1)$); $b$ (0.75) sets length normalization
+   sets tf saturation (contribution caps at $(k_1+1)$ times idf); $b$ (0.75) sets length normalization
    (0 = none, 1 = full). idf $= \ln(1 + (N-df+0.5)/(df+0.5))$.
 
    **Follow-up:** Documents have a title and a body. How do you combine BM25 across fields? —

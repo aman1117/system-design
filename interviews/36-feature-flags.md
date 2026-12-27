@@ -15,13 +15,13 @@ The hard parts: evaluation must be local, deterministic and identical in a dozen
 distribution must be fast but never *required* (the data plane must run on last-known-good state);
 changes must be validated, staged, audited and reversible; and flags rot into debt. You built the
 mechanisms: consistent bucketing, `evaluate()`, `validate()` and the last-known-good `FlagClient` in
-[`architecture/feature_flags.py`](../architecture/feature_flags.py), wave rollouts and
-`expected_blast` in [`architecture/cells.py`](../architecture/cells.py), jittered reconnects in
-[`reliability/resilience.py`](../reliability/resilience.py), connection servers and reconnect storms in
-[`networking/ws_fanout.py`](../networking/ws_fanout.py), the transactional outbox in
-[`messaging/outbox.py`](../messaging/outbox.py), `If-Match` concurrency in
-[`api_design/etag.py`](../api_design/etag.py), key rotation in [`security/tokens.py`](../security/tokens.py)
-and the hash-chained audit log in [`security/audit_log.py`](../security/audit_log.py).
+[`architecture/feature_flags.hpp`](../architecture/feature_flags.hpp), wave rollouts and
+`expected_blast` in [`architecture/cells.hpp`](../architecture/cells.hpp), jittered reconnects in
+[`reliability/resilience.hpp`](../reliability/resilience.hpp), connection servers and reconnect storms in
+[`networking/ws_fanout.hpp`](../networking/ws_fanout.hpp), the transactional outbox in
+[`messaging/outbox.hpp`](../messaging/outbox.hpp), `If-Match` concurrency in
+[`api_design/etag.hpp`](../api_design/etag.hpp), key rotation in [`security/tokens.hpp`](../security/tokens.hpp)
+and the hash-chained audit log in [`security/audit_log.hpp`](../security/audit_log.hpp).
 
 ---
 
@@ -88,7 +88,7 @@ configurations of ~1 KB; 2M connected server-side SDK processes; 300M client ses
 - **Evaluations (on customers' CPUs):** assume 500/s per SDK process:
   $2 \times 10^6 \times 500 = 10^9$/s, about 86 trillion/day. As remote calls this would be a billion
   requests per second and a network hop inside every customer request. **Evaluation must be local.**
-- **Streaming connections:** $2\text{M} + 10\text{M} = 12$M. At 32 KB per connection (the
+- **Streaming connections:** 2M + 10M = 12M. At 32 KB per connection (the
   `ConnServerSpec` assumption in [`networking`](../networking/) section 14) that is 384 GB of RAM in
   total; capping each server at 100,000 connections to bound reconnect storms gives 120 servers,
   plus N+2 in each of 3 regions = **126**. That covers server failures, **not a region loss**: the
@@ -96,7 +96,8 @@ configurations of ~1 KB; 2M connected server-side SDK processes; 300M client ses
   3.6M overflow (`503` + `Retry-After`) and those SDKs poll the CDN, so propagation for them
   degrades from ~2 s to ~30 s until the region returns (the choice here, because evaluation is
   local and a flag change can wait 30 s); or size each region to carry half the load, the
-  $z/(z-1)$ = 1.5x rule of [`estimation`](../estimation/): 3 × (60 + 2) = **186 servers**,
+  $z/(z-1)$ = 1.5x rule of [`estimation`](../estimation/) (with $z$ = 3 regions and one lost, the other
+  $z - 1$ = 2 carry everything): 3 × (60 + 2) = **186 servers**,
   +\$8,800/month, if the 5 s SLO must hold through a region loss.
 - **Fan-out of one change:** the largest environment has 100,000 server SDKs and 2M browser streams:
   2.1M messages of ~1 KB within the 5 s SLO = 420,000 messages/s for a few seconds, ~3,500/s per
@@ -228,8 +229,8 @@ change_requests(id PK, env_id, flag_key, proposed JSONB, status, reviewers JSONB
 **The environment version is the serialization point.** Every change runs one transaction: lock the
 environment row, increment `env_version`, write `flag_configs` (version + 1), insert the `changes`
 row with `hash = H(prev_hash, change)`. That gives a total order per environment, a gapless sequence
-SDKs can check, a tamper-evident audit chain ([`security/audit_log.py`](../security/audit_log.py)), and
-a transactional outbox for publishing ([`messaging/outbox.py`](../messaging/outbox.py)). At 12
+SDKs can check, a tamper-evident audit chain ([`security/audit_log.hpp`](../security/audit_log.hpp)), and
+a transactional outbox for publishing ([`messaging/outbox.hpp`](../messaging/outbox.hpp)). At 12
 writes/s, row locks cost nothing.
 
 **Big segments** (lists of millions of user keys, e.g. "all enterprise seats") do not fit in a
@@ -345,27 +346,28 @@ sequenceDiagram
 
 **Evaluation order** (identical in every SDK, and returned as a `reason` for debugging):
 
-```python
-def evaluate(flag, ctx, store, depth=0):
-    if not flag.on:
-        return flag.off_variation, "OFF"
-    for pre in flag.prerequisites:                       # DAG checked at write time
-        if depth > 10 or evaluate(store[pre.key], ctx, store, depth + 1)[0] != pre.variation:
-            return flag.off_variation, "PREREQUISITE_FAILED"
-    for t in flag.targets:
-        if ctx.key in t.values:
-            return t.variation, "TARGET_MATCH"
-    for rule in flag.rules:                              # first match wins
-        if all(clause_matches(c, ctx, store) for c in rule.clauses):   # unknown op -> False
-            return pick(flag, rule.rollout, ctx), "RULE_MATCH"
-    return pick(flag, flag.fallthrough, ctx), "FALLTHROUGH"
+```cpp
+struct Answer { std::string variation, reason; };
+
+Answer evaluate(const Flag& flag, const Context& ctx, const Store& store, int depth = 0) {
+    if (!flag.on) return {flag.off_variation, "OFF"};
+    for (const auto& pre : flag.prerequisites)  // no cycles: checked at write time
+        if (depth > 10 || evaluate(store.at(pre.key), ctx, store, depth + 1).variation != pre.variation)
+            return {flag.off_variation, "PREREQUISITE_FAILED"};
+    for (const auto& t : flag.targets)
+        if (t.values.contains(ctx.key)) return {t.variation, "TARGET_MATCH"};
+    const auto holds = [&](const Clause& c) { return matches(c, ctx, store); };  // unknown operator: false
+    for (const auto& rule : flag.rules)  // first match wins
+        if (std::ranges::all_of(rule.clauses, holds)) return {pick(flag, rule.rollout, ctx), "RULE_MATCH"};
+    return {pick(flag, flag.fallthrough, ctx), "FALLTHROUGH"};
+}
 ```
 
-`evaluate()` in [`architecture/feature_flags.py`](../architecture/feature_flags.py) has the same
+`evaluate()` in [`architecture/feature_flags.hpp`](../architecture/feature_flags.hpp) has the same
 shape (kill switch, rules in order, then the rollout) without prerequisites and individual targets.
 
 **Bucketing.** A percentage rollout must give the same answer for the same context on every server,
-in every language, on every request, without storing anything:
+in every language, on every request, without storing anything (‖ joins texts):
 
 ```math
 b = \frac{\text{top 53 bits of } \mathrm{SHA256}(\text{salt} \,\|\, \text{"."} \,\|\, \text{unitId})}{2^{53}} \in [0, 1)
@@ -373,15 +375,17 @@ b = \frac{\text{top 53 bits of } \mathrm{SHA256}(\text{salt} \,\|\, \text{"."} \
 
 The salt is unique per flag (`validate()` rejects a reused one), and the context gets the first
 variation whose cumulative weight (in units of 1/100,000) exceeds $b$. This is `bucket()` in
-[`architecture/feature_flags.py`](../architecture/feature_flags.py) ([`architecture`](../architecture/)
+[`architecture/feature_flags.hpp`](../architecture/feature_flags.hpp) ([`architecture`](../architecture/)
 section 13). Why 53 bits: an IEEE double holds 53 bits exactly, so dividing by $2^{53}$ is exact in
 every language, including JavaScript, whose `Number` is an IEEE double (it also has `BigInt`,
 arbitrary-precision integers, but `BigInt` cannot be mixed with `Number` arithmetic and is slower, so the protocol
 avoids it). The hash input is a
 **protocol**: encoding (UTF-8), separator and unit attribute are specified, and every SDK runs a
 shared table of test vectors in CI. It must also be uniform: in the module, 100,000 users in 100
-one-percent bins give a chi-square of 109.1 against a critical 148.3, while a character-sum "hash"
-scores over 3 million. Changing the function reassigns every user of every running rollout and
+one-percent bins give a chi-square of 109.1, while a character-sum "hash"
+scores over 3 million. (Each bin adds (users − 1,000)² ÷ 1,000. An even hash scores about 99, one less
+than the number of bins, and passes 148.3 only once in 1,000 runs.) Changing the function reassigns every
+user of every running rollout and
 experiment.
 
 | Assignment strategy | How it works | Pros | Cons | Use when |
@@ -391,26 +395,30 @@ experiment.
 | Hash of user key only | $b = H(\text{key})$ | Deterministic | The same 5% of users get every new feature first | Never |
 | **Hash of (per-flag salt, unit)** | The formula above | Deterministic, stateless, independent across flags | Changing salt or weights reassigns users | **Default** |
 
-**Monotone rollouts.** With variations ordered [on, off], a context is on iff $b < p$. Raising $p$
-from 0.10 to 0.20 enlarges the set, $\{b < 0.10\} \subset \{b < 0.20\}$: exactly 10% of users switch,
+**Monotone rollouts.** With variations ordered [on, off], a context is on iff $b \lt p$. Raising $p$
+from 0.10 to 0.20 enlarges the set: everyone with $b \lt 0.10$ also has $b \lt 0.20$. So 10% of users switch,
 all from off to on, and nobody who saw the feature loses it (the module's check raises 1→5→20→50→100%
 and removes 0 users at every step). Three traps:
 
 - **Putting the stage in the hash** (re-rolling at each raise): a user of the old cohort stays with
-  probability $p_{\text{new}}$, so a raise removes $p_{\text{old}}(1 - p_{\text{new}})N$ users;
-  `feature_flags.py` measures 5,083 of 50,000 for 20→50% against 5,000 predicted.
+  probability $p_{\text{new}}$, so a raise removes $p_{\text{old}}(1 - p_{\text{new}})N$ users: those who
+  were in before and draw "out" now.
+  `feature_flags.hpp` measures 5,083 of 50,000 for 20→50% against 5,000 predicted.
 - **More than two arms.** Contiguous ranges are not minimal: moving a 3-arm split from thirds to
   50/25/25 (A gains, B and C shrink) reassigns $b \in [1/3, 1/2)$ from B to A and $b \in [2/3, 3/4)$
-  from C to B: 25% of users move, including 8.3% who move from C to B although both arms shrank.
+  from C to B: 25% of users move, including 8.3% who move from C to B although both arms shrank (A
+  grows by 16.7%, so 16.7% is the least possible).
   Experiments therefore fix weights for their duration.
 - **Changing the salt** re-randomises: for a two-arm split at share $p$, a fraction $2p(1-p)$ of users
-  changes variation (50% of users at $p = 0.5$). Use it deliberately to start a fresh experiment
+  changes variation: $p(1-p)$ from on to off and as many from off to on (50% of users at $p = 0.5$). Use
+  it deliberately to start a fresh experiment
   iteration, never mid-rollout.
 
 **Why a per-flag salt.** Without it, users with low hashes are in *every* small rollout and absorb
 every early bug: in the module, a 10% flag B contains 100% of a 10% flag A's users. With per-flag
-salts, $P(B \mid A)$ is 10.23%, as independence predicts, and the chance a user is in two given 5%
-rollouts is $0.05^2 = 0.25\%$.
+salts, $P(B \mid A)$, the chance to be in B for a user who is in A, is 10.23%, as independence predicts,
+and the chance a user is in two given 5%
+rollouts is 5% × 5% = 0.25%.
 
 **Stability across identities.** If the unit is the user key, an anonymous visitor who logs in may
 switch variation; bucket experiments on a stable id (account, device), or alias the anonymous key to
@@ -439,7 +447,7 @@ the internet is unreliable.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Poll the origin | `GET` every $T$ | Simple | Load ∝ clients/$T$; staleness $T$; origin is a dependency | Small internal systems |
+| Poll the origin | `GET` every $T$ | Simple | Load grows as clients ÷ $T$; staleness $T$; origin is a dependency | Small internal systems |
 | **Poll a CDN** | `GET latest` with ETag; immutable snapshots | Cheap, cacheable, survives origin outages | Staleness $T$ + pointer TTL; per-request fees at scale | Fallback, mobile, restricted networks |
 | **SSE stream** | One long HTTP response; server pushes patches; `Last-Event-ID` resume | Seconds of latency; plain HTTP through proxies; built-in resume | Millions of open connections; reconnect storms | **Server SDKs and browsers** |
 | WebSocket | Bidirectional socket | Two-way | Nothing to send upstream; proxies and load balancers handle it worse than HTTP | Not needed |
@@ -465,16 +473,20 @@ contain the whole environment, so prerequisite flags are always consistent with 
 | Network and SDK apply | 300 ms |
 | **Total** | **2.0 s** against a 5 s SLO |
 
+(Measured p99s of stages do not simply add up, see
+[`33-vector-search-rag.md`](33-vector-search-rag.md) section 10. These are budgets, and the 3 s of slack
+absorb the difference.)
+
 Polling SDKs see changes within the 30 s interval plus the 1 s pointer TTL; mobile apps within
 15 minutes or at the next foreground. **The slowest client sets the SLO, not the median**:
-`propagation_delays()` in [`architecture/feature_flags.py`](../architecture/feature_flags.py) puts
+`propagation_delays()` in [`architecture/feature_flags.hpp`](../architecture/feature_flags.hpp) puts
 a kill switch on 10,000 clients at p99 29.7 s by polling every 30 s, 58.6 s by push alone (the 2% whose
 stream is down learn only on reconnect), and 11.6 s by push with a polling backstop, which is why
 streaming SDKs also poll occasionally. **Measure it end to end:** canary SDKs in every region and
 cell subscribe to a canary environment that changes every 10 s and report commit-to-apply latency.
 
 **Reconnect storms.** A dead stream server drops 100,000 connections. Clients reconnect with full
-jitter over 30 s (`reconnect_storm` in [`networking/ws_fanout.py`](../networking/ws_fanout.py) shows
+jitter over 30 s (`reconnect_storm` in [`networking/ws_fanout.hpp`](../networking/ws_fanout.hpp) shows
 lockstep vs jittered), ~3,300 handshakes/s across ~125 survivors, and resume from their
 `Last-Event-ID`, receiving the few patches they missed instead of 30 KB snapshots. The 100,000-per-server
 cap is a blast-radius choice: the same 12M connections on 18 servers of 700,000 would make every
@@ -490,7 +502,7 @@ several locations at once the configuration had to be rebuilt and redistributed 
 congested network
 ([postmortem 9](../case_studies/postmortems.md#9-google-cloud-automation-descheduled-the-network-control-plane-2019-06-02)).
 
-**Safe defaults.** The code default (`variation("new-checkout", ctx, False)`) is used only when no
+**Safe defaults.** The code default (`variation("new-checkout", ctx, false)`) is used only when no
 configuration exists at all, so it must equal **what production does today**: the old path for a
 flag in rollout, the new path for a feature that has been at 100% for months (or, better, a removed
 flag). A linter compares code defaults with the served variation and flags mismatches.
@@ -530,9 +542,11 @@ The system you are designing is the pattern behind several famous outages:
 | SDK defence | Signature, schema, implausible-change refusal, unknown-means-no-match | Bad payloads that passed everything else |
 
 **Blast radius, computed.** Using the closed form of [`architecture`](../architecture/) section 10
-(`expected_blast` in [`architecture/cells.py`](../architecture/cells.py)): incremental wave weights
+(`expected_blast` in [`architecture/cells.hpp`](../architecture/cells.hpp)): incremental wave weights
 $w = (0.01, 0.04, 0.20, 0.75)$ at minutes $a = (0, 10, 30, 60)$, and a regression detected after an
-exponential time with mean $D$, the expected share of users exposed is $\sum_i w_i e^{-a_i/D}$:
+exponential time with mean $D$. A wave goes out only if nobody has noticed by its start $a_i$, which has
+probability $e^{-a_i/D}$ (37% after one $D$, 14% after two). So the expected share of users exposed is
+$\sum_i w_i e^{-a_i/D}$, the weights times those chances:
 
 - $D = 5$ min (a crash or error spike that per-variation metrics catch quickly):
   $0.01 + 0.04e^{-2} + 0.2e^{-6} + 0.75e^{-12} = 0.0159$, **1.6%** of users, versus 100% all at once.
@@ -545,8 +559,11 @@ users on and off the change (a built-in A/B guardrail), not fleet averages.
 **$D$ is not a constant: it depends on the wave's size.** A guardrail can only fire once the
 exposed arm has enough requests to tell the regression from noise, and a 1% wave collects them
 slowly. With the control arm (99% of traffic) known precisely, the exposed arm needs about
-$n \approx (z_{1-\alpha/2} + z_{1-\beta})^2 \, p_1(1-p_1) / (p_1 - p_0)^2$ requests ($\alpha$ = 0.05,
-80% power, so the factor is 7.85). For a service at 10,000 req/s with a 0.1% baseline error rate:
+$n \approx (1.96 + 0.84)^2 p_1(1-p_1) / (p_1 - p_0)^2$ requests to see a rise from $p_0$ to $p_1$ with 5%
+false alarms and 80% power ([`30-experimentation-platform.md`](30-experimentation-platform.md) section 2
+explains the two numbers; their sum squared is 7.85). This shortcut is a little pessimistic: the exact
+formula needs 9,900 requests in the first row. For a service at 10,000 req/s with a 0.1% baseline error
+rate:
 
 | Regression ($p_0 \to p_1$) | Requests needed in the exposed arm | Time at 1% (100 req/s) | at 5% | at 25% |
 |---|---|---|---|---|
@@ -585,10 +602,13 @@ context: only exposed users count, which is what makes small features measurable
 
 - **Sample ratio mismatch (SRM) check** on every experiment: 1M exposed users at 50/50 should split
   500,000 ± 500 (one standard deviation, $\sqrt{10^6 \times 0.25}$); a 505,000/495,000 split is
-  $z = 5{,}000 / 500 = 10$, so the assignment or logging is broken (bots filtered in one arm, a crash
+  5,000 ÷ 500 = 10 standard deviations away, so the assignment or logging is broken (bots filtered in one
+  arm, a crash
   before exposure is logged) and the results are invalid, whatever they say.
 - **Fixed weights and salt** for the duration (6.1); ramping allocation mid-experiment mixes users
-  exposed for different lengths of time, and the pooled comparison can mislead (Simpson's paradox).
+  exposed for different lengths of time, and the pooled comparison can mislead (Simpson's paradox). Say B
+  gets 10% of users on Friday and 50% on Sunday, and wins on both days, 10.5% vs 10% and 5.5% vs 5%.
+  Pooled, B shows 6.3% and A 8.2%, only because most of B's users came on the weak day.
 - **Layers for concurrency**: experiments on the same surface share a layer and get disjoint bucket
   ranges of that layer's salt (mutually exclusive); different layers hash independently and overlap
   orthogonally, Google's overlapping-experiment design.
@@ -636,7 +656,7 @@ evaluation for clients, experiments, stale-flag automation, relay proxy, cells.
 | Change log or outbox relay stalled | Canary propagation lag | Snapshots still served; SDKs poll the CDN | Propagation slows to the poll interval |
 | Stream server dies | Connection drops | Jittered reconnect, resume by `Last-Event-ID` | None |
 | Whole stream tier down | Canary SDKs | SDKs keep LKG and poll the CDN | Changes take 30 s instead of 2 s |
-| Region loss (stream tier sized N+2, not $z/(z-1)$) | Region health, connection drops | 4M clients reconnect to the other two regions (84 servers × 100k = 8.4M cap); admission control sheds the 3.6M overflow with `Retry-After` and they poll the CDN (3.6M × 1/30 s ≈ 120k req/s, CDN-cacheable) | ~30% of SDKs see 30 s propagation instead of 2 s; evaluation unaffected |
+| Region loss (stream tier sized N+2, not by the $z/(z-1)$ rule) | Region health, connection drops | 4M clients reconnect to the other two regions (84 servers × 100k = 8.4M cap); admission control sheds the 3.6M overflow with `Retry-After` and they poll the CDN (3.6M × 1/30 s ≈ 120k req/s, CDN-cacheable) | ~30% of SDKs see 30 s propagation instead of 2 s; evaluation unaffected |
 | CDN down | Synthetic fetches | Second CDN; origin fallback with rate limits | New processes start from local LKG |
 | Everything down, process restarts | n/a | Local file or relay LKG; code defaults last | Code defaults only for brand-new hosts with no LKG |
 | Bad flag change | Per-variation guardrail metrics | Automatic rollback; kill switch | Bounded by wave weights (1.6% at $D$ = 5 min) |
@@ -650,7 +670,7 @@ evaluation for clients, experiments, stale-flag automation, relay proxy, cells.
 
 - **Keys:** server SDK keys are secrets (they download every rule); client-side ids and mobile keys
   are public and can only fetch evaluated values. Keys rotate with an overlap window during which
-  both are accepted ([`security/tokens.py`](../security/tokens.py)), and scanners for leaked keys
+  both are accepted ([`security/tokens.hpp`](../security/tokens.hpp)), and scanners for leaked keys
   revoke on discovery.
 - **Signed snapshots:** the snapshot builder signs each snapshot; SDKs verify with a pinned public
   key, so a compromised CDN, relay or proxy cannot inject flags.
@@ -784,7 +804,7 @@ team and the safety tooling, which is the real build-vs-buy question.
 
    <details><summary>Answer</summary>
 
-   With [on, off] ordering, on iff $b < p$, and $\{b < 0.10\} \subset \{b < 0.20\}$: exactly 10% of
+   With [on, off] ordering, on iff $b \lt p$, and whoever has $b \lt 0.10$ also has $b \lt 0.20$: 10% of
    users move from off to on, nobody moves back. Re-hashing per stage would instead remove
    $p_{\text{old}}(1 - p_{\text{new}})$ of users at each raise. With three or more arms, contiguous
    ranges reshuffle more users than needed (thirds to 50/25/25 moves 25%), and changing the salt moves
@@ -930,7 +950,7 @@ team and the safety tooling, which is the real build-vs-buy question.
    two button-colour tests on one page produce combinations nobody designed. The decision that flips
    is the unit of randomisation: experiments are placed in **layers** (one per surface), each layer
    hashes users into 10,000 buckets with its own salt (a layer salt in place of the flag salt in
-   `bucket()` of [`architecture/feature_flags.py`](../architecture/feature_flags.py)), experiments in
+   `bucket()` of [`architecture/feature_flags.hpp`](../architecture/feature_flags.hpp)), experiments in
    a layer get disjoint bucket ranges, and layers are orthogonal, the Google overlapping-experiment
    design. The new bottleneck is traffic: a layer with 10,000 buckets and 50 experiments gives each
    at most 2% of users, so sample sizes and the SRM check per experiment become a scheduling problem,

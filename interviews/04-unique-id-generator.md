@@ -2,7 +2,7 @@
 
 > **Asked at:** Twitter/X-style social products, Meta, Amazon, Uber, Discord-style chat companies, Databricks and other infra teams; often a 30-minute warm-up or a deep dive inside a bigger design · **Difficulty:** ★☆☆ · **Time:** 30–45 min (45–60 with the principal-level extensions)
 > **Concepts:** [`partitioning`](../partitioning/), [`replication`](../replication/), [`consensus`](../consensus/), [`storage_engines`](../storage_engines/), [`estimation`](../estimation/), [`observability`](../observability/)
-> **Prerequisite reading:** [`partitioning/`](../partitioning/) section 12 (unique IDs, and the `Snowflake` generator in [`partitioning/ids.py`](../partitioning/ids.py)); [`replication/`](../replication/) on clocks ([`replication/clocks.py`](../replication/clocks.py)); [`consensus/`](../consensus/) on leases and fencing
+> **Prerequisite reading:** [`partitioning/`](../partitioning/) section 12 (unique IDs, and the `Snowflake` generator in [`partitioning/ids.hpp`](../partitioning/ids.hpp)); [`replication/`](../replication/) on clocks ([`replication/clocks.hpp`](../replication/clocks.hpp)); [`consensus/`](../consensus/) on leases and fencing
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -30,14 +30,14 @@ it lands in.
 | Question | Why it matters |
 |---|---|
 | Must IDs fit in 64 bits? | A `BIGINT` key is half the index of a 128-bit UUID; many existing schemas require it |
-| Must they sort by creation time? Strictly, or roughly? | Roughly (k-sorted) is cheap; strictly increasing across the fleet needs a central sequencer |
+| Must they sort by creation time? Strictly, or roughly? | Roughly (k-sorted: no ID is more than $k$ ms from its sorted place) is cheap; strictly increasing across the fleet needs a central sequencer |
 | How many per second, fleet-wide and per process? | Sizes the sequence field |
 | Embedded library, or a network service? | A library removes a runtime dependency; a service supports clients that can't embed |
 | Gaps allowed? | Gap-free sequences (invoice numbers) are a different, much harder problem |
 | Multi-region? | Region bits, no cross-region coordination |
 | How long must the scheme last? | Timestamp bits and epoch |
 | May IDs reveal creation time or volume? | Time-based IDs leak creation time; sequential ones leak volume |
-| Consumed by JavaScript? | Doubles are exact only to $2^{53}$: send IDs as strings |
+| Consumed by JavaScript? | Doubles keep 53 binary digits, so they are exact only to $2^{53}$ ($2^{53} + 1$ rounds to $2^{53}$): send IDs as strings |
 
 **Functional requirements.** `next_id()` returns a unique 64-bit integer; batch generation;
 `parse(id)` returns timestamp, region, worker and sequence (debugging, TTL by age, sharding by
@@ -51,7 +51,7 @@ time); an RPC endpoint for clients that cannot embed the library.
 | Size | 64-bit signed, always positive (sign bit 0) |
 | Order | Monotonic per generator; k-sorted across the fleet within clock skew (~10 ms) |
 | Throughput | 700,000/s fleet peak; bursts of 100,000/s from one process |
-| Latency | < 1 µs embedded; < 1 ms p99 over RPC |
+| Latency | < 1 µs embedded; over RPC p99 < 1 ms (99 of 100 calls are faster) |
 | Availability | No network call per ID, and generation survives a coordination-store outage of at least 30 s (an etcd leader election alone takes seconds): an ID outage blocks every write in the company |
 | Lifetime | ≥ 50 years from the epoch |
 
@@ -62,10 +62,13 @@ time); an RPC endpoint for clients that cannot embed the library.
 Assumptions: **500 M DAU x 40 ID-consuming writes/day** (posts, comments, likes, messages,
 events), peak 3x, event spikes 10x; 4,500 write-path processes across 3 regions today.
 
-- **Fleet rate:** $500 \times 10^6 \times 40 = 2 \times 10^{10}$ IDs/day; $2 \times 10^{10} / 86{,}400 = 231{,}481$/s average; **x3 = 694,000/s peak**; x10 events ≈ 2.3 M/s.
+- **Fleet rate:** $500 \times 10^6 \times 40 = 2 \times 10^{10}$ IDs/day; over the 86,400 s of a day
+  $2 \times 10^{10} / 86{,}400 = 231{,}481$/s average; **x3 = 694,000/s peak**; x10 events ≈ 2.3
+  M/s.
 - **Per process:** $694{,}000 / 4{,}500 = 154$/s on average at peak. A hot process might burst to 100,000/s = **100 per ms**.
 - **Generators:** 4,500 processes = 1,500 per region. With autoscaling churn and growth headroom, a pool of 2–3x the live count: **~4,096 worker ids per region**, i.e. 12 bits.
-- **Timestamp:** 41 bits of milliseconds = $2^{41}$ ms = **69.7 years** (epoch 2026-01-01 → September 2095).
+- **Timestamp:** 41 bits of milliseconds = $2^{41} = 2.199 \times 10^{12}$ ms, and a year has
+  $3.156 \times 10^{10}$ ms: **69.7 years** (epoch 2026-01-01 → September 2095).
 - **Sequence:** 100 per ms per process at worst → **7 bits** (128/ms = 128,000/s per worker) leaves headroom.
 - **Region:** 3 bits = 8 regions.
 - **Total:** $41 + 3 + 12 + 7 = 63$ bits plus the sign bit. Capacity: $8 \times 4{,}096 \times 128{,}000 = 4.2 \times 10^9$ IDs/s, 6,000x the peak.
@@ -82,11 +85,11 @@ workers. And the choice of 64 over 128 bits is worth hundreds of TB per year.
 
 **Library (the primary interface).**
 
-```python
-gen = IdGenerator.start(region=2, coordinator=etcd)   # acquires a worker id, waits if needed
-order_id = gen.next_id()                               # ~100 ns, no I/O
-ids = gen.next_ids(500)                                # borrows ~4 ms of logical time at 128/ms
-parse(order_id)  # -> ParsedId(unix_ms=1795003200000, region=2, worker=1234, sequence=5)
+```cpp
+IdGenerator gen = IdGenerator::start(2, etcd);        // region 2: acquires a worker id, waits if needed
+std::int64_t order_id = gen.next_id();                // ~100 ns, no I/O
+std::vector<std::int64_t> ids = gen.next_ids(500);    // borrows ~4 ms of logical time at 128/ms
+ParsedId p = parse(order_id);  // {unix_ms 1795003200000, region 2, worker 1234, sequence 5}
 ```
 
 **RPC for clients that cannot embed** (edge workers, scripts, other languages without the library):
@@ -109,7 +112,8 @@ harmless gaps.
 
 **On the wire to browsers, IDs are strings.** The example `116507698791606533` (2026-11-18 12:00
 UTC, region 2, worker 1234, sequence 5) is above $2^{53}$, so `JSON.parse` would silently round it.
-With a 22-bit shift, IDs pass $2^{53}$ only $2^{31}$ ms = **25 days** after the epoch:
+An ID is about (ms since the epoch) $\times 2^{22}$, so it passes $2^{53}$ after only
+$2^{53 - 22} = 2^{31}$ ms = **25 days**:
 
 ```json
 {"id": "116507698791606533", "created_at": "2026-11-18T12:00:00Z"}
@@ -206,7 +210,7 @@ sequenceDiagram
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| DB auto-increment per shard | Shard $k$ of $n$ uses offset $k$, step $n$ | Compact, simple | Resharding changes the step; ordered only per shard | Few, fixed shards |
+| DB auto-increment per shard | Shard $k$ of $n$ uses offset $k$, step $n$ (three shards: 1, 4, 7… / 2, 5, 8… / 3, 6, 9…, which never meet) | Compact, simple | Resharding changes the step; ordered only per shard | Few, fixed shards |
 | Ticket server (Flickr) | A dedicated MySQL table hands out `LAST_INSERT_ID()`; two servers with odd/even steps | 64-bit, dense | Network call per ID (or batch); central dependency; not time-ordered across servers | Moderate rates, small teams |
 | Segment allocation (Meituan Leaf-segment) | Each server leases a range of 1,000–100,000 values from a DB row, prefetching the next range in the background | Near-sequential, few DB calls, survives short DB outages | Ranges interleave across servers; restart wastes a range | Business sequences that should look increasing |
 | **Snowflake-style** | Time + region + worker + sequence, generated in memory | 64-bit, k-sorted, no runtime coordination | Worker-id assignment, clock behaviour | **High rate, 64-bit keys (our choice)** |
@@ -214,9 +218,11 @@ sequenceDiagram
 | UUIDv7 / ULID | 48-bit ms timestamp + 74/80 random bits | No coordination at all | 128 bits; leaks time | New systems without a 64-bit constraint |
 | UUIDv4 | 122 random bits | Unguessable, no coordination | 128 bits; random B-tree inserts | Public tokens, idempotency keys |
 
-**Why not random 64-bit IDs?** Birthday bound: $P \approx 1 - e^{-n^2/2^{65}}$. `ids.py` evaluates it:
-$2.7 \times 10^{-8}$ at a million IDs but **2.7% at a billion**. We generate a billion every 72
-minutes. Random needs 122 bits; then you might as well use UUIDv7.
+**Why not random 64-bit IDs?** $n$ IDs make about $n^2/2$ pairs, and each pair is equal with chance
+$2^{-64}$. A billion IDs therefore expect $10^{18}/2^{65} = 0.027$ collisions. The chance of at
+least one is $P \approx 1 - e^{-n^2/2^{65}}$ (the birthday bound), almost the same number while it
+is small. `ids.hpp` evaluates it: $2.7 \times 10^{-8}$ at a million IDs but **2.7% at a billion**. We
+generate a billion every 72 minutes. Random needs 122 bits; then you might as well use UUIDv7.
 
 **Why not a central service?** A library has the same uniqueness guarantee with no network hop and
 no shared failure domain. Twitter's original Snowflake was a service (a small Thrift server);
@@ -225,7 +231,9 @@ callers that need it.
 
 ### 6.2 The bit budget
 
-With $T$ timestamp bits of unit $u$, $W$ worker bits and $S$ sequence bits ($T + W + S = 63$):
+Take Twitter's 41 / 10 / 12 bits at 1 ms: $2^{41}$ ms is 69.7 years, $2^{10} = 1{,}024$ generators,
+and $2^{12} = 4{,}096$ IDs per ms from each. In general, with $T$ timestamp bits of unit $u$, $W$
+worker bits and $S$ sequence bits ($T + W + S = 63$):
 
 ```math
 \text{lifetime} = 2^{T} u, \qquad \text{generators} = 2^{W}, \qquad \text{rate per generator} = \frac{2^{S}}{u}
@@ -266,12 +274,12 @@ millisecond and sequence. This is the one piece of coordination you cannot remov
 | **etcd lease + time reservations** | The owner may only issue timestamps up to `reserved_until`, stored durably and extended every 10 s; a new owner starts **after** the previous reservation | Uniqueness independent of clocks and pauses | One write per 10 s per process; a dead owner's id idles for one reservation period | **Our choice** |
 
 **Why the naive lease is unsafe.** Old owner A holds worker 1234, issued IDs at timestamps up to
-10:00:05.000 by its clock, then paused for 40 s (GC, VM freeze); its lease expired. New owner B
-gets 1234 at 10:00:40 by *its* clock, which runs 50 s slow: B issues timestamps from 09:59:50,
-overlapping A's. When A wakes, it continues issuing too, unaware it lost the lease. Duplicates
-from two directions: clock skew and the zombie owner. This is the fencing problem of
-[`consensus/lock.py`](../consensus/lock.py), and the fix is the same idea: a monotonic token,
-here **time itself as stored in etcd**.
+10:00:05.000 by its clock, then paused for 40 s (GC, VM freeze); its lease expired. New owner B gets
+1234 at 10:00:40 true time, when *its* clock, 50 s slow, shows 09:59:50: B issues timestamps from
+there, overlapping A's. When A wakes, it continues issuing too, unaware it lost the lease.
+Duplicates from two directions: clock skew and the zombie owner. This is the fencing problem of
+[`consensus/lock.hpp`](../consensus/lock.hpp), and the fix is the same idea: a monotonic token, here
+**time itself as stored in etcd**.
 
 **Time reservations.** Owner A writes `hwm/1234 = reserved_until` (now + 60 s) every 10 s, in a
 transaction that succeeds only while A's lease is valid, and **never issues a timestamp greater
@@ -279,7 +287,7 @@ than the last reservation it successfully wrote**. B, on acquiring 1234, reads `
 its logical time at `max(now, reserved_until + 1)`, whatever its own clock says. Then:
 
 - every ID A ever issues has timestamp $\le$ the stored `reserved_until`;
-- every ID B issues has timestamp $>$ it;
+- every ID B issues has timestamp $\gt$ it;
 
 so A's and B's IDs are disjoint **regardless of clock skew or pauses**. A zombie A can issue at
 most up to its reservation, which B never overlaps. If A's renewal transaction committed but the
@@ -288,49 +296,56 @@ only on etcd's linearizability and a local comparison; clocks affect only **orde
 
 **Sizing the reservation.** Its length is the coordination outage you survive: if etcd is
 unreachable, running processes keep issuing until `reserved_until`, then refuse. An etcd leader
-election alone takes seconds (the default election timeout is 1 s; a real failover takes
-several), so a 2 s reservation would turn every election into a region-wide write outage.
-Reserve 60 s ahead and renew every 10 s: 150 transactions/s per region, and any etcd outage
-shorter than ~50 s is invisible. The price of a long reservation is that a dead process's worker
-id stays unusable for up to a minute, so a new process **takes the id with the oldest
-reservation**: with 4,096 ids and ~1,500 live processes, that reservation has almost always
-passed, so the process starts at its own `now` instead of "in the future". If it has not passed
-yet, the new owner starts after it, which the 2 s lead bound of section 6.4 either allows or
-turns into a short wait. The pool must exceed the live processes plus those that died within
-the last reservation period (~60 per region at our churn). Processes that cannot reach etcd at
-startup cannot start generating: that is the static-stability trade-off to state explicitly.
+election alone takes seconds (the default election timeout is 1 s; a real failover takes several),
+so a 2 s reservation would turn every election into a region-wide write outage. Reserve 60 s ahead
+and renew every 10 s: 150 transactions/s per region, and any etcd outage shorter than ~50 s is
+invisible. The price of a long reservation is that a dead process's worker id stays unusable for up
+to a minute, so a new process **takes the id with the oldest reservation**: with 4,096 ids and
+~1,500 live processes, that reservation has almost always passed, so the process starts at its own
+`now` instead of "in the future". If it has not passed yet, the new owner starts after it, which the
+2 s lead bound of section 6.4 either allows or turns into a short wait. The pool must exceed the
+live processes plus those that died within the last reservation period (at our churn, one process
+per second for 60 s, ~60 per region). Processes that cannot reach etcd at startup cannot start
+generating: that is the static-stability trade-off to state explicitly.
 
 ### 6.4 Clocks that go backwards
 
 Wall clocks step backwards: an NTP correction, a VM migration, a manually fixed clock, a leap
 second handled by stepping. If the generator just keeps going, it reissues
 `(ms, worker, sequence)` triples. The module's negative control shows it: a 5 ms step back with
-the handling disabled produces **150 duplicate IDs** in `partitioning/ids.py`.
+the handling disabled produces **150 duplicate IDs** in `partitioning/ids.hpp`.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | Ignore | Use the wall clock as is | None | Duplicates after any step back | Never |
 | Refuse | Raise if `now < last_ms` | Safe | Unavailable for the step's duration; a fleet-wide NTP step stops all writes | Large steps |
-| Wait it out | Sleep until `now > last_ms` (`ids.py` does this up to 10 ms, refuses beyond) | Safe, timestamps stay true | Latency spike up to the tolerance | Small steps |
+| Wait it out | Sleep until `now > last_ms` (`ids.hpp` does this up to 10 ms, refuses beyond) | Safe, timestamps stay true | Latency spike up to the tolerance | Small steps |
 | **Logical clock** | `ts = max(now, last_ms)`; on sequence exhaustion take `last_ms + 1`; refuse only if `ts` leads the wall clock by more than a bound or passes the reservation | Never waits for small steps, never duplicates | Embedded timestamps can run ahead of real time by up to the bound | **Our choice**, bound 2 s |
-| Hybrid logical clock | Physical time + logical counter, merged with timestamps seen in messages | Captures causality between services | Overkill for IDs; needs message propagation | Causal ordering ([`replication/clocks.py`](../replication/clocks.py)) |
+| Hybrid logical clock | Physical time + logical counter, merged with timestamps seen in messages | Captures causality between services | Overkill for IDs; needs message propagation | Causal ordering ([`replication/clocks.hpp`](../replication/clocks.hpp)) |
 
-```python
-def next_id(self) -> int:
-    now = self.clock.now_ms()
-    if now > self.last_ms:
-        ts, seq = now, 0                               # time moved forward
-    elif self.seq < SEQ_MASK:
-        ts, seq = self.last_ms, self.seq + 1           # same ms, or the clock stepped back
-    else:
-        ts, seq = self.last_ms + 1, 0                  # sequence exhausted: borrow the next ms
-    if ts > self.reserved_until or ts - now > MAX_LEAD_MS:
-        raise Unavailable("reservation exhausted or clock too far behind; retry elsewhere")
-    self.last_ms, self.seq = ts, seq
-    return ((ts - EPOCH_MS) << 22) | (self.region << 19) | (self.worker << 7) | seq
+```cpp
+std::int64_t next_id() {              // SEQ_MASK = 127 (7 bits), MAX_LEAD_MS = 2,000
+    const std::int64_t now = clock.now_ms();
+    std::int64_t ts = last_ms;
+    int seq = last_seq + 1;           // same ms, or the clock stepped back
+    if (now > last_ms) {              // time moved forward
+        ts = now;
+        seq = 0;
+    } else if (seq > SEQ_MASK) {      // sequence exhausted: borrow the next ms
+        ts = last_ms + 1;
+        seq = 0;
+    }
+    if (ts > reserved_until || ts - now > MAX_LEAD_MS)
+        throw Unavailable("reservation exhausted or clock too far behind; retry elsewhere");
+    last_ms = ts;
+    last_seq = seq;
+    return (ts - EPOCH_MS) << 22 | region << 19 | worker << 7 | seq;
+}
 ```
 
-`(ts, seq)` strictly increases on every call, so one generator can never repeat itself, and
+The last line puts the four fields side by side: `x << 22` is x times $2^{22}$, which leaves 22 zero
+bits for the others, and `|` fills them in. `(ts, seq)` strictly increases on every call (compare
+`ts` first, then `seq`: (5, 3) < (5, 4) < (6, 0)), so one generator can never repeat itself, and
 section 6.3 keeps different owners of the same worker id apart. The function is tens of
 nanoseconds of work; protect it with a mutex or pack `(ts, seq)` into one 64-bit word updated by
 compare-and-swap.
@@ -342,7 +357,7 @@ synchronized. The handling above is for the residual cases.
 
 ### 6.5 What the ID does to storage and ordering
 
-**B-trees love time-ordered keys.** `LeafLevel` in [`partitioning/ids.py`](../partitioning/ids.py)
+**B-trees love time-ordered keys.** `LeafLevel` in [`partitioning/ids.hpp`](../partitioning/ids.hpp)
 simulates 60,000 inserts into a B+-tree leaf level with a 64-page buffer pool:
 
 | Key | Leaf fill factor | Buffer-pool miss rate |
@@ -350,6 +365,10 @@ simulates 60,000 inserts into a B+-tree leaf level with a 64-page buffer pool:
 | UUIDv4 (random) | 0.70 ($\approx \ln 2$) | 0.97 (almost every insert reads a page) |
 | UUIDv7 (time-ordered) | 1.00 | 0.02 |
 | Snowflake, 16 interleaved workers | 0.53 (toy split rule) | ~0.02: inserts stay near the right edge |
+
+Why $\ln 2$: a page is half full after a split and then fills up. Under random inserts the share of
+pages at fill $x$ falls like $1/x^2$, so the average fill is
+$\int_{1/2}^{1} x \cdot x^{-2} dx = \ln 2 = 0.69$.
 
 Random keys make every insert a random page read once the index outgrows memory; time-ordered
 keys append to the rightmost pages. The Snowflake row is the subtle one: k-sorted is not sorted,
@@ -407,9 +426,10 @@ compares smaller than old ones and can collide with them.
 ## 9. Security, privacy and abuse
 
 - **IDs leak information.** A Snowflake reveals the creation time to the millisecond, the region,
-  and the worker; sequential IDs reveal volume (the German tank problem: competitors estimate your
-  growth from IDs they observe). For public resources where this matters, expose an opaque ID
-  (a random token or an encrypted form of the internal ID) and keep the Snowflake internal.
+  and the worker; sequential IDs reveal volume (the German tank problem: from $k$ IDs with maximum
+  $m$ a competitor estimates the total as $m (1 + 1/k) - 1$; 3 IDs up to 900 suggest 1,199). For
+  public resources where this matters, expose an opaque ID (a random token or an encrypted form of
+  the internal ID) and keep the Snowflake internal.
 - **IDs are not secrets.** Never rely on unguessability of time-based IDs; authorize every access.
   Use 122-bit random tokens for anything bearer-like (password resets, unlisted links).
 - **Don't trust client-supplied IDs** for server-side entities. Clients may supply idempotency
@@ -629,12 +649,13 @@ to keep indexes cached, is why large systems keep 64-bit keys.
    worker density reveal rates. Keep the Snowflake ID internally, because its time order is what
    makes B-tree inserts cheap (section 6.5), and expose a keyed encryption of it: a 64-bit block
    permutation (a Feistel network, as for the codes in [`01-url-shortener.md`](01-url-shortener.md))
-   with cycle-walking until the result is below $2^{63}$, so the public ID is still a positive
-   64-bit integer. Public-to-internal mapping is a decryption, no lookup table, but public IDs no
-   longer sort, so cursors and "newest first" use the internal ID or an explicit timestamp, and the
-   key becomes as critical as the data: losing it orphans every public link, and rotating it is a
-   migration ([`security`](../security/) section 11). Random 64-bit IDs are no alternative: the
-   birthday bound of section 6.1 gives 2.7% at a billion IDs.
+   with cycle-walking (apply it again until the result is below $2^{63}$: a chance of 1/2 each time,
+   so 2 steps on average, and still one-to-one because it only follows the permutation), so the
+   public ID is still a positive 64-bit integer. Public-to-internal mapping is a decryption, no
+   lookup table, but public IDs no longer sort, so cursors and "newest first" use the internal ID or
+   an explicit timestamp, and the key becomes as critical as the data: losing it orphans every
+   public link, and rotating it is a migration ([`security`](../security/) section 11). Random
+   64-bit IDs are no alternative: the birthday bound of section 6.1 gives 2.7% at a billion IDs.
 
    </details>
 
@@ -644,13 +665,14 @@ to keep indexes cached, is why large systems keep 64-bit keys.
    <details><summary>What changes</summary>
 
    Section 6.3 has every process acquire a worker id in etcd and leaves a dead owner's id unusable
-   for up to its 60 s reservation, so ids in limbo reach 50,000 x 60 s = 3 M, 22 worker bits, which
-   leaves nothing for sequence or region in 63 bits. 50,000 etcd transactions per second at startup
-   are also far more than a coordination store should carry ([`consensus`](../consensus/) section
-   12). The decision flips from one generator per process to one per host: a host agent (or the ID
-   service of section 3 with batched RPCs) owns the worker id and functions borrow IDs from it,
-   which brings back the IPC or network hop the embedded design avoided. If 64 bits is not a hard
-   constraint, UUIDv7 needs no coordination at all and is the simpler answer.
+   for up to its 60 s reservation, so ids in limbo reach 50,000 x 60 s = 3 M, 22 worker bits
+   ($2^{21}$ = 2.1 M is too few), which leaves nothing for sequence or region in 63 bits. 50,000
+   etcd transactions per second at startup are also far more than a coordination store should carry
+   ([`consensus`](../consensus/) section 12). The decision flips from one generator per process to
+   one per host: a host agent (or the ID service of section 3 with batched RPCs) owns the worker id
+   and functions borrow IDs from it, which brings back the IPC or network hop the embedded design
+   avoided. If 64 bits is not a hard constraint, UUIDv7 needs no coordination at all and is the
+   simpler answer.
 
    </details>
 
@@ -681,9 +703,9 @@ to keep indexes cached, is why large systems keep 64-bit keys.
 - **Instagram:** *Sharding & IDs at Instagram*, Instagram Engineering blog, 2012: IDs generated by
   a PL/pgSQL function in each logical shard (41 bits time, 13 bits logical shard, 10 bits
   sequence). Case study 14.5 in [`partitioning/`](../partitioning/); toy: `instagram_id` in
-  [`partitioning/ids.py`](../partitioning/ids.py).
+  [`partitioning/ids.hpp`](../partitioning/ids.hpp).
 - **Flickr:** Kellan Elliott-McCrea, *Ticket Servers: Distributed Unique Primary Keys on the
-  Cheap*, Flickr engineering blog, 2010 (`TicketServer` in `ids.py`).
+  Cheap*, Flickr engineering blog, 2010 (`TicketServer` in `ids.hpp`).
 - **Discord:** developer documentation, "Snowflakes": 64-bit IDs with a millisecond timestamp
   since the Discord epoch (2015-01-01), internal worker and process ids, and an increment.
 - **Sony:** `sonyflake` (open source): 39 bits of 10-ms time units, 8-bit sequence, 16-bit machine

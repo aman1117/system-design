@@ -2,7 +2,7 @@
 
 > **Asked at:** ad platforms and anything ad-funded (Google, Meta, Amazon Ads, Microsoft Ads, TikTok, Pinterest, Uber Ads), analytics companies, streaming-infrastructure teams · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`stream_processing`](../stream_processing/) (event time, watermarks, checkpoints, exactly-once sinks), [`probabilistic`](../probabilistic/) (HyperLogLog, Count-Min, heavy hitters), [`messaging`](../messaging/) (Kafka partitions, idempotent producer, transactions), [`partitioning`](../partitioning/) (hot keys), [`reliability`](../reliability/) (backpressure, rate limits), [`api_design`](../api_design/) (signed tokens)
-> **Prerequisite reading:** [`stream_processing/stream.py`](../stream_processing/stream.py) (watermarks, lateness), [`stream_processing/checkpoint.py`](../stream_processing/checkpoint.py) (aligned barriers, sinks), [`probabilistic/hll.py`](../probabilistic/hll.py) and [`probabilistic/cms.py`](../probabilistic/cms.py), [`messaging/transactions.py`](../messaging/transactions.py)
+> **Prerequisite reading:** [`stream_processing/stream.hpp`](../stream_processing/stream.hpp) (watermarks, lateness), [`stream_processing/checkpoint.hpp`](../stream_processing/checkpoint.hpp) (aligned barriers, sinks), [`probabilistic/hll.hpp`](../probabilistic/hll.hpp) and [`probabilistic/cms.hpp`](../probabilistic/cms.hpp), [`messaging/transactions.hpp`](../messaging/transactions.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -49,37 +49,40 @@ filtering; billing-grade daily totals per advertiser and campaign.
 | Availability | Click intake 99.99%; dashboards 99.9% |
 | Query latency | p99 < 500 ms for a 30-day per-ad series |
 
+**Reading the targets:** p99 < 50 ms means that 99 of every 100 clicks take less than 50 ms. In 30
+days, 99.99% availability allows about 4.3 minutes of failure and 99.9% about 43 minutes.
+
 **Out of scope:** the ad auction and targeting, conversion attribution (a related join problem),
 the fraud model itself, invoicing.
 
 ## 2. Back-of-the-envelope estimates
 
-**Assumptions.** 1 B clicks/day; 50 B impressions/day (2% CTR); 10 M active ads; 1 M
-advertisers; peak = 2x average (diurnal); bot floods up to 10x clicks at the edge; click event
-400 B, impression event 200 B; average CPC \$0.50.
+**Assumptions.** 1 billion clicks/day; 50 billion impressions/day (2% CTR); 10 M active ads; 1 M
+advertisers; peak = 2x average (diurnal); bot floods up to 10x clicks at the edge; click event 400
+bytes, impression event 200 bytes; average CPC \$0.50.
 
 | Quantity | Computation | Result |
 |---|---|---|
 | Clicks/s | 1,000,000,000 / 86,400 s = 11,574/s; x 2 | **11.6k avg, 23.1k peak** (116k in a flood) |
 | Impressions/s | 50,000,000,000 / 86,400 = 578,704/s; x 2 | **579k avg, 1.16 M peak** |
-| Ingest bytes/s | 578,704 x 200 B + 11,574 x 400 B = 115.7 + 4.6 MB/s | **120 MB/s avg, 241 MB/s peak** (≈ 1.9 Gb/s) |
+| Ingest bytes/s | 578,704 x 200 bytes + 11,574 x 400 bytes = 115.7 + 4.6 MB/s | **120 MB/s avg, 241 MB/s peak** (≈ 1.9 Gb/s) |
 | Raw per day | 120.3 MB/s x 86,400 s | **10.4 TB/day** raw, ~2.1 TB in Parquet (~5x) |
 | Kafka, 3-day retention | 120.3 MB/s x 259,200 s = 31.2 TB; x 3 replicas | **93.5 TB**, ~31 TB on disk with ~3x compression |
 | Click archive (billing evidence) | 400 GB/day raw → ~80 GB/day Parquet x 365 | **29 TB/year** |
-| Exact click dedup state, 24 h | 1 B ids x ~50 B (key + RocksDB overhead) | **50 GB** |
-| Exact impression dedup, 1 h | 578,704 x 3,600 = 2.08 B ids x 50 B | **104 GB per hour of window** |
-| Minute aggregates | ~5 M ads active per minute x 1,440 = 7.2 B rows/day x ~30 B | **216 GB/day** |
+| Exact click dedup state, 24 h | 1 billion ids x ~50 bytes (key + RocksDB overhead) | **50 GB** |
+| Exact impression dedup, 1 h | 578,704 x 3,600 = 2.08 billion ids x 50 bytes | **104 GB per hour of window** |
+| Minute aggregates | ~5 M ads active per minute x 1,440 = 7.2 billion rows/day x ~30 bytes | **216 GB/day** |
 | Daily aggregates | 10 M ads x ~10 dimension combos | 100 M rows/day |
 | Stream compute | 1.18 M events/s peak / ~25k events/s per vCPU (parse + keyed state update; assumption) = 47 vCPU; x 2 for catch-up | **~96 vCPU** |
 | Dashboard queries | 1 M advertisers x 20/day = 20 M/day / 86,400 = 231/s; x 3 | **~700 QPS peak** |
-| Money | 1 B x \$0.50 | **\$500 M/day**: a 0.1% error is \$500k/day |
+| Money | 1 billion x \$0.50 | **\$500 M/day**: a 0.1% error is \$500k/day |
 
 **So what.**
 1. **Impressions size the pipeline** (98% of events, 96% of bytes); **clicks size the risk**
    (they are billed). Design both paths, but spend correctness effort on clicks.
 2. **Exact dedup of clicks is cheap** (50 GB of keyed state for a full day); for impressions it
    would be 104 GB *per hour of window*. Use a different dedup strategy per event type.
-3. **Aggregation shrinks the data ~7x per minute and 500x per day** (50 B events → 7.2 B
+3. **Aggregation shrinks the data ~7x per minute and 500x per day** (50 billion events → 7.2 billion
    minute rows → 100 M day rows). Serve every query from rollups, never from raw events.
 4. **The query side is small** (~700 QPS): a columnar OLAP store with pre-aggregation is enough.
 5. **\$500 M/day billed** means streaming is for freshness and a batch over raw logs is the
@@ -97,7 +100,7 @@ GET /c?t=eyJpbXAiOiJpbXBfOGYyIiwiYWQiOjQ0MTEsInRzIjoxNzYzNDY5MTI4fQ.Hk3v...&r=ht
 ```
 
 The token is `base64url(payload).HMAC-SHA256(payload)` (the signing pattern of
-[`api_design/webhooks.py`](../api_design/webhooks.py)), payload = impression id, ad id, campaign,
+[`api_design/webhooks.hpp`](../api_design/webhooks.hpp)), payload = impression id, ad id, campaign,
 user hash, impression time. The tracker validates the signature and age (< 24 h), derives
 `click_id = hash(impression_id)` so the same impression clicked twice is one billable click, and
 appends the event to the log **before** redirecting. If the token is invalid it still redirects
@@ -123,8 +126,10 @@ GET /v1/ads/4411/metrics?start=2026-11-18T10:00:00Z&end=2026-11-18T11:00:00Z&gra
 
 `status` is `estimated` until the daily billing close marks the day `final`. Also
 `GET /v1/top_ads?window=5m&country=US&limit=100` and
-`GET /v1/campaigns/{id}/uniques?date=2026-11-18` (approximate, with the error bound in the
-response: `{"uniques": 1820331, "relative_error": 0.0081}`).
+`GET /v1/campaigns/{id}/uniques?date=2026-11-18` (approximate, with the standard error in the
+response: `{"uniques": 1820331, "relative_std_error": 0.0081}`). A standard error is not a bound:
+about 2 of 3 answers are within 0.81% of the true number, and about 95% within twice that, here
+±29,500.
 
 **Event schema** (protobuf on the log):
 
@@ -145,7 +150,7 @@ message ClickEvent {
 | Store | Contents | Key / partitioning | Why this store |
 |---|---|---|---|
 | Kafka `clicks-raw` | Click events | key `click_id`, 64 partitions, `acks=all`, idempotent producer | Replayable source for the stream job and the archive |
-| Kafka `impressions-raw` | Impression events | key `impression_id`, 256 partitions | 232 MB/s peak / ~1 MB/s per partition budget with headroom ([`messaging/sizing.py`](../messaging/sizing.py)) |
+| Kafka `impressions-raw` | Impression events | key `impression_id`, 256 partitions | 232 MB/s peak / ~1 MB/s per partition budget with headroom ([`messaging/sizing.hpp`](../messaging/sizing.hpp)) |
 | Kafka `ad-agg-minute` | Window results | key `ad_id`, transactional producer | Exactly-once hand-off to several consumers (OLAP, pacing, monitoring) |
 | Object storage (Parquet) | Raw events, hourly partitions | `dt=/hr=/` | Cheap, immutable billing evidence; batch input |
 | OLAP (Pinot/Druid/ClickHouse) | `ad_minute`, `ad_hour_dims`, `ad_day_dims`, `ad_day_uniques` | partition by `ad_id`, time-sorted segments | Columnar scans + pre-aggregation at ~700 QPS |
@@ -205,18 +210,18 @@ flowchart LR
   tracker gives the produce a ~20 ms deadline and spools on timeout. The timed-out produce may
   still land, so the same click can arrive twice (log + spool): harmless, because both carry the
   same `click_id` and the stream dedupes on it. The user is never blocked by the pipeline.
-- **The spool is a durability hole unless you design it.** A spooled click has been redirected
-  (the user is gone) but sits on one tracker's disk; if that host dies before the sidecar drains
-  it, the click is lost. Quantify it. Steady state: if ~0.1% of produces miss the 20 ms deadline,
-  ~12 clicks/s spool and drain within ~5 s, so ~60 clicks are exposed fleet-wide at any moment and
-  a host loss costs about one click. During a 30-minute Kafka outage: 11.6k/s × 1,800 s ≈ 21M
-  clicks (≈ \$10M of billings) are spooled; on an assumed 50-host fleet one host holds ~420k
-  clicks ≈ \$210k, and losing it breaks the "no accepted click lost" promise outright. Two fixes,
-  used together: (1) **define "accepted" as the Kafka ack**; a spooled click is *pending*, counted
-  by its own SLI, and the billing contract says so; (2) **make the spool survive the host**: write
-  it to a network-attached volume replicated within the zone (instance store dies with the VM),
-  or, for the outage case, produce to a standby Kafka cluster in another region before falling
-  back to disk.
+- **The spool is a durability hole unless you design it.** A spooled click has been redirected (the
+  user is gone) but sits on one tracker's disk; if that host dies before the sidecar drains it, the
+  click is lost. Quantify it. Steady state: if ~0.1% of produces miss the 20 ms deadline, ~12
+  clicks/s spool and drain within ~5 s, so 12 × 5 = ~60 clicks are exposed fleet-wide at any moment
+  and a host loss costs about one click. (Little's law: number waiting = arrivals per second ×
+  seconds each one waits.) During a 30-minute Kafka outage: 11.6k/s × 1,800 s ≈ 21M clicks (≈ \$10M
+  of billings) are spooled; on an assumed 50-host fleet one host holds ~420k clicks ≈ \$210k, and
+  losing it breaks the "no accepted click lost" promise outright. Two fixes, used together: (1)
+  **define "accepted" as the Kafka ack**; a spooled click is *pending*, counted by its own SLI, and
+  the billing contract says so; (2) **make the spool survive the host**: write it to a
+  network-attached volume replicated within the zone (instance store dies with the VM), or, for the
+  outage case, produce to a standby Kafka cluster in another region before falling back to disk.
 - **Stream job** (Flink-like): dedup by `click_id`, real-time invalid-traffic rules, enrichment from
   a CDC-fed broadcast of ads → campaign → advertiser, keyed 1-minute tumbling windows in event time,
   checkpointed every 10 s, writing results through a transactional sink.
@@ -258,11 +263,11 @@ sequenceDiagram
 ### 6.1 Exactly-once counting, and where the billing truth lives
 
 Duplicates and losses enter at every hop: browser retries, producer retries, consumer crashes and
-replays, sink re-writes. [`stream_processing/checkpoint.py`](../stream_processing/checkpoint.py)
+replays, sink re-writes. [`stream_processing/checkpoint.hpp`](../stream_processing/checkpoint.hpp)
 measures the end-to-end effect: with aligned barriers and a transactional or idempotent sink,
 **0%** of runs produce wrong counts after random crashes; without alignment **90%** (one crash);
 aligned but appending directly to the sink **95%**. In
-[`messaging/transactions.py`](../messaging/transactions.py), 300 messages with crashes produce
+[`messaging/transactions.hpp`](../messaging/transactions.hpp), 300 messages with crashes produce
 387 records (87 duplicates) without transactions, exactly 300 with them.
 
 | Option | How it works | Pros | Cons | When |
@@ -280,7 +285,7 @@ freshness budget. The batch path bills. This is Lambda-shaped but with one codeb
 recompute for money. The reconciler alerts if an advertiser-day differs by more than 0.1% and
 restates the OLAP rows with the batch result (`pipeline_version` records which won).
 
-**Ingest:** the idempotent producer (PID + sequence, [`messaging/log_broker.py`](../messaging/log_broker.py))
+**Ingest:** the idempotent producer (PID + sequence, [`messaging/log_broker.hpp`](../messaging/log_broker.hpp))
 removes network-retry duplicates between tracker and Kafka; dedup on `click_id` removes browser
 and spool-replay duplicates; checkpoints remove replay duplicates inside the job.
 
@@ -301,15 +306,16 @@ drains, partition lag, consumer restarts. Impressions are stamped by ad servers 
 | **Event time, $D$ = 10 s, allowed lateness 15 min, upserts; later events to a side output** | Complete except rare stragglers | ~10 s for the on-time result | State held 15 min longer | **Our choice** |
 | Huge $D$ (hours) | Complete | Hours | State for hours | Batch is cheaper |
 
-[`stream_processing/stream.py`](../stream_processing/stream.py) shows the knee: with a mobile-like
+[`stream_processing/stream.hpp`](../stream_processing/stream.hpp) shows the knee: with a mobile-like
 delay profile, 95.79% of events make the on-time result at $D = 0$, 98.07% at 0.5 s, 99.42% at
 8 s and 100% only at 16 s; latency is almost exactly $D$. With server-side timestamps the
 distribution is tighter, so $D$ = 10 s captures nearly all events. A late click within 15 minutes
 triggers a **late firing** that upserts the corrected minute row; after that it goes to the side
 output and is counted by the batch path, never dropped from billing.
 
-**Freshness budget:** window end + $D$ (10 s) + time to the next checkpoint commit (≤ 10 s, mean
-5 s) + OLAP ingest (~2–5 s) ≈ **12–25 s, typically ~18 s**, inside the 30 s SLO.
+**Freshness budget:** window end + $D$ (10 s) + time to the next checkpoint commit (≤ 10 s, mean 5
+s) + OLAP ingest (~2–5 s) ≈ **12–25 s, typically ~18 s**, inside the 30 s SLO. (The mean is 5 s
+because the window can end at any moment between two checkpoints.)
 
 **Idle partitions stall everything:** a watermark is the minimum over inputs, so one empty
 partition (a quiet region at night) freezes every window. Configure idleness timeouts and alert
@@ -330,7 +336,7 @@ its backlog grows by 33k events/s, backpressure slows the whole job, and every d
 
 **Choice:** two-phase aggregation everywhere (counts and sums merge by addition; HLLs by register
 max), plus automatic salting for keys that a Space-Saving heavy-hitter sketch
-([`probabilistic/heavy_hitters.py`](../probabilistic/heavy_hitters.py)) flags above 10k/s. Mergeable
+([`probabilistic/heavy_hitters.hpp`](../probabilistic/heavy_hitters.hpp)) flags above 10k/s. Mergeable
 partial aggregates are what make skew a non-event; see the hot-key mitigations in
 [`partitioning`](../partitioning/).
 
@@ -341,18 +347,18 @@ Two different problems: **duplicates** (the same click delivered twice) and **in
 
 | Dedup option | Memory for clicks, 24 h | Error | Verdict |
 |---|---|---|---|
-| **Exact keyed state** (RocksDB, TTL 24 h, keyed by `click_id`) | 1 B x 50 B = **50 GB** across the job | None | **Clicks** |
-| Bloom filter, 0.1% FPR | $1.44 \log_2(1/0.001) \approx 14.4$ bits/item x 1 B = **1.8 GB** | 0.1% of *new* clicks wrongly dropped: 1 M clicks, \$500k/day under-billed | Not for money |
+| **Exact keyed state** (RocksDB, TTL 24 h, keyed by `click_id`) | 1 billion x 50 bytes = **50 GB** across the job | None | **Clicks** |
+| Bloom filter, 0.1% FPR | Each halving of the FPR costs 1.44 bits per item, and 0.1% is about 10 halvings: $1.44 \log_2(1/0.001) \approx 14.4$ bits/item x 1 billion = **1.8 GB** | 0.1% of *new* clicks wrongly dropped once the filter holds 24 h: 1 M clicks, \$500k/day under-billed | Not for money |
 | Batch-only dedup | None in the stream | Dashboards overcount until T+1 | Not alone |
 | No per-id dedup for impressions | 0 (vs 104 GB per hour of window) | Relies on server-generated events, idempotent producers and checkpoints | **Impressions** |
 
-The Bloom arithmetic is from [`probabilistic/bloom.py`](../probabilistic/bloom.py): for clicks the
+The Bloom arithmetic is from [`probabilistic/bloom.hpp`](../probabilistic/bloom.hpp): for clicks the
 50 GB of exact state is cheaper than 0.1% of revenue. A sketch's error is acceptable only when it
 does not land on an invoice.
 
 **Invalid traffic** in two tiers. Real time: rules on rates per user hash, IP prefix and device
 (more than N clicks on one ad per minute, impossible click-after-impression times, data-center
-IPs, invalid signatures), using Count-Min sketches ([`probabilistic/cms.py`](../probabilistic/cms.py))
+IPs, invalid signatures), using Count-Min sketches ([`probabilistic/cms.hpp`](../probabilistic/cms.hpp))
 for per-IP/per-device rates without a counter per key: CMS never underestimates, so a rule on it
 can only over-flag, which is then confirmed exactly for the few keys flagged. Offline: the batch job
 runs heavier models over the full day (sessions, cross-advertiser patterns) and its verdict is
@@ -364,18 +370,20 @@ advertisers audit them.
 | Query | Exact or sketch | How |
 |---|---|---|
 | Clicks, impressions, spend per ad per minute/hour/day | **Exact** | Rollup tables; billing-grade |
-| Top 100 ads per 5 minutes | **Exact** | Counts already exist: each subtask keeps a local top-100 of its window results, a final operator merges $100 \times$ parallelism candidates |
+| Top 100 ads per 5 minutes | **Exact** | Counts already exist: each subtask keeps a local top-100 of its window results, a final operator merges $100 \times$ parallelism candidates. Nothing is missed: each ad lives on one subtask, so an ad in the global top 100 is in the top 100 of its own subtask |
 | Top publisher x ad pairs, top IPs (fraud) | Sketch | Space-Saving / CMS + heap: the key space is too large for exact counters |
 | Unique users per ad-day, campaign over any range | **Sketch** | HyperLogLog per ad-day, merged by register max at query time |
 
-**Unique users, sized** ([`probabilistic/hll.py`](../probabilistic/hll.py)): precision $p = 14$
-gives $2^{14} = 16{,}384$ registers, 12 KB dense, relative error $1.04/\sqrt{16384} = 0.81\%$.
-Per ad-day: 10 M x 12 KB = **120 GB/day** dense, far less with sparse mode for small ads (most
-ads reach few users). Per ad-*minute* would be 7.2 B x 12 KB ≈ 86 TB/day: impossible, so uniques
-are only offered at hour and day grain. HLLs merge losslessly (max is idempotent), so a campaign's
-30-day uniques are a merge of 30 x ads sketches, not a scan of raw events; an exact distinct count
-over 30 days would scan ~30 B click rows. Exact uniques for contracts (reach guarantees) come
-from the batch job.
+**Unique users, sized** ([`probabilistic/hll.hpp`](../probabilistic/hll.hpp)): precision $p = 14$
+gives $2^{14} = 16{,}384$ registers of 6 bits, 12 KB dense, and a standard error of
+$1.04/\sqrt{16384} = 0.0081$, or 0.81%. The square root is there because the estimate averages all
+the registers: averaging $m$ values divides the error by $\sqrt{m}$, so four times the memory halves
+it. Per ad-day: 10 M x 12 KB = **120 GB/day** dense, far less with sparse mode for small ads (most
+ads reach few users). Per ad-*minute* would be 7.2 billion x 12 KB ≈ 86 TB/day: impossible, so
+uniques are only offered at hour and day grain. HLLs merge losslessly (max is idempotent), so a
+campaign's 30-day uniques are a merge of 30 x ads sketches, not a scan of raw events; an exact
+distinct count over 30 days would scan ~30 billion click rows. Exact uniques for contracts (reach
+guarantees) come from the batch job.
 
 **OLAP choice:** Pinot/Druid-style stores ingest from Kafka with upserts, keep time-partitioned
 columnar segments sorted by `ad_id`, and pre-aggregate; a 30-day per-ad query reads 30 day-rows
@@ -401,17 +409,20 @@ partials, so no raw event crosses an ocean in the real-time path.
 | Kafka unavailable to tracker | Producer errors | Spool to a zone-replicated volume (or a standby cluster), drain later; redirect anyway | None for users; counts late |
 | Tracker host dies with a non-empty spool | Pending-clicks SLI, host health | Replicated spool volume re-attached to a new host and drained; with instance-store spools the clicks are lost (~1 in steady state, ~420k during a Kafka outage) | Revenue loss if the spool was not replicated |
 | Stream job crash | Checkpoint age, restart count | Restore last checkpoint, rewind offsets, replay | Dashboards stale for minutes; no double count |
-| Job down 30 min | Lag alert | Catch-up: backlog = 590k/s x 1,800 s = 1.06 B events; drain at 2.4 M − 0.59 M = 1.81 M/s → **~10 min** | Freshness SLO missed ~40 min |
+| Job down 30 min | Lag alert | Catch-up: backlog = 590k/s x 1,800 s = 1.06 billion events; drain at 2.4 M − 0.59 M = 1.81 M/s → **~10 min** | Freshness SLO missed ~40 min |
 | Idle partition stalls watermark | Watermark lag vs wall clock | Idleness timeout | Windows fire late |
 | Hung Kafka transaction | LSO stuck | Transaction timeout aborts; job restarts | Aggregates delayed |
 | Hot ad | Subtask backpressure | Two-phase aggregation, salting | None if mitigated |
-| Bot flood (10x clicks) | Edge rate, invalid-signature ratio | Edge rate limits per IP/prefix ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)); invalid flagged, not billed | Advertisers not charged |
+| Bot flood (10x clicks) | Edge rate, invalid-signature ratio | Edge rate limits per IP/prefix ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)); invalid flagged, not billed | Advertisers not charged |
 | Stream/batch disagree > 0.1% | Reconciler | Batch wins; restate; investigate the job | Dashboard numbers revised |
 | Bad job deploy double counts | Reconciler, canary job on a shadow topic | Roll back, replay from offsets with a new `pipeline_version` | Revised numbers |
 
 The recovery arithmetic is the formula in [`stream_processing`](../stream_processing/):
 $T \approx T_{\text{detect}} + T_{\text{restart}} + \text{state}/\text{bandwidth} + \lambda (I/2 + T_{\text{down}})/(C - \lambda)$.
-Provisioning 2x peak is what turns a 30-minute outage into a 10-minute catch-up.
+Here $\lambda$ = 0.59 M events/s arrive, $C$ = 2.4 M events/s is what the job can process and $I$ =
+10 s is the time between checkpoints. After 30 minutes down the last term is
+$0.59 \times (5 + 1{,}800) / (2.4 - 0.59) \approx 590$ s, the ~10 minutes in the table. Provisioning
+2x peak is what turns a 30-minute outage into a 10-minute catch-up.
 
 ## 9. Security, privacy and abuse
 
@@ -420,8 +431,9 @@ Provisioning 2x peak is what turns a 30-minute outage into a 10-minute catch-up.
 - **Click fraud economics:** competitors exhaust budgets and publishers inflate revenue. Real-time
   rules + offline models + refunds of invalid clicks; publisher-level anomaly detection.
 - **Privacy:** store salted user hashes, truncated IPs; aggregate before exposing; minimum
-  thresholds on group-by results so small cells can't identify a person; consent signals honored
-  at the ad server. Raw logs have short retention except what billing evidence requires.
+  thresholds on group-by results (for example, show a cell only if it counts at least 50 users) so
+  small cells can't identify a person; consent signals honored at the ad server. Raw logs have short
+  retention except what billing evidence requires.
 - **Deletion requests:** aggregates contain no personal data; raw Parquet is rewritten or the
   user's hash key is crypto-shredded.
 - **Tenant isolation:** query service enforces advertiser ACLs on every query; no cross-advertiser leaks.
@@ -430,7 +442,7 @@ Provisioning 2x peak is what turns a 30-minute outage into a 10-minute catch-up.
 
 | SLI | SLO | Alert |
 |---|---|---|
-| Tracker availability and added latency | 99.99%, p99 < 50 ms | Burn-rate alerts |
+| Tracker availability and added latency | 99.99%, p99 < 50 ms | Burn-rate alerts (error rate ÷ allowed error rate) |
 | Freshness: minute visible in OLAP after minute end | 99% < 30 s | Watermark lag > 60 s, consumer lag |
 | Checkpoint success and duration | 100% success, < 5 s | 3 consecutive failures |
 | Stream vs batch difference per advertiser-day | < 0.1% | Any advertiser above |
@@ -443,7 +455,8 @@ clock, state size, top hot keys, reconciliation deltas.
 
 ## 11. Cost
 
-Approximate on-demand list prices; use for ratios.
+Approximate on-demand list prices; use for ratios. Machines are counted for an average month (730 h)
+and traffic for 30 days (2,592,000 s); the 1.4% difference does not matter here.
 
 | Item | Arithmetic | Monthly |
 |---|---|---|
@@ -538,18 +551,18 @@ tiering Parquet older than 30 days to infrequent-access storage.
 5. Unique users per campaign over an arbitrary date range?
    <details><summary>Answer</summary>
 
-   HLL per ad per day (p = 14, 12 KB dense, 0.81% error), merged by register-wise max over the ads
-   and days asked. Merge is lossless and idempotent, so any range costs a few thousand sketch merges.
-   Exact reach for contracts comes from the batch job.
+   HLL per ad per day (p = 14, 12 KB dense, 0.81% standard error), merged by register-wise max over
+   the ads and days asked. Merge is lossless and idempotent, so any range costs a few thousand
+   sketch merges. Exact reach for contracts comes from the batch job.
 
    </details>
 6. The stream job is down for 30 minutes. What happens?
    <details><summary>Answer</summary>
 
    Clicks keep landing in Kafka (3-day retention), so nothing is lost. On restart the job restores
-   its last checkpoint and replays: 1.06 B events of backlog drained at 1.81 M/s of spare capacity
-   takes about 10 minutes. Dashboards are stale for ~40 minutes; budget pacing must fail safe
-   (slow delivery) while blind.
+   its last checkpoint and replays: 1.06 billion events of backlog drained at 1.81 M/s of spare
+   capacity takes about 10 minutes. Dashboards are stale for ~40 minutes; budget pacing must fail
+   safe (slow delivery) while blind.
 
    </details>
 7. Why not compute everything in the nightly batch?
@@ -594,7 +607,7 @@ tiering Parquet older than 30 days to infrequent-access storage.
    7's main lever pre-aggregates them at the ad servers. Both flip, because a duplicate impression
    is now money. Exact keyed dedup costs 104 GB of state per hour of window, so keep it over a short
    window (producer and beacon retries arrive within minutes) and make the daily batch the exact
-   dedup over all 50 B ids. Viewability needs a client beacon (the industry standard is 50% of
+   dedup over all 50 billion ids. Viewability needs a client beacon (the industry standard is 50% of
    pixels on screen for 1 s), so billing becomes a stream-stream join of the served impression with
    an untrusted, late, forgeable client event on `impression_id`, the shape of Google's Photon, with
    join state held for the beacon's allowed lateness ([`stream_processing`](../stream_processing/)).
@@ -609,9 +622,9 @@ tiering Parquet older than 30 days to infrequent-access storage.
 
    Attribution, out of scope in section 1, becomes the billing path: a keyed join of conversions
    (server-to-server postbacks carrying the `click_id` the redirect appended) against clicks, with
-   last-click selection. Join state for 7 days of clicks is $7 \times 10^9 \times$ ~100 B ≈ 700 GB
-   of RocksDB state, 14x the 50 GB of today's dedup, and the day can no longer close at T+1, so
-   billing closes by conversion date or restates up to T+7. The trust model flips too: the
+   last-click selection. Join state for 7 days of clicks is $7 \times 10^9$ clicks × ~100 bytes ≈
+   700 GB of RocksDB state, 14x the 50 GB of today's dedup, and the day can no longer close at T+1,
+   so billing closes by conversion date or restates up to T+7. The trust model flips too: the
    advertiser now reports the billed event and gains by under-reporting it, so conversions are
    deduplicated on the advertiser's order id and audited against pixel-side signals. Invalid-click
    filtering keeps its role, because a bot click that later "converts" is attribution fraud
@@ -671,7 +684,7 @@ tiering Parquet older than 30 days to infrequent-access storage.
 - **Segment:** *Delivering billions of messages exactly once*, Segment blog, 2017: dedup by message
   id in RocksDB on top of at-least-once Kafka.
 - **Flink:** Carbone et al., *Lightweight Asynchronous Snapshots for Distributed Dataflows*, 2015
-  (aligned barriers, the mechanism of [`stream_processing/checkpoint.py`](../stream_processing/checkpoint.py)).
+  (aligned barriers, the mechanism of [`stream_processing/checkpoint.hpp`](../stream_processing/checkpoint.hpp)).
 - **HyperLogLog++:** Heule, Nunkesser and Hall, *HyperLogLog in Practice*, EDBT 2013 (Google).
 - **Invalid traffic:** major ad platforms document that clicks they classify as invalid are filtered
   and not charged (for example Google Ads' help pages on invalid traffic).

@@ -2,7 +2,7 @@
 
 > **Asked at:** Datadog, Splunk, Elastic, Grafana Labs, Google, Meta, Amazon, Microsoft, Uber, Cloudflare, infra/observability platform teams · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`observability`](../observability/), [`messaging`](../messaging/), [`search_geo`](../search_geo/), [`storage_engines`](../storage_engines/), [`blob_storage`](../blob_storage/), [`reliability`](../reliability/), [`security`](../security/), [`stream_processing`](../stream_processing/), [`architecture`](../architecture/)
-> **Prerequisite reading:** [`observability`](../observability/) section 6 and section 8 with its [logging-platform subsection](../observability/README.md#the-logging-platform-agent-buffer-indexer-tiers) (built in [`observability/logs.py`](../observability/logs.py)), [`messaging`](../messaging/) sections 4, 8, 9 and 16, [`search_geo`](../search_geo/) sections 3 and 6, [`storage_engines`](../storage_engines/) sections 8 and 11, [`blob_storage`](../blob_storage/) section 13.
+> **Prerequisite reading:** [`observability`](../observability/) section 6 and section 8 with its [logging-platform subsection](../observability/README.md#the-logging-platform-agent-buffer-indexer-tiers) (built in [`observability/logs.hpp`](../observability/logs.hpp)), [`messaging`](../messaging/) sections 4, 8, 9 and 16, [`search_geo`](../search_geo/) sections 3 and 6, [`storage_engines`](../storage_engines/) sections 8 and 11, [`blob_storage`](../blob_storage/) section 13.
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -12,17 +12,17 @@ one of them will triple its volume during the incident when everyone needs logs;
 that must never be stored (passwords, tokens, card numbers) and records that must never be deleted
 (anything under legal hold); and the platform must stay up while the fleet it records is failing.
 You built the mechanisms: a scrubber and both index designs (`scrub`, `FullTextIndex`, `LabelIndex`)
-in [`observability/logs.py`](../observability/logs.py), unbiased dynamic sampling in
-[`observability/events.py`](../observability/events.py), postings compression in
-[`search_geo/inverted_index.py`](../search_geo/inverted_index.py), column layouts and Bloom filters in
-[`storage_engines/columnar.py`](../storage_engines/columnar.py) and
-[`storage_engines/bloom.py`](../storage_engines/bloom.py), the replicated log in
-[`messaging/log_broker.py`](../messaging/log_broker.py), lifecycle tiers in
-[`blob_storage/object_store.py`](../blob_storage/object_store.py), token buckets and shuffle sharding
-in [`reliability/rate_limiters.py`](../reliability/rate_limiters.py) and
-[`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py), and crypto-shredding and
-hash-chained audit logs in [`security/envelope.py`](../security/envelope.py) and
-[`security/audit_log.py`](../security/audit_log.py).
+in [`observability/logs.hpp`](../observability/logs.hpp), unbiased dynamic sampling in
+[`observability/events.hpp`](../observability/events.hpp), postings compression in
+[`search_geo/inverted_index.hpp`](../search_geo/inverted_index.hpp), column layouts and Bloom filters in
+[`storage_engines/columnar.hpp`](../storage_engines/columnar.hpp) and
+[`storage_engines/bloom.hpp`](../storage_engines/bloom.hpp), the replicated log in
+[`messaging/log_broker.hpp`](../messaging/log_broker.hpp), lifecycle tiers in
+[`blob_storage/object_store.hpp`](../blob_storage/object_store.hpp), token buckets and shuffle sharding
+in [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp) and
+[`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp), and crypto-shredding and
+hash-chained audit logs in [`security/envelope.hpp`](../security/envelope.hpp) and
+[`security/audit_log.hpp`](../security/audit_log.hpp).
 
 ---
 
@@ -83,7 +83,7 @@ teams (tenants); 500-byte average event (JSON, ~15 fields); **200 TB/day raw**; 
 - **On the wire** (agent zstd batches, assume 5x): 463 MB/s average, **1.16 GB/s** peak.
 - **Kafka, 24 h replay buffer:** $463\ \text{MB/s} \times 86{,}400 = 40$ TB/day $\times$ RF 3 = **120 TB**. Peak disk writes $1.16 \times 3 = 3.5$ GB/s; at ~120 MB/s sustained per broker (assumption with headroom for reads and re-replication) that is 29: **30 brokers**. Disk: 120 TB ÷ 30 = 4 TB per broker of retained data, so 4 TB disks would be **100% full** with no room for a surge day, a slow consumer or a re-replication; give each broker **8 TB** (50% full; ~6 TB, 67%, is the minimum), or keep 4 TB disks and run ~45 brokers. At ≤ 5 MB/s per partition, $1.16\ \text{GB/s} / 5\ \text{MB/s} = 232$: **256 partitions** ([`messaging`](../messaging/) section 16).
 - **Stored** (columnar + zstd, assume 10x; Bloom filters add 6% of compressed, derived in 6.3): $20 + 1.2 =$ **21.2 TB/day**.
-- **Retention mix** (75% standard 30 days, 23% extended 1 year, 2% audit 7 years): days 1–30 $21.2 \times 30 = 636$ TB; extended days 31–365 $21.2 \times 0.23 \times 335 = 1{,}633$ TB; audit days 31–365 $21.2 \times 0.02 \times 335 = 142$ TB; audit years 2–7 $21.2 \times 0.02 \times 365 \times 6 = 929$ TB; **≈ 3.3 PB**. A full-text index at ~1.0x raw per copy with one replica needs $200 \times 1.0 \times 2 \times 30 = 12$ PB of SSD for the 30-day window alone (17 PB provisioned at 70% full).
+- **Retention mix** (75% standard 30 days, 23% extended 1 year, 2% audit 7 years): days 1–30 $21.2 \times 30 = 636$ TB; extended days 31–365 (365 − 30 = 335 days) $21.2 \times 0.23 \times 335 = 1{,}633$ TB; audit days 31–365 $21.2 \times 0.02 \times 335 = 142$ TB; audit years 2–7 $21.2 \times 0.02 \times 365 \times 6 = 929$ TB; **≈ 3.3 PB**. A full-text index at ~1.0x raw per copy with one replica needs $200 \times 1.0 \times 2 \times 30 = 12$ PB of SSD for the 30-day window alone (17 PB provisioned at 70% full).
 - **Ingest CPU:** parse + scrub + enrich + encode (columns, dictionaries, Blooms) at ~20 MB/s raw per core (assumption; regex parsing dominates): $5.8\ \text{GB/s} / 20\ \text{MB/s} = 290$ cores, 414 at 70%: **26 ingesters** of 16 vCPU, i.e. **~2 vCPU per TB/day** ingested (416 ÷ 200), the figure 6.3 uses.
 - **Queries:** ~50,000 interactive/day from 10,000 engineers, ~10/s in incidents. One service with 0.5% of volume over 1 h: $200\ \text{TB}/24 \times 0.005 = 42$ GB raw; at ~1 GB/s per core for decompression plus literal matching (assumption; zstd decompresses on the order of 1 GB/s per core) that is 42 core-seconds, **0.4 s on 100 cores**. A needle (one `trace_id`, all services, 24 h) with no index scans 200 TB: **100 s on 2,000 cores**.
 
@@ -295,7 +295,8 @@ sequenceDiagram
 The counters flow to the metrics system, which alerts with multiwindow burn rates
 ([`observability`](../observability/) section 12). 20,000 rules × 4.6M events/s cannot be a nested
 loop: rules are indexed by stream labels and literal patterns compiled into one multi-pattern
-automaton (Aho-Corasick) per tenant. Windows close on event time with a watermark
+automaton (Aho-Corasick) per tenant. Windows close on event time with a watermark: when all lines up to
+that time have probably arrived
 ([`stream_processing`](../stream_processing/) section 9); when ingest lag exceeds a rule's window
 the rule reports "data delayed", because absence of logs is not health.
 
@@ -335,7 +336,7 @@ Cap memory, disk and CPU (cgroup, ~1% of a core on average).
 $2.3\ \text{GB/s} \times 3{,}600 = 8.3$ TB of raw backlog. Flushed at full speed it hits the
 gateways at many times peak and the shedding prolongs the outage (the metastable loop,
 [`reliability`](../reliability/) section 7). Agents cap catch-up at 2x their normal rate: the extra
-1x drains the backlog in about an hour, inside the 2.5x peak sizing.
+1x drains the one-hour backlog in about an hour (backlog ÷ extra speed), inside the 2.5x peak sizing.
 
 **Choice:** node agents with bounded queues, priority dropping, counted loss, jittered retries,
 capped catch-up, and redaction of obvious secrets before data leaves the host (6.2).
@@ -359,12 +360,14 @@ at-least-once delivery ([`messaging`](../messaging/) section 8), with no second 
 **Topics by priority:** `logs-audit` (acks=all, min.insync.replicas=2, replicas across AZs, never
 sampled), `logs-standard`, `logs-debug` (ingesters stop consuming it first when standard lag grows).
 **Key** = `(tenant, stream)` so a stream's events compress together; streams above 5 MB/s are
-salted over several partitions; each tenant is **shuffle-sharded** onto 8 of 256 partitions. That
-makes a *total* overlap with a flooding tenant negligible ($1/\binom{256}{8} \approx 2.4 \times
-10^{-15}$), but a *partial* one common: another tenant shares at least one partition with it with
-probability $1 - \binom{248}{8}/\binom{256}{8} \approx 22.7\%$, so **~90 of the other 399
+salted over several partitions; each tenant is **shuffle-sharded** onto 8 of 256 partitions. There are
+$\binom{256}{8}$ ways to choose 8 of 256 (just as $\binom{8}{2} = 28$ ways to choose 2 of 8 cards), which
+makes a *total* overlap with a flooding tenant negligible, $1/\binom{256}{8} \approx 2.4 \times 10^{-15}$,
+but a *partial* one common. To share nothing, all 8 picks of another tenant must avoid the flooded 8:
+the first with chance 248/256, the next 247/255, and so on, together 0.773. So it shares at least one
+partition with probability $1 - \binom{248}{8}/\binom{256}{8} \approx 0.227$, and **~90 of the other 399
 tenants** have a lagging partition when one tenant floods
-([`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py)). Shuffle sharding bounds
+([`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp)). Shuffle sharding bounds
 the damage to 1/8 of a victim's partitions; **partition-lag-aware routing** removes it: when a
 stream is assigned (its first batch, or when its partition's lag crosses the threshold), the
 gateway picks its partition by **power of two choices** among the tenant's 8: sample 2 distinct
@@ -388,9 +391,10 @@ buffer, and precedes rules, so alert payloads never carry PII.
 | Ingester, text | Email, phone, IP, card number (regex + Luhn), national-id detectors | Common identifiers | Names, addresses |
 | Audit | Review a 0.01% sample; secret scanner over stored blocks | Detector misses, measured | |
 
-Two numbers to know. A random 16-digit string passes the Luhn check with probability 1/10, so a
+Two numbers to know. A random 16-digit string passes the Luhn check with probability 1/10 (for any
+first 15 digits, exactly one last digit fits), so a
 card detector that ignores Luhn destroys every numeric id and one that trusts Luhn alone still flags
-10% of them: scope it to fields and contexts. In [`observability/logs.py`](../observability/logs.py)
+10% of them: scope it to fields and contexts. In [`observability/logs.hpp`](../observability/logs.hpp)
 a naive `\b\d{16}\b` + email scrubber leaks 55,206 of 106,620 planted secrets and destroys all 15,068
 Luhn-failing order ids; `scrub()` (tokens first, cards only if Luhn holds, IPs truncated) leaks 0 and
 keeps them all. And every block records its `scrubber_version`, so a detector bug maps to an exact
@@ -414,9 +418,9 @@ cell with automatic rollback ([`reliability`](../reliability/) section 13).
 
 **Cost per TB/day ingested, 30 days searchable.** Labelled assumptions, the same unit prices as
 the logging bill of [`observability`](../observability/) section 8 (`monthly_storage_cost` in
-[`observability/logs.py`](../observability/logs.py)): full-text index + compressed source ≈ 1.0x
+[`observability/logs.hpp`](../observability/logs.hpp)): full-text index + compressed source ≈ 1.0x
 raw per copy, **two copies** (primary + one replica), disks **70% full**, on SSD block storage at
-**\$80/TB-month** (\$0.08/GB, [`principal/cost_model.py`](../principal/cost_model.py)); object
+**\$80/TB-month** (\$0.08/GB, [`principal/cost_model.hpp`](../principal/cost_model.hpp)); object
 storage **\$23/TB-month** with no extra copies (durability is the store's job); compute
 **\$35 per vCPU-month** (the canonical \$140/month 4-vCPU VM), added separately because the
 storage prices exclude it; full-text indexing at ~5 MB/s raw per core (an assumption, ~4x the
@@ -425,7 +429,7 @@ cost of columnar encoding); every ingested byte is scanned 10 times in its life.
 | Per TB/day | Full text | Labels + scan | Columnar + Blooms |
 |---|---|---|---|
 | Bytes kept | $2 \times 30 = 60$ TB SSD, 86 TB provisioned at 70% | $0.1 \times 30 = 3$ TB object | $0.106 \times 30 = 3.2$ TB object |
-| Storage | $86 \times \$80 = \$6{,}860$ | $3 \times \$23 = \$69$ | $3.2 \times \$23 = \$73$ |
+| Storage | 86 × \$80 = \$6,860 | 3 × \$23 = \$69 | 3.2 × \$23 = \$73 |
 | Ingest compute | ~2 vCPU parse/scrub + ~8 vCPU indexing (29 MB/s peak ÷ 5 MB/s ÷ 0.7): \$350 | ~2 vCPU (section 2): \$70 | ~2 vCPU (section 2; dictionaries and Blooms are inside its 20 MB/s per core): \$70 |
 | Query compute | index lookups | 10 TB scanned/day = 10,000 core-s/day: ~\$4 | less after pruning |
 | **Total per month** | **≈ \$7,200** | **≈ \$145** | **≈ \$145** |
@@ -436,26 +440,28 @@ Scanning costs **latency**, not dollars: a 24-hour fleet-wide needle in 10 secon
 needs $200\ \text{TB} / 10\ \text{s} / 1\ \text{GB/s} = 20{,}000$ cores on standby. Full text pays
 at write time for every byte, including the many bytes nobody reads; scanning pays per byte read.
 Pruning buys back the latency. The 1.0x assumption is deliberately round: the toy `FullTextIndex` in
-[`observability/logs.py`](../observability/logs.py) measures an index of 37% of raw plus source
+[`observability/logs.hpp`](../observability/logs.hpp) measures an index of 37% of raw plus source
 compressed 5.4x, about 0.56x per copy, without the positions, doc values and field mappings of a real
 engine. At 0.56x the storage line is \$3,830 per TB/day (observability's figure) and the column
 ~\$4,200 with indexing CPU, still ~29x the columnar design; at 1.0x it is ~50x.
 
 **Sizing the Bloom filters.** A 1 GB-raw block holds ~2M events; assume ~5M distinct tokens (ids
-make most tokens unique). At 1% false positives a Bloom filter needs $-\ln 0.01 / (\ln 2)^2 = 9.6$
-bits per element ([`storage_engines`](../storage_engines/) section 8):
+make most tokens unique). At 1% false positives a classic Bloom filter needs
+$-\ln 0.01 / (\ln 2)^2 = 9.6$ bits per element ([`storage_engines`](../storage_engines/) section 8):
 $5 \times 10^6 \times 9.6 / 8 = 6$ MB, 6% of the 100 MB block. A **split-block** Bloom filter (the
-Parquet layout) keeps all $k$ bits of a token in one 32-byte block, so a probe is one small read;
-the last 7 days of filters ($1.2\ \text{TB/day} \times 7 = 8.4$ TB) sit on querier SSDs.
+Parquet layout) keeps all 8 bits of a token in one 32-byte block, so a probe is one small read. The
+price: tokens fall into those blocks at random, some blocks get more than their share and fill up, and
+the same 9.6 bits give **1.5%** false positives instead of 1% (10.5 bits would bring back 1%). We
+accept 1.5%. The last 7 days of filters ($1.2\ \text{TB/day} \times 7 = 8.4$ TB) sit on querier SSDs.
 
 **The needle, pruned.** One `trace_id`, all services, 24 h: 200,000 block filters probed, a handful
-of true hits plus ~2,000 false positives. With `trace_id` as a column each survivor reads 32 MB
-(2M × 16 B): 64 GB. That read is **bandwidth-bound**: 64 GB in under a second needs ~512 Gbps, so
-6 querier nodes (~100 cores) with 25 Gbps NICs take 64 × 8 ÷ 150 ≈ **3–5 s** (object-store
+of true hits plus ~3,000 false positives (1.5%). With `trace_id` as a column each survivor reads 32 MB
+(2M × 16 B): 96 GB. That read is **bandwidth-bound**: 96 GB in one second needs ~770 Gbps, so
+6 querier nodes (~100 cores) with 25 Gbps NICs take 96 × 8 ÷ 150 ≈ **5–7 s** (object-store
 throughput permitting); for ~1 s, keep the last day's `trace_id` columns (200,000 × 32 MB =
 6.4 TB, ~110 GB per querier) on the ~60 queriers' NVMe and fan the needle out over all of them. A
-free-text needle in `body` reads 2,000 blocks × 1 GB raw = 2 TB, **about 10 s on 200 cores**
-(here CPU binds: its ~200 GB compressed cross ~12 nodes' 25 Gbps NICs in ~5 s), versus 100 s on
+free-text needle in `body` reads 3,000 blocks × 1 GB raw = 3 TB, **about 10 s on 300 cores**
+(here CPU binds: its ~300 GB compressed cross ~19 nodes' 25 Gbps NICs in ~5 s), versus 100 s on
 2,000 cores unpruned. Promote ids to columns.
 
 **Why not the inverted index of [`search_geo`](../search_geo/)?** Postings compress well (section 3),
@@ -465,7 +471,7 @@ for many ad-hoc term queries over long ranges, which is the security team's work
 
 **Choice:** columnar blocks with labels, page min/max and split-block Bloom filters for everyone;
 promoted id columns; opt-in full text for the security tenant's 2% of volume
-($4\ \text{TB/day} \times \$7{,}200 \approx \$29{,}000$/month, charged to that tenant).
+(4 TB/day × \$7,200 ≈ \$29,000/month, charged to that tenant).
 
 ### 6.4 Query engine: fan-out, tiers, retention and legal hold
 
@@ -475,8 +481,9 @@ ranged GETs, skip pages by min/max, and scan. **Newest-N** queries run slices ne
 when N lines are found; **aggregations** merge partial aggregates per block (HyperLogLog for distinct
 counts); **needles** run all slices in parallel; **live tail** streams from ingesters.
 
-**Fan-out tail.** With 1,000 object reads per query, each slow 1% of the time,
-$1 - 0.99^{1000} \approx 100\%$ of queries wait on a straggler: hedge any GET not back by its p95
+**Fan-out tail.** With 1,000 object reads per query, each slow 1% of the time and independently of the
+others, all 1,000 are fast with probability $0.99^{1000} \approx 0.00004$, so practically
+every query waits on a straggler: hedge any GET not back by its p95
 ([`estimation`](../estimation/) section 9). Slices older than 10 minutes are immutable, so results
 are cached per (query, slice) and dashboards re-run only the newest slice.
 
@@ -490,7 +497,7 @@ are cached per (query, slice) and dashboards re-run only the newest slice.
 Retrieval fees change the planner: scanning 1 TB compressed from the cold tier costs \$30 in
 retrieval alone, so cold queries are pruned and estimated before they run, and the estimate is shown.
 Tier moves are lifecycle rules by age (`apply_lifecycle` in
-[`blob_storage/object_store.py`](../blob_storage/object_store.py)).
+[`blob_storage/object_store.hpp`](../blob_storage/object_store.hpp)).
 
 **Retention, holds, deletion.**
 
@@ -499,7 +506,7 @@ Tier moves are lifecycle rules by age (`apply_lifecycle` in
   skip any overlapping block, so holds win over retention and delete requests; creating and
   releasing holds is audited. For the audit class, object lock in compliance mode makes early
   deletion impossible even for administrators, and the stream is hash-chained so tampering is
-  detectable ([`security/audit_log.py`](../security/audit_log.py), [`security`](../security/)
+  detectable ([`security/audit_log.hpp`](../security/audit_log.hpp), [`security`](../security/)
   section 16).
 - **Targeted deletion** (an erasure that survived pseudonymisation) is a delete request applied when
   the compactor next rewrites the affected blocks, filtered at query time until then. It is
@@ -525,10 +532,12 @@ agent: a crash loop logging one stack trace 1,000 times a second becomes one eve
 `repeat_count=1000`. (2) **Template-aware dynamic sampling** at the ingester: lines are clustered
 into templates (Drain-style parsing replaces variable tokens) and each (service, template, level)
 gets a rate; errors and rare templates keep rate 1, busy `INFO` templates get
-$\text{count}/\text{target}$. Each kept event carries `sample_rate` and aggregations multiply it back,
-so $\widehat{\text{count}} = \sum \text{sample\_rate}_i$ is unbiased; in
-[`observability/events.py`](../observability/events.py) dynamic sampling at 5% volume kept 213 of 213
-errors where uniform 1-in-20 kept 7 ([`observability`](../observability/) section 8). (3) **Never
+$\text{count}/\text{target}$. Each kept event carries `sample_rate` and aggregations multiply it back:
+the estimated count is the sum of the `sample_rate` of the kept events. It is unbiased, that is right on
+average: a line kept 1 time in 20 is counted as 20. In
+[`observability/events.hpp`](../observability/events.hpp) dynamic sampling at 5% volume kept 213 of 213
+errors where uniform 1-in-20 kept 7 (213 ÷ 20 = 10.7 ± 3.2 expected, so 7 is ordinary bad luck;
+[`observability`](../observability/) section 8). (3) **Never
 sample** audit, billing or security-detection streams.
 
 ---
@@ -571,11 +580,11 @@ tenant, regional cells. Each step is additive; Kafka lets a new store run as a s
 
 - **Read access.** Logs are among the most sensitive data you hold. Tenant from workload identity
   (mTLS or token), reads scoped by tenant and service with row-level policies in the query layer
-  ([`security/rls.py`](../security/rls.py), [`security`](../security/) section 10), and every query
+  ([`security/rls.hpp`](../security/rls.hpp), [`security`](../security/) section 10), and every query
   written to the audit stream.
 - **Encryption** per tenant with envelope encryption: a data key per block wrapped by a tenant key,
   so rotation rewraps keys, not petabytes, and destroying a tenant key crypto-shreds its data
-  ([`security/envelope.py`](../security/envelope.py), [`security`](../security/) section 12).
+  ([`security/envelope.hpp`](../security/envelope.hpp), [`security`](../security/) section 12).
 - **Privacy by design.** Scrub at ingest; pseudonymise identifiers with a keyed HMAC whose key
   rotates monthly. Pseudonymised data is still personal data, so short default retention is the
   main erasure mechanism, and destroying an expired month's key makes its pseudonyms unlinkable
@@ -627,7 +636,7 @@ SSD tier beyond querier caches (6.3 prices it at \$0.08/GB-month).
 | Audit archive, years 2–7 | 929 TB × \$0.99 | \$900 |
 | Object requests | ~3.7M PUTs/day from 2-minute flushes, compaction, GETs | ~\$1,500 |
 | Kafka brokers | 30 × \$1,000 (8 TB each, 50% full: section 2) | \$30,000 |
-| Cross-AZ bytes | $(2/3 + 2) \times 463$ MB/s $\times 2.63$M s = 3.25 PB × \$0.02/GB | \$64,900 |
+| Cross-AZ bytes | (2/3 + 2) × 463 MB/s × 2.63M s = 3.25 PB × \$0.02/GB | \$64,900 |
 | Gateways | 20 × \$0.70 × 730 | \$10,200 |
 | Ingesters | 26 × \$0.80 × 730 | \$15,200 |
 | Compactors | 8 × \$0.80 × 730 | \$4,700 |
@@ -638,7 +647,7 @@ SSD tier beyond querier caches (6.3 prices it at \$0.08/GB-month).
 Cross-AZ assumes zone-aware gateways, partition leaders spread over 3 AZs (2/3 of produced bytes
 cross a zone), two follower copies in other zones, and consumers fetching from a same-zone replica.
 
-**Per unit:** $200\ \text{TB/day} \times 30.4 = 6.08$M GB/month, so $\$188{,}000 / 6.08\text{M} \approx$
+**Per unit:** 200 TB/day × 30.4 = 6.08M GB/month, so \$188,000 ÷ 6.08M ≈
 **\$0.031 per GB ingested**. Hosted log products publish ingest prices from around \$0.10/GB and charge
 separately for indexing and retention, so building wins on infrastructure at this volume; but a
 10-person team at an assumed \$300k/year fully loaded is \$250,000/month, more than the
@@ -654,7 +663,7 @@ infrastructure. **Hidden cost:** agents at ~1% of a core on 100,000 hosts are 1,
 2. **Volume.** Every 10% of bytes not logged saves ~10% of nearly every line: collapse repeats,
    sample busy `INFO` templates, `DEBUG` off by default with runtime toggles, bills per team.
 3. **Retention classes.** Extended class from 23% to 10% of volume saves
-   $21.2 \times 0.13 \times 335 \times \$4 \approx \$3{,}700$/month: small, because object storage is
+   21.2 × 0.13 × 335 × \$4 ≈ \$3,700/month: small, because object storage is
    already cheap.
 4. **Index only where it pays:** full text for everything would add ~\$1.4M/month (6.3).
 
@@ -749,10 +758,11 @@ infrastructure. **Hidden cost:** agents at ~1% of a core on 100,000 hosts are 1,
    <details><summary>Answer</summary>
 
    Make `trace_id` a column with a split-block Bloom filter per block. Probe 200,000 filters (one small
-   read each, SSD-cached for 7 days), keep the true hits plus ~2,000 false positives, and read only
-   the 32 MB `trace_id` column of each: ~64 GB. That is **bandwidth-bound**, not CPU-bound: in one
-   second it would need 512 Gbps, so on 6 querier nodes (~100 cores) with 25 Gbps NICs it takes
-   ~3–5 s; for ~1 s, cache the last day's `trace_id` columns (200,000 × 32 MB = 6.4 TB) on the
+   read each, SSD-cached for 7 days), keep the true hits plus ~3,000 false positives (1.5%), and read
+   only
+   the 32 MB `trace_id` column of each: ~96 GB. That is **bandwidth-bound**, not CPU-bound: in one
+   second it would need ~770 Gbps, so on 6 querier nodes (~100 cores) with 25 Gbps NICs it takes
+   ~5–7 s; for ~1 s, cache the last day's `trace_id` columns (200,000 × 32 MB = 6.4 TB) on the
    queriers' NVMe and fan the needle out over all ~60 of them. Unpruned it is a 200 TB scan.
 
    </details>
@@ -834,7 +844,7 @@ infrastructure. **Hidden cost:** agents at ~1% of a core on 100,000 hosts are 1,
    pruning fails (a year of this slice is 7.3M blocks to probe) and an inverted index earns its cost.
    At 1.0x raw per copy and two copies, a year is $20 \times 2 \times 365 = 14.6$ PB of index, about
    \$1.7M/month of SSD at the 6.3 rate (\$80/TB at 70% full); so tier the index itself: the last 30 days on SSD nodes
-   ($20 \times \$7{,}200 \approx \$144{,}000$/month), older segments as snapshots on object storage
+   (20 × \$7,200 ≈ \$144,000/month), older segments as snapshots on object storage
    opened and cached on demand ([`search_geo`](../search_geo/) sections 3 and 6). The new bottleneck is
    segment merging at ~460,000 events/s and dictionary bloat from unique ids: index ids as exact
    keywords without positions. The security tenant pays for it.

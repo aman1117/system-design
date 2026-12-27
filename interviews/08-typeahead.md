@@ -2,7 +2,7 @@
 
 > **Asked at:** Google, Meta, Amazon, Microsoft, LinkedIn, Uber and any company with a search box · **Difficulty:** ★★☆ · **Time:** 45–60 min
 > **Concepts:** [`search_geo`](../search_geo/) (top-k trie), [`caching`](../caching/), [`stream_processing`](../stream_processing/), [`probabilistic`](../probabilistic/), [`partitioning`](../partitioning/), [`messaging`](../messaging/), [`blob_storage`](../blob_storage/), [`reliability`](../reliability/)
-> **Prerequisite reading:** section 9 of [`search_geo/README.md`](../search_geo/README.md) and [`search_geo/trie.py`](../search_geo/trie.py); windows and watermarks in [`stream_processing`](../stream_processing/); heavy hitters in [`probabilistic`](../probabilistic/); hot keys and the cost model in [`caching`](../caching/).
+> **Prerequisite reading:** section 9 of [`search_geo/README.md`](../search_geo/README.md) and [`search_geo/trie.hpp`](../search_geo/trie.hpp); windows and watermarks in [`stream_processing`](../stream_processing/); heavy hitters in [`probabilistic`](../probabilistic/); hot keys and the cost model in [`caching`](../caching/).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -46,7 +46,7 @@ appears within 5 minutes; (3) a blocked phrase disappears everywhere within 5 mi
 
 | Non-functional | Target | Why |
 |---|---|---|
-| Server latency | p99 < 15 ms | A keystroke every ~150–250 ms; the network takes most of the budget |
+| Server latency | p99 < 15 ms (99 of 100 requests are faster) | A keystroke every ~150–250 ms; the network takes most of the budget |
 | End-to-end | p95 < 100 ms keystroke to render | Later answers are discarded by the client |
 | Availability | 99.99% | Degrade to a stale snapshot or no suggestions, never an error |
 | Consistency | Eventual, snapshot-consistent per server | Slightly different lists for two users are harmless |
@@ -59,7 +59,7 @@ spelling correction beyond a mention, ads, voice.
 
 Assumptions (round on purpose): **500M daily searchers × 10 searches = 5B searches/day**; an
 average query is ~20 characters, but debounce, cancellation, accepted suggestions and the
-browser's per-prefix cache leave **~6 requests per search**; peak/average = 3.
+browser's per-prefix cache leave **~6 requests per search**; peak/average = 3; a day has 86,400 s.
 
 ```math
 \frac{5 \times 10^{9} \cdot 6}{86{,}400 \text{ s}} \approx 347{,}000 \text{ req/s average} \qquad \times 3 \approx 1.04\text{M req/s peak}
@@ -69,20 +69,21 @@ browser's per-prefix cache leave **~6 requests per search**; peak/average = 3.
 At ~200 B per event: $5 \times 10^{9} \cdot 200 \text{ B} = 1$ TB/day raw (~250 GB
 compressed); peak ingest $174{,}000 \cdot 200 \text{ B} \approx 35$ MB/s, a small Kafka topic.
 
-**Index.** Assume 1B distinct normalized queries in 30 days, of which ~100M pass the privacy
-and quality filters. A path-compressed trie (radix tree) over $n$ strings has at most ~$2n$
-nodes: 200M. Each node caches 15 completion ids (10 served + 5 spares for serve-time
-filtering) × 4 B = 60 B, plus ~20 B of edge label and child offsets:
+**Index.** Assume 1B distinct normalized queries in 30 days, of which ~100M pass the privacy and
+quality filters. A path-compressed trie (radix tree) over $n$ strings has at most $2n$ nodes: at
+most $n$ where a string ends, and fewer than $n$ forks (each fork has at least two children, so a
+tree has fewer forks than ends). That is 200M. Each node caches 15 completion ids (10 served + 5
+spares for serve-time filtering) × 4 B = 60 B, plus ~20 B of edge label and child offsets:
 
 ```math
 200\text{M} \cdot 80 \text{ B} = 16 \text{ GB} \; + \; 100\text{M} \cdot (20 \text{ B text} + 8 \text{ B score}) = 2.8 \text{ GB} \; \approx 19 \text{ GB}
 ```
 
-**Servers.** Assume a 16-vCPU server answers 50,000 in-memory lookups/s (microseconds of
-work; RPC handling dominates), run at 60% = 30,000 req/s. $1.04\text{M} / 30{,}000 \approx 35$
-servers at peak; losing one of four regions puts the rest at $60\% \cdot 4/3 = 80\%$, fine
-for an incident; add 2 spares per region: **43 servers**. Responses are ~500 B:
-$1.04\text{M} \cdot 500 \text{ B} = 520$ MB/s fleet-wide before gzip.
+**Servers.** Assume a 16-vCPU server answers 50,000 in-memory lookups/s (microseconds of work; RPC
+handling dominates), run at 60% = 30,000 req/s. $1.04\text{M} / 30{,}000 \approx 35$ servers at
+peak; losing one of four regions puts the rest at 60% × 4/3 = 80%, fine for an incident; add 2
+spares per region: **43 servers**. Responses are ~500 B: $1.04\text{M} \cdot 500 \text{ B} = 520$
+MB/s fleet-wide before gzip.
 
 **So what?**
 
@@ -123,7 +124,7 @@ GET /v1/suggest?q=system%20d&locale=en-US&limit=10&seq=14
   Backspace still hits the cache. Personal data never enters it.
 - **Errors:** overload or timeout returns `200` with an empty list (the box just shows
   nothing); a prefix over 100 chars is `400`; abusive clients get `429` from a per-IP and
-  per-session token bucket ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)),
+  per-session token bucket ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)),
   e.g. 20 req/s with a burst of 40. No pagination: k is small and fixed.
 
 Internal RPC (prefix normalized at the edge: NFKC, lowercase, collapsed whitespace):
@@ -156,6 +157,8 @@ the sharded variant of 6.3) but adds a network hop per keystroke for nothing whi
 fits in RAM. **Why the log is the source of truth:** the index is a pure function of
 (log window, blocklist, ranking code), so losing every server costs a reload, and a bad
 ranking change is fixed by rebuilding: the Kappa idea from [`stream_processing`](../stream_processing/).
+
+O(n) means the work grows in step with n; O(log n) means that doubling n adds one step.
 
 | Access pattern | Rate | Served by | Cost |
 |---|---|---|---|
@@ -214,8 +217,8 @@ sequenceDiagram
 
 ### 6.1 The serving structure: cache the top-k at every node
 
-[`search_geo/make_figures.py`](../search_geo/make_figures.py) measures the naive trie of
-[`search_geo/trie.py`](../search_geo/trie.py) on a 300,000-query Zipf log (a 48,172-node trie;
+[`search_geo/make_figures.cpp`](../search_geo/make_figures.cpp) measures the naive trie of
+[`search_geo/trie.hpp`](../search_geo/trie.hpp) on a 300,000-query Zipf log (a 48,172-node trie;
 the figure in [`search_geo`](../search_geo/README.md) section 9): an uncached `suggest` visits
 all 48,172 nodes for the empty prefix, ~3,700 for one letter, ~750 for two, ~65 for three.
 **The prefixes typed first and most often cost the most.** At 100M queries a one-letter subtree
@@ -250,40 +253,44 @@ immutability removes every concurrency question from a 1M req/s path.
 |---|---|---|---|---|
 | All-time counts | Count forever | Stable | Yesterday's news wins; spikes take days | Static catalogues |
 | 30-day sliding window | Count in window | Forgets | Cliffs; still slow for spikes | Simple products |
-| **Decayed count** | $s \leftarrow s \cdot 2^{-\Delta t/H} + c_{\Delta t}$ | Smooth, incremental, one number per query | Half-life $H$ is a product knob | Base index |
+| **Decayed count** | $s \leftarrow s \cdot 2^{-\Delta t/H} + c_{\Delta t}$: with $H$ = 7 days, 1,000 old searches count as 500 after a week, 250 after two | Smooth, incremental, one number per query | Half-life $H$ is a product knob | Base index |
 | **Trend score on short windows** | Last 5 min vs expected rate | Minutes to surface | Needs baselines and abuse gates | Overlay |
 | Mutable trie updated per event | Increment on every server | Second-level freshness | 58k updates/s × 43 servers, ancestor repair, divergent replicas | Do not build |
 
-**Base:** half-life $H = 7$ days gives an hourly factor $2^{-1/168} = 0.99588$: the batch
-multiplies the counts table by it and adds the last hour, never rescanning 30 days. Score =
-decayed count × quality multipliers (acceptance and click-through rates). The **privacy floor**
-uses a HyperLogLog of distinct users per query ([`probabilistic/hll.py`](../probabilistic/hll.py)):
-at least, say, 50 users.
+**Base:** half-life $H = 7$ days gives an hourly factor $2^{-1/168} = 0.99588$ (a week has 168
+hours; multiplying by it 168 times halves the score): the batch multiplies the counts table by it
+and adds the last hour, never rescanning 30 days. Score = decayed count × quality multipliers
+(acceptance and click-through rates). The **privacy floor** uses a HyperLogLog of distinct users per
+query ([`probabilistic/hll.hpp`](../probabilistic/hll.hpp)): at least, say, 50 users.
 
 **Overlay:** the stream job keys by query (Kafka already partitions that way), counts in
 1-minute tumbling windows with a 10 s bounded-out-of-orderness watermark (the
-`WindowOperator` of [`stream_processing/stream.py`](../stream_processing/stream.py)) and sums
-the last five panes. It compares the 5-minute count with the expected count $\mu$ from the
-decayed base rate:
+`WindowOperator` of [`stream_processing/stream.hpp`](../stream_processing/stream.hpp)) and sums
+the last five panes. It compares the 5-minute count $c$ with the expected count $\mu$ from the
+decayed base rate. A random count with mean $\mu$ typically strays by about $\sqrt{\mu}$ (Poisson), so
+$z$ says how many typical strays away $c$ is; the $+1$ avoids dividing by zero for new queries:
 
 ```math
 z = \frac{c - \mu}{\sqrt{\mu + 1}} \qquad \mu = 20,\ c = 600:\ z = \frac{580}{\sqrt{21}} \approx 127 \qquad \mu = 50{,}000,\ c = 51{,}000:\ z \approx 4.5
 ```
 
 The first is news; the second is a popular query having a normal day. A query trends only if
-**$z \ge 10$** **and** it clears volume gates. Why 10 and not the textbook 3–4: ~8M distinct
-queries are tested every 5 minutes, so even a pure-Poisson world would push
-$8 \times 10^{6} \cdot P(Z > 4) \approx 250$ queries over $z = 4$ by chance per window, and real counts
-are burstier than Poisson; at 10 chance crossings vanish while news (127 above) clears easily.
-Tune it per locale against labelled past trends. The volume gates (≥ 200 searches and ≥ 100
-distinct users in 5 minutes) mean one bot cannot manufacture a trend. The overlay keeps ~10,000 trending queries per
-locale, i.e. ~$10{,}000 \times 20 = 200{,}000$ prefix entries, a few MB pushed each minute.
-Freshness budget: 10 s watermark + up to 60 s window + ≤ 60 s publish ≈ 2 minutes worst case.
+**$z \ge 10$** **and** it clears volume gates. Why 10 and not the textbook 3–4: ~8M distinct queries
+are tested every 5 minutes, so even a pure-Poisson world would push hundreds of them over $z = 4$ by
+chance in every window. The normal curve says
+$8 \times 10^{6} \times 3.2 \times 10^{-5} \approx 250$; small counts have a longer tail, and with
+the average of 2.2 searches per query and window it is ~750, three times that. Real counts are burstier still
+(their variance is larger than their mean); at 10 chance crossings vanish while news (127 above)
+clears easily. Tune it per locale against labelled past trends. The volume gates (≥ 200 searches and
+≥ 100 distinct users in 5 minutes) mean one bot cannot manufacture a trend. The overlay keeps
+~10,000 trending queries per locale, i.e. about $10{,}000 \times 20 = 200{,}000$ prefix entries, a
+few MB pushed each minute. Freshness budget: 10 s watermark + up to 60 s window + ≤ 60 s publish ≈ 2
+minutes worst case.
 
 **Exact counts or sketches?** ~8M distinct queries per 5 minutes × 64 B ≈ 0.5 GB of keyed
 state across the job: count exactly. Count-Min plus a heap or Space-Saving
-([`probabilistic/cms.py`](../probabilistic/cms.py),
-[`probabilistic/heavy_hitters.py`](../probabilistic/heavy_hitters.py)) earn their place when
+([`probabilistic/cms.hpp`](../probabilistic/cms.hpp),
+[`probabilistic/heavy_hitters.hpp`](../probabilistic/heavy_hitters.hpp)) earn their place when
 dimensions multiply (per city × hour × device) or one process must watch the whole stream.
 
 Both sources score in the same unit (expected searches per hour), so the server merges them
@@ -295,7 +302,7 @@ by taking the best 10 of the union.
 |---|---|---|---|---|
 | **Full replica per server** | Every server holds every locale | No fan-out or routing | RAM grows with corpus | Index ≤ ~30% of RAM (now) |
 | Shard by prefix range | `a–c`, `d–f`, ... | A typing session stays on one shard | `s` vastly outweighs `x`; split hot ranges | Rarely |
-| Shard by hash of full prefix | Consistent hashing ([`partitioning/hashing.py`](../partitioning/hashing.py)) | Even load, any size | Prefix-table layout; each keystroke hits a different shard | Corpus beyond one server |
+| Shard by hash of full prefix | Consistent hashing ([`partitioning/hashing.hpp`](../partitioning/hashing.hpp)) | Even load, any size | Prefix-table layout; each keystroke hits a different shard | Corpus beyond one server |
 | Commercial CDN | Cache `(locale, prefix)` at the edge | Latency for distant users | Per-request pricing (below) | Only without regional presence |
 | **Client cache + client-side personalization** | Browser caches per prefix, merges own history | Free; keeps responses global | Device storage, sync | Always |
 
@@ -303,16 +310,18 @@ by taking the best 10 of the union.
 response:
 
 ```math
-\text{own server: } \frac{\$0.77/\text{h}}{30{,}000 \cdot 3{,}600 \text{ req}} \approx \$7 \times 10^{-9}/\text{req} \qquad \text{CDN: } \frac{\$0.01}{10{,}000 \text{ req}} = \$10^{-6}/\text{req}
+\text{own fleet: } \frac{\$24{,}200/\text{month}}{9.1 \times 10^{11} \text{ req/month}} \approx \$2.7 \times 10^{-8}/\text{req} \qquad \text{CDN: } \frac{\$0.01}{10{,}000 \text{ req}} = \$10^{-6}/\text{req}
 ```
 
-(Approximate list prices: \$0.77/hour for a 16-vCPU, 64 GB instance on demand; ~\$0.01 per
-10,000 HTTPS requests at a commercial CDN in the US/EU.) Serving a 500-byte in-memory answer
-yourself is ~140x cheaper per request; for ~900B requests a month that is ~\$900k vs ~\$24k.
+(Approximate list prices: \$0.77/hour for a 16-vCPU, 64 GB instance on demand, so 43 servers cost
+\$24,200 a month; ~\$0.01 per 10,000 HTTPS requests at a commercial CDN in the US/EU.) Serving a
+500-byte in-memory answer yourself is ~38x cheaper per request: for ~900B requests a month that is
+~\$900k vs ~\$24k. (A server that is busy all day would be ~140x cheaper, but the fleet is sized for
+the peak and for losing a region, so on average it uses only 27% of its 30,000 req/s.)
 Companies that own edge points of presence run the suggest service there; everyone else
 serves from regions and lets the browser cache.
 
-**Hot prefixes are a non-problem.** In [`caching/hot_keys.py`](../caching/hot_keys.py) the
+**Hot prefixes are a non-problem.** In [`caching/hot_keys.hpp`](../caching/hot_keys.hpp) the
 hottest key drives its shard to 3x the mean. With full replication every server answers every
 prefix, so ten million people typing the same three letters after a news event spread across
 the fleet. Stay replicated as long as you can.
@@ -337,7 +346,7 @@ A snapshot is a global config push: a corrupt one shows every user garbage withi
    lists in one post-order pass, serialize to flat arrays (offsets, not pointers; mmap-able).
 2. **Validate:** golden prefixes return plausible non-empty lists; node count and size within
    ±5% of the last version; zero blocklist hits in any cached list; sampled prefixes match a
-   brute-force top-k from the counts table (the property [`search_geo/search_check.py`](../search_geo/search_check.py) tests).
+   brute-force top-k from the counts table (the property [`search_geo/search_check.cpp`](../search_geo/search_check.cpp) tests).
 3. **Publish** with a checksum in the manifest; servers verify after download (end-to-end
    integrity, [`blob_storage`](../blob_storage/)).
 4. **Roll out** to 2% canary servers for 10 minutes comparing acceptance rate, empty-response
@@ -358,7 +367,7 @@ Aho–Corasick automaton and checks every outgoing suggestion; updates are pushe
 | 10x corpus | 190 GB per replica | Hash-sharded prefix table or sorted array + range-max (6.3) |
 | Many more locales | Build time | Parallel per-locale builds; small locales share pools |
 | Seconds-level freshness | Minute overlay | 10 s panes in the stream job; base stays hourly |
-| Typo tolerance | `sytem` finds nothing | On thin results, expand the prefix within edit distance 1 (Levenshtein automaton over the tree), ranked lower |
+| Typo tolerance | `sytem` finds nothing | On thin results, expand the prefix within edit distance 1, that is one letter inserted, deleted or replaced (Levenshtein automaton over the tree), ranked lower |
 | Generative suggestions | Unseen long-tail queries | A small language model for the tail only, under a strict latency budget and the same safety filter |
 
 **Multi-region:** events flow to the region that builds each locale (EU locales in the EU if
@@ -397,7 +406,7 @@ The rule: **stale beats empty, and empty beats wrong.**
 
 | SLI | SLO / alert |
 |---|---|
-| Server p99 latency | < 15 ms; multi-window burn-rate alerts ([`observability`](../observability/)) |
+| Server p99 latency | < 15 ms; multi-window burn-rate alerts (errors now ÷ errors the SLO allows, [`observability`](../observability/)) |
 | End-to-end p95 (real-user monitoring) | < 100 ms per region |
 | Success (non-error, non-empty where the last hour had results) | 99.99% |
 | Base snapshot age | < 2 h; page at 3 h |
@@ -406,7 +415,8 @@ The rule: **stale beats empty, and empty beats wrong.**
 | Blocked suggestions served | 0; any is an incident |
 
 Quality is monitored like an SLO: **acceptance rate**, **keystrokes saved per search** and
-mean reciprocal rank of the accepted suggestion gate every snapshot and ranking launch.
+mean reciprocal rank of the accepted suggestion (1 for the first place, 1/2 for the second, 0 if none
+is accepted; one of each averages 0.5) gate every snapshot and ranking launch.
 
 ## 11. Cost
 
@@ -656,7 +666,7 @@ Serving is ~70% and scales with requests, so the levers are **requests per searc
   Transducers in Lucene* (2010):** the FST alternative for entity completion.
 - **Metwally, Agrawal and El Abbadi, *Efficient Computation of Frequent and Top-k Elements in
   Data Streams* (ICDT 2005):** Space-Saving, implemented in
-  [`probabilistic/heavy_hitters.py`](../probabilistic/heavy_hitters.py).
+  [`probabilistic/heavy_hitters.hpp`](../probabilistic/heavy_hitters.hpp).
 
 Related designs: [22-search-engine.md](22-search-engine.md),
 [18-ad-click-aggregator.md](18-ad-click-aggregator.md) (the same windowed counting at billing

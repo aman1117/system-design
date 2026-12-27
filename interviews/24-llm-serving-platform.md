@@ -54,6 +54,9 @@ a separate capacity class.) *Latency targets?* (TTFT and TPOT, per tier.)
 | Data handling | Zero-retention option; residency (EU traffic stays in EU) | Enterprise contracts |
 | Rollout safety | New model versions canaried; rollback in minutes | Model changes are the riskiest deploys |
 
+**Reading the targets:** p95 < 1 s means that 95 of every 100 requests get their first token in less
+than 1 s. 99.9% allows 1 failed request in 1,000.
+
 **Out of scope:** training, the inference kernels themselves, retrieval/tools orchestration
 (mention), the chat UI.
 
@@ -73,9 +76,11 @@ history + message), average output 400 tokens; peak/average = 3.
 (80 layers, 8 KV heads, head dim 128, as LLaMA-2-70B), FP8 weights (70 GB), fp16 KV cache. A
 **replica** = 4 × H100 SXM (80 GB HBM3 each, 3.35 TB/s each) with tensor parallelism 4.
 
-- KV per token: 2 × 80 × 8 × 128 × 2 B = **327,680 B ≈ 0.33 MB** (the formula from the
-  [ML repo serving module](https://github.com/aman1117/ml/tree/main/serving), section 2). One
-  2,200-token conversation = **0.72 GB** of KV.
+- KV per token: 2 (key and value) × 80 layers × 8 KV heads × 128 numbers per head × 2 bytes per
+  number = **327,680 bytes ≈ 0.33 MB** (the formula from the
+  [ML repo serving module](https://github.com/aman1117/ml/tree/main/serving), section 2). While it
+  runs, a conversation holds 2,200 tokens on average (the 2,000 of the prompt, plus half of the 400
+  that the answer grows to) = **0.72 GB** of KV.
 - HBM per replica: 320 GB − 70 GB weights − ~30 GB activations/fragmentation = **220 GB of KV** =
   220 GB ÷ 327,680 B ≈ **670k tokens** ≈ 300 concurrent 2,200-token sequences.
 
@@ -92,18 +97,23 @@ t_{\text{step}}(B) \approx \frac{70\ \text{GB} + B \times 0.72\ \text{GB}}{0.55 
 | 128 | 162 GB | 22 ms | 5,800 | \$0.48 |
 | 256 | 254 GB | 34.5 ms | 7,400 | \$0.37 |
 
-(At $B = 256$ the matmuls are 2 × 70 × 10⁹ × 256 ≈ 36 TFLOP per step, ~11 ms at 40% of FP8
-peak: still memory-bound. The \$10/replica-hour is an assumed \$2.50 per H100-hour.) **Bigger
-batches are cheaper per token but slower per user**: you choose the largest batch whose TPOT
-meets the tier's SLO. Planning point: $B = 128$, ~1,450 output tokens/s per GPU.
+(Each weight takes part in one multiplication and one addition per token, so at $B = 256$ the
+matmuls are 2 × 70 × 10⁹ × 256 ≈ 36 TFLOP per step, ~11 ms at 40% of FP8 peak. A step takes the
+longer of the two times, here 34.5 ms for memory against 11 ms for arithmetic: still memory-bound.
+The \$10/replica-hour is an assumed \$2.50 per H100-hour.) **Bigger batches are cheaper per token
+but slower per user**: you choose the largest batch whose TPOT meets the tier's SLO. Planning point:
+$B = 128$, ~1,450 output tokens/s per GPU.
 
 **Prefill is compute-bound:** 2 × 70 × 10⁹ = 140 GFLOP per token; at 40% of the H100's 1,979 dense
-FP8 TFLOP/s ≈ 790 TFLOP/s → **5,650 tokens/s per GPU**, 22,600 per replica. (NVIDIA's headline
-3,958 FP8 TFLOP/s assumes 2:4 structured sparsity; dense inference gets half.) A 2,000-token
-uncached prompt on an idle replica: 2,000 ÷ 22,600 ≈ **90 ms** of TTFT. The 140 GFLOP ignores
-attention, which adds $4 \cdot L \cdot d_{\text{model}} \cdot i$ FLOP for the token at position $i$
-($L = 80$, $d_{\text{model}} = 8{,}192$): ~2.6 GFLOP at an average position of 1,000 (2%), but
-~157 GFLOP at an average position of 60,000, i.e. a 120k-token prompt costs **twice** per token.
+FP8 TFLOP/s ≈ 790 TFLOP/s → **5,650 tokens/s per GPU**, 22,600 per replica. (NVIDIA's headline 3,958
+FP8 TFLOP/s assumes 2:4 structured sparsity; dense inference gets half.) A 2,000-token uncached
+prompt on an idle replica: 2,000 ÷ 22,600 ≈ **90 ms** of TTFT. The 140 GFLOP ignores attention. In
+each of the $L$ layers, the token at position $i$ is compared with the $i$ tokens before it
+($2 \cdot d_{\text{model}} \cdot i$ FLOP) and mixes their values ($2 \cdot d_{\text{model}} \cdot i$
+more). So attention adds $4 \cdot L \cdot d_{\text{model}} \cdot i$ FLOP ($L = 80$,
+$d_{\text{model}} = 8{,}192$): ~2.6 GFLOP at an average position of 1,000 (2%), but ~157 GFLOP at an
+average position of 60,000, i.e. a 120k-token prompt costs **twice** per token. (The average
+position is half the prompt length $n$, so the attention of a whole prompt grows like $n^2$.)
 
 **Fleet size: a range, because prefill and decode share the GPU.**
 
@@ -123,8 +133,8 @@ attention, which adds $4 \cdot L \cdot d_{\text{model}} \cdot i$ FLOP for the to
   inside the range (section 6.1).
 - Average: 11.6k req/s needs ~3,250–5,200 GPUs busy → **average fleet utilization ≈ 23%** at
   either end of the range.
-- Concurrent streams (Little's law): 35k req/s × (0.5 s TTFT + 400 × 25 ms) ≈ 35k × 10.5 s ≈
-  **370k open SSE streams** at peak.
+- Concurrent streams (Little's law: number open = arrivals per second × seconds each one stays
+  open): 35k req/s × (0.5 s TTFT + 400 × 25 ms) ≈ 35k × 10.5 s ≈ **370k open SSE streams** at peak.
 
 **So what**
 
@@ -322,7 +332,7 @@ Disaggregate once a dedicated prefill pool would run hot; the KV transfer (0.72 
 400 Gbit/s ≈ 15 ms over one NIC, ~4 ms striped over the four GPUs' NICs) fits a TTFT budget.
 The 70% target covers N+2 replicas per pool, a 5% rollout
 wave and 1-minute bursts; forecast with growth and seasonality ([`principal`](../principal/)
-`capacity.py`), because GPUs take months to procure.
+`capacity.hpp`), because GPUs take months to procure.
 
 ### 6.2 Routing: KV-cache-aware and prefix-aware load balancing
 
@@ -333,15 +343,15 @@ that still holds that KV (in HBM or host DRAM), only the new tokens need prefill
 |---|---|---|---|---|
 | Round robin / random | Uniform spray | Simple | ~0 prefix hits beyond the shared system prompt | Stateless small models |
 | Least outstanding work | Pick the replica with fewest queued prefill tokens and lowest KV utilization | Best load balance, tail latency | Ignores cache locality | Fallback |
-| Consistent hash on `conversation_id` with bounded load | Sticky by conversation; spill to next replica past $(1+\varepsilon)$ × average | Locality without a global index; bounded hot spots | Coarse; new conversations with shared prefixes do not benefit | Simple, robust default |
+| Consistent hash on `conversation_id` with bounded load | Sticky by conversation; spill to next replica past $(1+\varepsilon)$ × average (with $\varepsilon = 0.25$, no replica gets more than 1.25 times the average load) | Locality without a global index; bounded hot spots | Coarse; new conversations with shared prefixes do not benefit | Simple, robust default |
 | Prefix-aware scoring | Router keeps block hash → replicas (reported by engines); score = cached tokens × w − load penalty | Captures shared system prompts, documents, few-shot prefixes | Index staleness; herding on a popular prefix | Large fleets with long shared prefixes |
 
 **Choice:** prefix-aware scoring with a bounded-load guard, falling back to bounded-load consistent
 hashing on `conversation_id` when the index is stale ([`networking`](../networking/) section 9,
-`lb.py` `BoundedLoadHash`). Prompts are hashed in 16-token blocks, chained (each block hash
+`lb.hpp` `BoundedLoadHash`). Prompts are hashed in 16-token blocks, chained (each block hash
 includes its predecessor, so a block hash identifies the whole prefix); engines report hashes of
 blocks they hold. The load penalty uses queued prefill tokens and KV utilization, because
-"least connections" lies when requests differ 100x in size (`lb_sim.py` shows least-outstanding
+"least connections" lies when requests differ 100x in size (`lb_sim.hpp` shows least-outstanding
 beating round robin with one slow server).
 
 **What it is worth.** With 2,000-token prompts, going from a 10% to a 50% prefix-hit rate cuts
@@ -359,21 +369,21 @@ holds 2 of the 8 KV heads, so each pulls its quarter of the KV over its own PCIe
 
 **Herding.** A viral system prompt makes every request prefer the same replica. The bounded-load
 spill handles it, and hot prefixes get replicated (the hot-key replication of
-[`caching`](../caching/) `hot_keys.py`). Prefix caches are **per org** (the org ID seeds the
+[`caching`](../caching/) `hot_keys.hpp`). Prefix caches are **per org** (the org ID seeds the
 block hash): sharing cached prefixes across tenants creates a timing side channel.
 
 ### 6.3 Admission control, rate limits and fairness
 
 GPUs are the scarcest resource you own; a queue that grows past the TTFT SLO is pure waste
 (users abandon, retry, and double the load: the metastable spiral of
-[`reliability`](../reliability/) section 7, `metastable.py`).
+[`reliability`](../reliability/) section 7, `metastable.hpp`).
 
 The layers: per-org **TPM and RPM token buckets** (debit `prompt_tokens + max_tokens`, refund the
 unused part at completion, since output length is unknown at admission); **priority classes**
 (reserved > paid > free > batch, separate queues per model); **deadline-aware shedding** (predict
 queue wait as queued tokens ÷ cluster token rate, return 429 with `Retry-After` if predicted TTFT
 exceeds the SLO); **preemption** of the lowest-priority sequence when KV runs out; **reserved
-replicas** whose idle time is lent to batch; SDK retries with jittered backoff (`resilience.py`).
+replicas** whose idle time is lent to batch; SDK retries with jittered backoff (`resilience.hpp`).
 The genuine design choice is where the token buckets live, at 35k admissions/s across regions:
 
 | Option | How it works | Pros | Cons | When |
@@ -382,7 +392,7 @@ The genuine design choice is where the token buckets live, at 35k admissions/s a
 | Static split | Each region gets limit ÷ regions | No coordination | Wastes quota when traffic is uneven | Fixed regional contracts |
 | Local buckets + periodic sync | Each region enforces locally and exchanges consumption every ~1 s | No cross-region call, adapts to skew | Bounded overshoot during sync intervals | **Default** |
 
-**Choice:** local + sync, the variant measured by `reliability/rate_limiters.py`
+**Choice:** local + sync, the variant measured by `reliability/rate_limiters.hpp`
 `simulate_distributed`. Between syncs each region is blind to what the others admitted, so the
 overshoot in one limit window is about the demand arriving in one sync interval $S$: admitted ≈
 min(demand, limit + demand × $S$) per window. Against a per-second limit a 1 s sync is useless
@@ -494,13 +504,16 @@ which broke DNS-based service discovery for the data plane (OpenAI status page p
 | Goodput | ≥ 95% of requests meet both TTFT and TPOT |
 | Billing reconciliation gap | < 0.01% per day |
 
+- **Goodput is stricter than the two p95 rows.** They may miss different requests, 5% + 5%, so
+  together they only guarantee that 90% meet both. To guarantee 95%, aim for about 97.5% on each.
 - **Measure at the right point:** TTFT from request receipt to first byte flushed (includes
   queueing), plus SDK telemetry to catch buffering proxies; bucket by prompt length and tier.
 - **Engine and GPU metrics:** batch size, KV utilization, prefix hit rate, preemptions/s, queued
   prefill tokens, step time; HBM bandwidth, MFU, ECC/XID errors. Everything per model version
   (canary dashboards compare versions side by side).
-- **Burn-rate alerts** on TTFT and success SLOs ([`observability`](../observability/) section 12),
-  percentiles merged from sketches (`sketches.py`); cost dashboards in \$ per million tokens.
+- **Burn-rate alerts** (error rate ÷ allowed error rate) on TTFT and success SLOs
+  ([`observability`](../observability/) section 12), percentiles merged from sketches
+  (`sketches.hpp`); cost dashboards in \$ per million tokens.
 
 ---
 
@@ -605,10 +618,12 @@ and speculative decoding**, which help most at low batch, far below the compute 
 3. Where does speculative decoding help in a platform?
    <details><summary>Answer</summary>
 
-   At low batch sizes (latency tiers, reserved deployments, long outputs), where decode is far
-   below the compute roof, so verifying several drafted tokens costs about one step: typical 2–3x
-   lower TPOT. At high batch the GPU becomes compute-bound and the gain shrinks; acceptance rate
-   varies by content (code and structured output accept more). Enable it per pool, not globally.
+   At low batch sizes (latency tiers, reserved deployments, long outputs), where decode is far below
+   the compute roof, so verifying several drafted tokens costs about one step: typical 2–3x lower
+   TPOT. If each guess is right with chance $a$, $k$ guesses give $1 + a + a^2 + \cdots + a^k$
+   tokens per step on average: 2.8 for $a = 0.7$ and $k = 4$. At high batch the GPU becomes
+   compute-bound and the gain shrinks; acceptance rate varies by content (code and structured output
+   accept more). Enable it per pool, not globally.
 
    </details>
 
@@ -627,7 +642,7 @@ and speculative decoding**, which help most at low batch, far below the compute 
 
    TPM/RPM buckets at admission; per-tenant fair queuing inside the priority class (weighted by
    tier); reserved capacity for contracts; shuffle sharding of tenants onto replica subsets so a
-   pathological workload hits few replicas ([`reliability`](../reliability/) `shuffle_sharding.py`).
+   pathological workload hits few replicas ([`reliability`](../reliability/) `shuffle_sharding.hpp`).
 
    </details>
 

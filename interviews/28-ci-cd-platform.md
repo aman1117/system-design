@@ -2,7 +2,7 @@
 
 > **Asked at:** GitHub/Microsoft, GitLab, Google, Meta, Uber, Stripe, Databricks, Atlassian, CircleCI-like companies · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`messaging`](../messaging/), [`architecture`](../architecture/), [`blob_storage`](../blob_storage/), [`consensus`](../consensus/) (leases and fencing), [`reliability`](../reliability/), [`networking`](../networking/), [`observability`](../observability/), [`estimation`](../estimation/)
-> **Prerequisite reading:** [`messaging`](../messaging/) sections 3 and 12 (visibility timeouts, outbox), [`consensus`](../consensus/) `lock.py` (leases with fencing tokens), [`architecture`](../architecture/) sections 7 and 10 (durable workflows, cells), [`blob_storage`](../blob_storage/) section 8 (content addressing)
+> **Prerequisite reading:** [`messaging`](../messaging/) sections 3 and 12 (visibility timeouts, outbox), [`consensus`](../consensus/) `lock.hpp` (leases with fencing tokens), [`architecture`](../architecture/) sections 7 and 10 (durable workflows, cells), [`blob_storage`](../blob_storage/) section 8 (content addressing)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -55,6 +55,9 @@ another tenant's code, secrets or cache.) *Fairness?* (Small repos and huge mono
 | Control plane availability | 99.95%; running jobs continue if the UI is down | Execution must degrade gracefully |
 | Retention | Logs and artifacts 90 days (configurable) | Debugging and audit |
 
+**Reading the targets:** p95 < 30 s, p50 < 5 s means that 95 of every 100 jobs start within 30 s and
+half of them within 5 s. 99.95% availability allows about 22 minutes of failure in 30 days.
+
 **Out of scope:** the build tools themselves (compilers, Bazel internals), code review, the
 container registry, a marketplace of actions (mention supply-chain risk).
 
@@ -69,8 +72,8 @@ weekday working-hours peak 3x average.
 **Jobs and concurrency**
 
 - Jobs: 20M × 4 = **80M jobs/day** ÷ 86,400 = **926 job starts/s**; peak 3x ≈ **2,800/s**.
-- Concurrent jobs (Little's law, $L = \lambda W$): 926 × 360 s = **333k** average; 2,800 × 360 ≈
-  **1.0M** at peak.
+- Concurrent jobs (Little's law, $L = \lambda W$: number running = starts per second × seconds each
+  one runs): 926 × 360 s = **333k** average; 2,800 × 360 ≈ **1.0M** at peak.
 - Hosted VMs: 80% → 267k average, 800k peak; × 2 vCPU = **530k vCPUs average, 1.6M at peak**.
 - Job-minutes: 80M × 6 = 480M minutes/day: compute is the bill.
 
@@ -289,17 +292,17 @@ two runners at once with both reporting results.
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Push to a chosen runner | Scheduler opens a connection to a runner and sends the job | Central placement decisions | Needs inbound access to runners (impossible for self-hosted behind NAT); must track runner liveness | Internal fleets only |
-| Runner pulls from a queue (visibility timeout) | Runner receives a message, deletes it on completion | Simple, SQS-like ([`messaging`](../messaging/) `work_queue.py`) | Duplicate execution after a timeout; job semantics live in the queue | Stateless tasks |
+| Runner pulls from a queue (visibility timeout) | Runner receives a message, deletes it on completion | Simple, SQS-like ([`messaging`](../messaging/) `work_queue.hpp`) | Duplicate execution after a timeout; job semantics live in the queue | Stateless tasks |
 | Runner long-polls a dispatcher; DB lease with fencing token | Acquire = conditional update `queued → in_progress` with lease expiry and token; heartbeats extend it | Works through NAT; exactly one current holder; stale holders rejected | Lease tuning; the DB is on the hot path | **Default** |
 
 **Choice:** long-poll acquire with a lease and a fencing token (the `LockService` of
-[`consensus`](../consensus/) `lock.py`). The acquire is one conditional update:
+[`consensus`](../consensus/) `lock.hpp`). The acquire is one conditional update:
 `UPDATE jobs SET status='in_progress', runner_id=?, lease_id=?, fencing_token=fencing_token+1,
 lease_expires_at=now()+120s WHERE job_id=? AND status='queued'`. Heartbeats every 30 s extend
 the lease; a reaper re-queues jobs whose lease expired (attempt + 1). A runner that was paused
 (GC, network partition) and comes back presents an old token: `complete` returns `409
 lease_lost`, the result is discarded, and the runner kills its job. Without fencing, the check
-in `lock.py` shows exactly this lost-update interleaving.
+in `lock.hpp` shows exactly this lost-update interleaving.
 
 **Semantics you must state:** CI jobs are *at-least-once* (a re-queued test job may have partially
 run); that is fine for builds and tests. **Deploy jobs are never auto-retried** after they
@@ -317,7 +320,7 @@ A monorepo that fans out 2,000 jobs on every push shares the fleet with a millio
 |---|---|---|---|---|
 | Global FIFO | One queue per label set | Simple | One tenant's burst delays everyone | Single-tenant |
 | Per-org concurrency caps | Max N running jobs per org by plan | Bounds any tenant's share | Idle capacity unused when others are quiet | Always, as a backstop |
-| Fair share (deficit round robin over orgs) | Dispatcher picks the next org by deficit; weights by plan | Small tenants wait little even under bursts | Per-org state in the dispatcher | **Default within caps** |
+| Fair share (deficit round robin over orgs) | In every round each org gets the same credit (times the weight of its plan), pays for its jobs with it and keeps what is left (the "deficit") | Small tenants wait little even under bursts | Per-org state in the dispatcher | **Default within caps** |
 | Priority lanes | Deploys and re-runs ahead of PR builds | Protects critical paths | Starvation of low lanes without aging | For CD and urgent re-runs |
 
 **Choice:** caps + weighted fair share + a small priority lane for deployments, with aging. Large
@@ -331,7 +334,7 @@ peak stock all month at an assumed \$0.04/vCPU-hour: 100k × 2 vCPU × \$0.04 ×
 **\$5.8M/month** vs ~\$0.3M.
 Fragmentation multiplies it: every distinct (image, size, arch, region) pool needs its own stock,
 so offer few runner images and let jobs install the rest from cache. Forecast pools per hour of
-week (the weekday-morning ramp is predictable, [`principal`](../principal/) `capacity.py`), and
+week (the weekday-morning ramp is predictable, [`principal`](../principal/) `capacity.hpp`), and
 **jitter cron**: spread `0 * * * *` across the hour by hashing the repo ID (GitHub's own
 documentation warns that scheduled workflows at the top of the hour can be delayed under load).
 
@@ -519,13 +522,17 @@ default PR builds to 30 days.
 - **Do not build** your own VMM, build tool or package registry; do build dispatch, fairness,
   isolation policy and the trust chain (tokens, OIDC, provenance), because that is the product.
 - **Warm-pool depth is a newsvendor decision priced in engineer time.** Price both errors over the
-  same unit, one 45 s replenishment cycle. Underage: a job that misses the pool makes someone wait
-  a 45 s boot, ~\$1.25 at \$100/hour of engineer time. Overage: one VM idle for that cycle costs
-  \$0.08/hour × 45/3,600 h ≈ **\$0.001**. The critical ratio $1.25 / (1.25 + 0.001) \approx 0.999$
-  says to stock for roughly the **99.9th percentile** of arrivals per cycle, not the average or a
-  "comfortable" 94%: idle capacity is about 1,000x cheaper than a blocked developer. That is why
-  the cost lever is faster boots (a shorter cycle shrinks both the stock and the variance it must
-  cover), not a thinner pool.
+  same unit, one 45 s replenishment cycle. Underage: a job that misses the pool makes someone wait a
+  45 s boot, ~\$1.25 at \$100/hour of engineer time. Overage: one VM idle for that cycle costs
+  \$0.08/hour × 45/3,600 h ≈ **\$0.001**. Add a VM as long as (chance that it is needed) × \$1.25 is
+  more than (chance that it is not) × \$0.001. The two are equal when it is needed about 0.1% of the
+  time. So the critical ratio $1.25 / (1.25 + 0.001) \approx 0.999$ says to stock for roughly the
+  **99.9th percentile** of arrivals per cycle, not the average or a "comfortable" 94%: idle capacity
+  is about 1,000x cheaper than a blocked developer. If jobs arrived independently, that would be
+  only 1% above the average: $100{,}800 + 3.1 \times \sqrt{100{,}800} \approx 101{,}800$ VMs. Real
+  arrivals come in bursts (one push can start 2,000 jobs), so read the percentile from measured
+  arrivals; the bursts decide the safety stock. That is why the cost lever is faster boots (a
+  shorter cycle shrinks both the stock and the variance it must cover), not a thinner pool.
 
 ---
 
@@ -681,7 +688,7 @@ default PR builds to 30 days.
    7, and the [`job scheduler`](19-job-scheduler.md) for timers), and only the short steps (push a
    wave, run a smoke test) borrow a runner. Every wave step carries a deployment id that targets
    check, so a retried step is idempotent and a zombie cannot roll a region back to an older
-   version. Automated rollback reads SLO burn rates per region
+   version. Automated rollback reads SLO burn rates (error rate ÷ allowed error rate) per region
    ([`observability`](../observability/)), and because the control plane now gates every production
    change, its 99.95% target and single-region design from section 7 must be revisited.
 
@@ -695,11 +702,12 @@ default PR builds to 30 days.
    × 0.5 h keeps 500 PRs in flight, so the decision that flips is the unit of CI: a PR is tested on
    top of the *predicted* future `main` that includes the PRs ahead of it (the merge queue of
    section 7). Speculation is expensive: at a 5% PR failure rate, the chance that 20 PRs ahead all
-   pass is $0.95^{20} \approx 36\%$, so deep chains mostly waste compute, the dominant cost line of
-   section 11. Partition the queue by the build graph, so PRs touching disjoint targets never wait
-   for each other (Uber's SubmitQueue conflict analysis), batch the rest and bisect failures in
-   parallel rather than serially, and make content-addressed caching and test selection mandatory,
-   because each speculative build repeats mostly identical work.
+   pass is $0.95^{20} = 0.36$, or 36% (if they fail independently of each other), so deep chains
+   mostly waste compute, the dominant cost line of section 11. Partition the queue by the build
+   graph, so PRs touching disjoint targets never wait for each other (Uber's SubmitQueue conflict
+   analysis), batch the rest and bisect failures in parallel rather than serially, and make
+   content-addressed caching and test selection mandatory, because each speculative build repeats
+   mostly identical work.
 
    </details>
 
@@ -725,7 +733,7 @@ default PR builds to 30 days.
   (CVE-2025-30066, March 2025); SolarWinds SUNBURST build-system compromise (2020). **SLSA**
   (Supply-chain Levels for Software Artifacts) framework, Google and OpenSSF, 2021.
 - **Leases and fencing**: Kleppmann, *How to do distributed locking* (2016), the scenario
-  [`consensus`](../consensus/) `lock.py` reproduces.
+  [`consensus`](../consensus/) `lock.hpp` reproduces.
 
 Related designs: [`19-job-scheduler.md`](19-job-scheduler.md) (cron and job dispatch at scale),
 [`15-distributed-message-queue.md`](15-distributed-message-queue.md) (the event log),

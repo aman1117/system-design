@@ -2,7 +2,7 @@
 
 > **Asked at:** Google, Meta, Microsoft (Azure), AWS, Databricks, Uber, Netflix, Stripe and other infrastructure-platform teams, AI labs running GPU fleets, Kubernetes and cloud-platform vendors · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`consensus`](../consensus/), [`reliability`](../reliability/), [`architecture`](../architecture/), [`principal`](../principal/), [`estimation`](../estimation/), [`observability`](../observability/), [`partitioning`](../partitioning/), [`security`](../security/)
-> **Prerequisite reading:** [`consensus`](../consensus/) sections 5–9 (Raft and linearizable reads), 12 (etcd) and 13 (leases and fencing tokens) with [`consensus/raft.py`](../consensus/raft.py) and [`consensus/lock.py`](../consensus/lock.py); [`reliability`](../reliability/) sections 6, 8 and 14 (admission control, token buckets, cells and static stability); [`architecture`](../architecture/) section 10 with [`architecture/cells.py`](../architecture/cells.py); [`principal`](../principal/) sections 10–11 with [`principal/capacity.py`](../principal/capacity.py); [`estimation`](../estimation/) section 7 (why pooling servers wins); [`31-ml-training-platform.md`](31-ml-training-platform.md) for the GPU-only version of this problem.
+> **Prerequisite reading:** [`consensus`](../consensus/) sections 5–9 (Raft and linearizable reads), 12 (etcd) and 13 (leases and fencing tokens) with [`consensus/raft.hpp`](../consensus/raft.hpp) and [`consensus/lock.hpp`](../consensus/lock.hpp); [`reliability`](../reliability/) sections 6, 8 and 14 (admission control, token buckets, cells and static stability); [`architecture`](../architecture/) section 10 with [`architecture/cells.hpp`](../architecture/cells.hpp); [`principal`](../principal/) sections 10–11 with [`principal/capacity.hpp`](../principal/capacity.hpp); [`estimation`](../estimation/) section 7 (why pooling servers wins); [`31-ml-training-platform.md`](31-ml-training-platform.md) for the GPU-only version of this problem.
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -97,7 +97,8 @@ large services and small batch tasks lands well below it): 10,256 × 25 ≈ **25
 cell**, of which ~100,000 belong to ~10,000 long-running service jobs and ~156,000 to ~3,000 batch
 jobs of ~50 tasks each.
 
-**Placement rate.** Batch tasks live ~20 min on average: 156,000 ÷ 1,200 s = **130 starts/s**.
+**Placement rate.** Batch tasks live ~20 min on average, so by Little's law read backwards (starts per
+second = tasks running ÷ lifetime) 156,000 ÷ 1,200 s = **130 starts/s**.
 Services redeploy about daily: 100,000 ÷ 86,400 ≈ 1.2/s. Rescheduling after failures and drains adds
 ~0.1/s (below). Total ≈ **131 placements/s ≈ 7,900/min** average; at 3x peak, **~400/s ≈ 24,000/min**.
 For scale, the Borg paper reports several cells with arrival rates above 10,000 tasks per minute. A
@@ -216,7 +217,7 @@ Errors: `QUOTA_EXCEEDED` (admission: the account lacks quota at that band; Borg 
 immediately at submission, it does not queue them), `INFEASIBLE` (no machine in the cell can ever
 satisfy the hard constraints: tell the user now rather than leave the job pending forever),
 `CONFLICT` (stale `generation` on update), `RATE_LIMITED` (per-client token bucket on the API, see
-[`reliability/rate_limiters.py`](../reliability/rate_limiters.py) `TokenBucket`).
+[`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp) `TokenBucket`).
 
 **Gang jobs** add `"gang": { "min_member": 512, "topology": { "domain": "pod", "count": 1 },
 "timeout_s": 600 }`: place at least 512 tasks inside one topology domain or none at all.
@@ -237,7 +238,7 @@ on its own assignments (Kubernetes style). Polling lets the control plane own th
 and avoids reconnect storms after an outage; watches give lower latency. Either way, an agent reports
 its **full** state each time and the link layer forwards only differences to the master. Every
 assignment carries an `assignment_epoch` the agent echoes back, so a stale instruction from a
-deposed master is rejected ([`consensus/lock.py`](../consensus/lock.py), fencing tokens).
+deposed master is rejected ([`consensus/lock.hpp`](../consensus/lock.hpp), fencing tokens).
 
 **Auth.** mTLS for agents and controllers; per-account RBAC on jobs; admission policies that reject
 privileged specs (host networking, host paths) outside allow-listed accounts (section 9).
@@ -309,7 +310,7 @@ flowchart LR
 
 - **Cell router.** Picks a cell for a new job (quota, capacity, data locality, user preference) and
   never splits a job across cells, which is Borg's rule too: cells are independent so that operator
-  errors and failures do not propagate. [`architecture/cells.py`](../architecture/cells.py)
+  errors and failures do not propagate. [`architecture/cells.hpp`](../architecture/cells.hpp)
   (`CellRouter`) is the same idea for tenants.
 - **API servers.** Stateless; authenticate, validate, apply admission (quota at the requested band,
   policy), write to the store, and serve watches. They are the only writers to the store.
@@ -394,8 +395,9 @@ Scoring is where the money is, because the failure mode is **stranding**: resour
 used because another dimension on the same machine is full.
 
 **A stranding example** (capacity 64 vCPU / 256 GiB). Machine A has (40 vCPU, 40 GiB) free, machine
-B (10 vCPU, 160 GiB). A CPU-heavy task asks for (8 vCPU, 8 GiB). Normalize free resources by capacity:
-A = (0.625, 0.156), B = (0.156, 0.625). "Best fit on CPU" picks B, leaving (2 vCPU, 152 GiB): 152 GiB
+B (10 vCPU, 160 GiB). A CPU-heavy task asks for (8 vCPU, 8 GiB). Normalize free resources by capacity, as
+(CPU share, memory share): A = (40/64, 40/256) = (0.625, 0.156), B = (0.156, 0.625). "Best fit on CPU"
+picks B, leaving (2 vCPU, 152 GiB): 152 GiB
 that almost no task can use with 2 cores. A score that minimizes the gap between normalized free
 dimensions picks A: A goes from gap 0.469 to (0.500, 0.125), gap 0.375; B would go to (0.031, 0.594),
 gap 0.563. Same task, same total utilization, very different future.
@@ -404,7 +406,7 @@ gap 0.563. Same task, same total utilization, very different future.
 |---|---|---|---|---|
 | Worst fit / spread (E-PVM; Kubernetes `LeastAllocated`, the default) | Prefer the least-loaded machine | Headroom for load spikes; fewer noisy neighbours | Fragments the cell; large tasks cannot find a machine | Latency-sensitive services, small clusters |
 | Best fit / pack (`MostAllocated`) | Prefer the fullest machine that fits | Leaves empty machines for large tasks; enables scale-down | Punishes mis-estimated requests; bursty tasks collide | Batch, autoscaled cloud clusters |
-| Alignment (Tetris, SIGCOMM 2014) | Score = dot product of task demand and machine free vector | Matches shapes, reduces stranding | Needs normalization and weights per dimension | Mixed CPU-heavy and memory-heavy workloads |
+| Alignment (Tetris, SIGCOMM 2014) | Score = dot product of task demand and machine free vector (CPU × CPU + memory × memory). The task above is (0.125, 0.031): A scores 0.083, B 0.039 | Matches shapes, reduces stranding | Needs normalization and weights per dimension | Mixed CPU-heavy and memory-heavy workloads |
 | Hybrid stranding-aware (Borg) | Minimize stranded resources plus preemption cost, package locality, failure-domain spread, priority mix | Borg reports ~3–5% better packing efficiency than best fit | Many weights to tune; needs a simulator | **Default for shared cells** |
 | Global optimization (Quincy, Firmament: min-cost flow) | Solve placement for many tasks at once | Near-optimal; handles locality and fairness in one model | Solver latency and complexity; Firmament showed it can be sub-second at scale | Batch-heavy clusters where data locality dominates |
 
@@ -462,7 +464,8 @@ skips rolling-update steps that would exceed it. *Involuntary* disruptions (mach
 budgeted, which is why spreading across machines, racks and power domains is part of scoring.
 
 **Drain math.** 14 drains/hour, ~25 tasks each. A 200-task service with `max_unavailable: 5`
-spread one task per machine is touched by about 14 × 200 ÷ 10,256 ≈ 0.27 drains/hour: never close to
+spread one task per machine is touched by about 14 × 200 ÷ 10,256 ≈ 0.27 drains/hour (each drain hits one of
+10,256 machines, and 200 of them run a task of ours): never close to
 its budget. A 3-replica quorum service with `max_unavailable: 1` serializes the drains of its three
 machines and wants its **leader last** (Twine's TaskControl API exists for exactly this: an application
 can ask Twine to restart ZooKeeper followers first and the leader last). **Budget deadlock:** a budget
@@ -482,7 +485,7 @@ control**, not scheduling: jobs without quota are rejected at submission. Produc
 limited to the cell's real capacity, so admitted prod work always fits; lower-priority quota can be
 oversold, and every user has unlimited quota at priority zero (which is often hard to use because the
 cell is oversubscribed). Higher-priority quota costs more. This ties the scheduler to capacity planning:
-quota sold is the forecast that [`principal/capacity.py`](../principal/capacity.py) (`plan`,
+quota sold is the forecast that [`principal/capacity.hpp`](../principal/capacity.hpp) (`plan`,
 `procurement`) turns into machines.
 
 **Fair share with several resources.** With one resource, max-min fairness is obvious. With CPU and
@@ -491,13 +494,15 @@ equalizes each user's **dominant share**: the largest fraction of any one resour
 
 The paper's example: 9 CPUs and 18 GB; user A's tasks need ⟨1 CPU, 4 GB⟩ (each task is 1/9 of CPU,
 2/9 of memory: memory-dominant); user B's need ⟨3 CPU, 1 GB⟩ (1/3 of CPU, 1/18 of memory:
-CPU-dominant). DRF solves
+CPU-dominant). With $x$ tasks of A and $y$ tasks of B, DRF makes both numbers as large as the two capacities
+allow while the dominant shares stay equal:
 
 ```math
 \max (x, y) \;\text{ s.t. }\; x + 3y \le 9,\;\; 4x + y \le 18,\;\; \tfrac{2x}{9} = \tfrac{y}{3}
 ```
 
-giving $x = 3$, $y = 2$: A gets ⟨3 CPU, 12 GB⟩, B gets ⟨6 CPU, 2 GB⟩, both with dominant share
+Equal shares mean $y = 2x/3$. CPU then allows $x + 2x \le 9$, memory up to $x = 3.9$, so CPU runs out first at
+$x = 3$, $y = 2$: A gets ⟨3 CPU, 12 GB⟩, B gets ⟨6 CPU, 2 GB⟩, both with dominant share
 2/3. Online, DRF is **progressive filling**: launch the next task of the user with the lowest
 dominant share that still fits.
 
@@ -509,6 +514,10 @@ dominant share that still fits.
 | Asset fairness | Equalize the sum of shares across resources | Intuitive | The DRF paper proves it violates sharing incentive and bottleneck fairness | Avoid |
 | CEEI (market) | Equal budgets, market-clearing prices | Economists' favourite | Not strategy-proof, violates population monotonicity (DRF paper) | Avoid for online scheduling |
 | **Quota at admission + weighted DRF among accounts** | Quota bounds admission per band; DRF (weights = quota) orders pending work; idle quota is lent as preemptible capacity | Sharing incentive, strategy-proof, envy-free, Pareto efficient (DRF's four properties) | DRF is not resource-monotonic: adding capacity can lower someone's share; needs preemption to reclaim lent capacity | **Default** |
+
+In plain words: nobody is worse off than with a fixed 1/n slice of the cluster (sharing incentive), lying
+about your needs does not pay (strategy-proof), nobody would swap shares with somebody else (envy-free), and
+nobody can get more unless somebody gets less (Pareto efficient).
 
 Strategy-proofness matters more than it looks: the DRF authors report anecdotal evidence from cloud
 operators that users try to game allocations, and a policy where inflating your request gets you more
@@ -535,11 +544,14 @@ $t_{\text{task}} = 5$ ms based on Google's production scheduler. A 1,000-task se
 0.1 + 1,000 × 0.005 = **5.1 s**. If such jobs arrive at 0.2/s, the scheduler is busy 0.2 × 5.1 = 102% of
 the time: the queue grows without bound and every 10-task batch job (0.15 s of work) waits behind it.
 The scheduler's **busyness** (arrival rate × decision time) is the number to watch, exactly like
-utilization in an M/M/1 queue ([`estimation`](../estimation/) section 6).
+utilization in an M/M/1 queue ([`estimation`](../estimation/) section 6): the average time in the system
+grows as 1/(1 − busyness), so at 90% it is already 10 decision times.
 
 **The cost of optimism.** With per-machine version numbers, a placement conflicts if another
 scheduler committed to the same machine during your decision window. With $r$ = 400 placements/s by
-others, a decision window $t$ = 1 s and $N$ = 10,256 machines:
+others, a decision window $t$ = 1 s and $N$ = 10,256 machines, each of the $rt$ = 400 other placements hits
+your machine with chance $1/N$. At least one does with chance $1 - (1 - 1/N)^{rt}$, which for small values is
+about $rt/N$:
 
 ```math
 P(\text{conflict per task}) \approx \frac{r\,t}{N} = \frac{400 \times 1}{10{,}256} \approx 3.9\%
@@ -550,8 +562,10 @@ all non-conflicting placements, retry the rest: the default) from **all-or-nothi
 (needed for gangs). For an all-or-nothing gang of 1,000 tasks on distinct machines:
 
 ```math
-P(\text{gang commits}) \approx (1 - 0.039)^{1000} \approx e^{-39.8} \approx 0
+P(\text{gang commits}) \approx (1 - 0.039)^{1000} \approx e^{-0.039 \times 1000} = e^{-39} \approx 0
 ```
+
+(For small $p$, $(1 - p)^n \approx e^{-pn}$: 0.9¹⁰ = 0.35 and $e^{-1}$ = 0.37.)
 
 Even with **fine-grained conflict detection** (conflict only if the machine no longer *fits*, say
 30% of the time it was touched): $(1 - 0.012)^{1000} \approx e^{-12}$, still essentially never. Omega
@@ -623,7 +637,7 @@ is the intent. Rescheduling 75,000 tasks onto the remaining zones would overload
 services, two copies for a while are harmless. For **singletons** (a shard primary, a cron leader),
 the replacement must not act until the old instance's lease has expired, and resources must reject
 the old instance's writes by **fencing token** (`assignment_epoch`), exactly the scenario
-[`consensus/lock.py`](../consensus/lock.py) reproduces with a GC pause.
+[`consensus/lock.hpp`](../consensus/lock.hpp) reproduces with a GC pause.
 
 **Static stability.** Borg's key design feature: already-running tasks keep running when the
 Borgmaster or a task's Borglet goes down. The control plane is needed to *change* the world, never to
@@ -643,12 +657,12 @@ discovery, which depended on the control plane, took the data plane down with it
 | 1x (10k machines, 256k tasks per cell) | Scheduler CPU on bursts; Kubernetes' tested envelope | Equivalence classes, sampling, score caching; Borg-style store or 2–3 Kubernetes clusters per cell |
 | 10x tasks per cell (short batch, ~1,300 placements/s) | One scheduler thread per decision path; store writes ~6,500/s | Parallel schedulers with incremental optimistic commits; batch placement in bulk transactions; move task-completion churn to a batch-specific fast path (Sparrow-style sampling for sub-minute tasks) |
 | 10x machines per region (100k–500k) | One consensus group per region; human operations per cell | More cells, not bigger ones; or a sharded regional control plane (Twine shards schedulers by entitlement and moves jobs across clusters) |
-| 100x (millions of machines, many regions) | Global quota consistency; capacity planning by hand | Global quota service with per-cell leases of quota; automated cell turn-up; capacity forecasting from quota sales ([`principal/capacity.py`](../principal/capacity.py) `fit_growth`, `procurement`) |
+| 100x (millions of machines, many regions) | Global quota consistency; capacity planning by hand | Global quota service with per-cell leases of quota; automated cell turn-up; capacity forecasting from quota sales ([`principal/capacity.hpp`](../principal/capacity.hpp) `fit_growth`, `procurement`) |
 
 **How big should a cell be?** Bigger pools pack better: the Borg paper shows that splitting cells into
 smaller ones needs more machines, the same reason M/M/c beats c separate M/M/1 queues
 ([`estimation`](../estimation/) section 7). Smaller cells limit the blast radius of a bad control-plane
-push or a store corruption ([`architecture/cells.py`](../architecture/cells.py) `expected_blast`). Pick
+push or a store corruption ([`architecture/cells.hpp`](../architecture/cells.hpp) `expected_blast`). Pick
 the largest size that (a) one consensus group and one scheduler can hold with 3x headroom (section 2),
 (b) maps to a physical failure domain (one building or cluster), and (c) you are willing to lose for an
 hour. That is why ~10k machines keeps reappearing.
@@ -693,7 +707,7 @@ why reclamation and overcommit matter more there.
 | Gang reservation never fills | Reservation age | Timeout and release; backfill rules; split huge gangs into blocks | Gang waits; cell not deadlocked |
 | Memory overcommit goes wrong (reclaimed memory needed back) | OOM rate by appclass | Kill or throttle non-prod first, never prod (Borg's rule); reduce reclamation aggressiveness | Some batch tasks restart |
 | Thundering herd after an outage (all agents reconnect, all tasks pull images) | Agent connection and registry request rates | Master polls agents at its own pace; jittered reconnects; image/package pre-staging | Slower recovery, not a second outage |
-| Bad config pushed to all cells | Canary cell health | Cell-by-cell rollout with bake time ([`architecture/cells.py`](../architecture/cells.py)) | One cell, not the region |
+| Bad config pushed to all cells | Canary cell health | Cell-by-cell rollout with bake time ([`architecture/cells.hpp`](../architecture/cells.hpp)) | One cell, not the region |
 
 ---
 
@@ -770,8 +784,8 @@ together, then packing.
 
 1. **Co-locate prod and batch.** Borg estimates segregated cells would need 20–30% more machines in the
    median cell: \$1.8–2.7M/month avoided.
-2. **Right-size requests** (vertical autoscaling). Usage $U$ with relative slack $s$ needs a limit
-   $U/(1-s)$: $1/(1-0.46) = 1.85U$ versus $1/(1-0.23) = 1.30U$, i.e. 30% less reserved for the same
+2. **Right-size requests** (vertical autoscaling). The relative slack is $s$ = (limit − usage) ÷ limit, so
+   usage $U$ needs a limit $U/(1-s)$: $1/(1-0.46) = 1.85U$ versus $1/(1-0.23) = 1.30U$, i.e. 30% less reserved for the same
    usage. If services reserve 60% of the cell (6,000 machines), that frees ~1,800 machines ≈
    **\$1.6M/month**.
 3. **Reclaim the remaining slack for batch.** Borg runs about 20% of its workload in reclaimed resources
@@ -1093,11 +1107,11 @@ over-request disappears; bill by usage, and every team asks for the maximum.
   ([`../case_studies/postmortems.md`](../case_studies/postmortems.md) incident 9); OpenAI, *API, ChatGPT
   & Sora Facing Issues* postmortem, December 2024 (telemetry service overwhelmed Kubernetes API servers;
   DNS-based discovery coupled the data plane to the control plane).
-- **In this repo:** Raft in [`consensus/raft.py`](../consensus/raft.py); leases and fencing tokens in
-  [`consensus/lock.py`](../consensus/lock.py); token buckets in
-  [`reliability/rate_limiters.py`](../reliability/rate_limiters.py); shuffle sharding in
-  [`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py); cells and blast radius in
-  [`architecture/cells.py`](../architecture/cells.py); fleet sizing, spares and procurement in
-  [`principal/capacity.py`](../principal/capacity.py); M/M/c pooling in
-  [`estimation/queue_sim.py`](../estimation/queue_sim.py) (`erlang_c`). The Borg row in
-  [`../papers/README.md`](../papers/README.md) asks you to add cell compaction to `capacity.py`.
+- **In this repo:** Raft in [`consensus/raft.hpp`](../consensus/raft.hpp); leases and fencing tokens in
+  [`consensus/lock.hpp`](../consensus/lock.hpp); token buckets in
+  [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp); shuffle sharding in
+  [`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp); cells and blast radius in
+  [`architecture/cells.hpp`](../architecture/cells.hpp); fleet sizing, spares and procurement in
+  [`principal/capacity.hpp`](../principal/capacity.hpp); M/M/c pooling in
+  [`estimation/queue_sim.hpp`](../estimation/queue_sim.hpp) (`erlang_c`). The Borg row in
+  [`../papers/README.md`](../papers/README.md) asks you to add cell compaction to `capacity.hpp`.

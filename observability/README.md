@@ -976,7 +976,7 @@ $\mu_N$. So the noise of $\hat R$ is the noise of the average of $Y - R N$, divi
 is the **delta method** (Deng, Knoblich and Lu, KDD 2018):
 
 ```math
-\operatorname{var}(\hat R) \approx \frac{\operatorname{var}(Y - R N)}{n\,\mu_N^2} = \frac{\sigma_Y^2 - 2R\,\sigma_{YN} + R^2\sigma_N^2}{n\,\mu_N^2}
+\mathrm{var}(\hat R) \approx \frac{\mathrm{var}(Y - R N)}{n\,\mu_N^2} = \frac{\sigma_Y^2 - 2R\,\sigma_{YN} + R^2\sigma_N^2}{n\,\mu_N^2}
 ```
 
 where $\sigma_Y^2$ and $\sigma_N^2$ are the variances of $Y$ and $N$ between users and $\sigma_{YN}$
@@ -1089,9 +1089,9 @@ before the experiment, $Y$ during it, $\rho$ their correlation):
 ```math
 Y_{\text{cuped}} = Y - \theta (X - \bar{X}),
 \qquad
-\theta = \frac{\operatorname{cov}(X, Y)}{\operatorname{var}(X)},
+\theta = \frac{\mathrm{cov}(X, Y)}{\mathrm{var}(X)},
 \qquad
-\operatorname{var}(\bar{Y}_{\text{cuped}}) = \operatorname{var}(\bar{Y}) \, (1 - \rho^2)
+\mathrm{var}(\bar{Y}_{\text{cuped}}) = \mathrm{var}(\bar{Y}) \, (1 - \rho^2)
 ```
 
 Because $X$ is measured before assignment, $\bar{X}$ is the same in expectation in both arms and
@@ -1574,8 +1574,8 @@ Answer each one out loud in under two minutes, then open the answer.
     $0.02 \times 720 / 1 = 14.4$, $0.05 \times 720 / 6 = 6$, $0.10 \times 720 / 72 = 1$. At 99.9%:
     error ratios 1.44%, 0.6%, 0.1%. At 14.4x the budget lasts 50 hours.
 
-    **Follow-up:** The SLO period is 28 days, not 30. Recompute the fast-burn rate. — $B = 0.02
-    \times 672 / 1 = 13.44$. The table is a function of the period and of the budget fraction
+    **Follow-up:** The SLO period is 28 days, not 30. Recompute the fast-burn rate. —
+    $B = 0.02 \times 672 / 1 = 13.44$. The table is a function of the period and of the budget fraction
     you accept per window: derive it, do not copy it.
 
     </details>
@@ -1677,8 +1677,8 @@ Answer each one out loud in under two minutes, then open the answer.
 
     Each look is another chance for noise to cross 1.96; looks are correlated but not identical, so
     the chances add up: 8.3% at 2 looks, 14.2% at 5, 24.8% at 20 (exact, grid recursion; 25.5% in
-    4,000 simulated A/A tests). Options: a fixed horizon from a power calculation ($n \approx
-    16\sigma^2/\delta^2$ per arm), group-sequential boundaries (Pocock: 2.413 at each of 5 looks;
+    4,000 simulated A/A tests). Options: a fixed horizon from a power calculation
+    ($n \approx 16\sigma^2/\delta^2$ per arm), group-sequential boundaries (Pocock: 2.413 at each of 5 looks;
     O'Brien-Fleming: 4.56 down to 2.04), or always-valid p-values (mSPRT) when people will watch
     continuously.
 
@@ -1692,7 +1692,7 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     Replace $Y$ by $Y - \theta(X - \bar{X})$ with $X$ the same metric before the experiment and
-    $\theta = \operatorname{cov}(X,Y)/\operatorname{var}(X)$ pooled over arms. Unbiased because $X$
+    $\theta = \mathrm{cov}(X,Y)/\mathrm{var}(X)$ pooled over arms. Unbiased because $X$
     predates assignment; the variance falls to $1 - \rho^2$ of its old value (measured 0.50 vs 0.51 at $\rho = 0.7$), so
     201 users per arm give the power of 393. Bing reported ~50% on queries per user, under 5% on
     revenue per user. It fails with low correlation, for users without history, and catastrophically

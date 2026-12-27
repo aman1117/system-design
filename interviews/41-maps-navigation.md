@@ -2,7 +2,7 @@
 
 > **Asked at:** Google (Maps), Apple (Maps), Microsoft (Bing Maps), Uber, Lyft, Amazon (logistics), Meta, TomTom, HERE, Mapbox · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** core: [`search_geo`](../search_geo/) (cells, quadtree = tile pyramid, Z-order and Hilbert ids), [`stream_processing`](../stream_processing/) (event-time windows for segment speeds), [`networking`](../networking/) (CDN, origin shield), [`caching`](../caching/) (hit-ratio math, TTLs); also: [`partitioning`](../partitioning/) (graph and geo partitions), [`blob_storage`](../blob_storage/) (tile archives, small-file problem), [`reliability`](../reliability/) (degraded modes, shedding), [`security`](../security/) (location privacy, abuse), [`observability`](../observability/) (SLOs), [`estimation`](../estimation/), [`architecture`](../architecture/) (cells, releases)
-> **Prerequisite reading:** [`search_geo`](../search_geo/) sections 11–13 with [`space_curves.py`](../search_geo/space_curves.py); [`stream_processing`](../stream_processing/) sections 7–9 with [`stream.py`](../stream_processing/stream.py); [`networking`](../networking/) section 12 with [`cdn.py`](../networking/cdn.py); [`caching`](../caching/) sections 1, 4 and 7; [`blob_storage`](../blob_storage/) section 12.
+> **Prerequisite reading:** [`search_geo`](../search_geo/) sections 11–13 with [`space_curves.hpp`](../search_geo/space_curves.hpp); [`stream_processing`](../stream_processing/) sections 7–9 with [`stream.hpp`](../stream_processing/stream.hpp); [`networking`](../networking/) section 12 with [`cdn.hpp`](../networking/cdn.hpp); [`caching`](../caching/) sections 1, 4 and 7; [`blob_storage`](../blob_storage/) section 12.
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -82,10 +82,10 @@ leaves the route about once per 10 minutes:
 \frac{5.2\text{M}}{60\text{ s}} = 86.8\text{k refreshes/s}, \qquad \frac{5.2\text{M}}{600\text{ s}} = 8.7\text{k reroutes/s} \quad\Rightarrow\quad \approx 113\text{k route computations/s at peak}
 ```
 
-**Probes.** $5.2\text{M} \times 1.15 \approx 6$M points/s peak; 32 B per point (delta-encoded time,
-lat, lng, speed, heading, accuracy) = **192 MB/s ≈ 1.5 Gb/s**. Uploads: $5.2\text{M} / 10\text{ s}
-\approx 520$k requests/s plus background contributors ≈ **600k/s peak**. Per day:
-$1.74\text{M} \times 1.15 \times 86{,}400 \approx 173$B points × 32 B = **5.5 TB/day**.
+**Probes.** 5.2M × 1.15 ≈ 6M points/s peak; 32 B per point (delta-encoded time,
+lat, lng, speed, heading, accuracy) = **192 MB/s ≈ 1.5 Gb/s** (× 8 bits per byte). Uploads: 5.2M ÷ 10 s
+≈ 520k requests/s plus background contributors ≈ **600k/s peak**. Per day:
+1.74M × 1.15 × 86,400 ≈ 173B points × 32 B = **5.5 TB/day**.
 
 **Road graph** (assumption; CRP's 2013 OpenStreetMap instances already had 163M vertices for North
 America and 189M for the "Old World", section 15): a routable world graph of ~500M vertices and
@@ -96,7 +96,7 @@ America and 189M for the "Old World", section 15): a routable world graph of ~50
 | Arcs | 1.1B × 12 B (head, cost, packed class/flags) | 13 GB |
 | Vertices | 500M × 12 B (coordinates, first-arc offset) | 6 GB |
 | Arc geometry for drawing routes | shape points, delta-encoded | ~20 GB |
-| CRP overlay topology, all levels | paper: 2.9 GiB North America + 3.4 GiB Old World | ~6 GB |
+| CRP overlay topology, all levels | paper: 2.9 GiB North America + 3.4 GiB Old World (1 GiB = 1.07 GB) | ~7 GB |
 | One metric (cell matrices) | paper: ~200 MiB per continent | ~0.4 GB per metric |
 | **Per routing replica** | | **~45 GB of RAM** |
 
@@ -105,15 +105,16 @@ America and 189M for the "Old World", section 15): a routable world graph of ~50
 of 672 quarter-hour bins (7 days × 96) at 1 B each would be $1.1\text{B} \times 672 = 740$ GB;
 clustering profiles into ~10k shapes (2 B id + 1 B scale per arc) makes it **3.3 GB**.
 
-**Tiles.** $500\text{M} \times 4 \times 40 = 80$B requests/day; half are served from the device
+**Tiles.** 500M × 4 × 40 = 80B requests/day; half are served from the device
 cache, so 40B reach the CDN = 463k/s average, **1.39M/s peak**. At ~20 KB per vector tile:
 $40\text{B} \times 20\text{ KB} = 800$ TB/day = **74 Gb/s average, ~220 Gb/s peak, 24 PB/month**.
-The pyramid: zoom $z$ has $4^z$ tiles, so z0–14 is $(4^{15} - 1)/3 = 358$M tiles (mostly empty
-ocean), and a planet vector tile set is on the order of 100 GB.
+The pyramid: zoom $z$ has $4^z$ tiles, so z0–14 is a geometric series with sum $(4^{15} - 1)/3$ = 358M tiles
+(mostly empty ocean; check it on z0–2: 1 + 4 + 16 = 21 = (64 − 1)/3), and a planet vector tile set is on
+the order of 100 GB.
 
 **Machines.** Routing at ~8 ms of CPU per directions request (query, path unpacking, 3
-alternatives, ETA model) and ~3 ms per refresh: $17.4\text{k} \times 8 + 86.8\text{k} \times 3 +
-8.7\text{k} \times 8 \approx 470$ busy vCPUs, ~940 at 50% utilization, ≈ 30 servers of 32 vCPU /
+alternatives, ETA model) and ~3 ms per refresh: 17.4k × 8 + 86.8k × 3 + 8.7k × 8 ≈ 470k ms of work per
+second = 470 busy vCPUs, ~940 at 50% utilization, ≈ 30 servers of 32 vCPU /
 256 GB, ×1.5 to survive a zone ≈ **45–60 servers worldwide**. Dijkstra instead (2.5 s per
 continental query, section 6.1): $113\text{k/s} \times 2.5\text{ s} = 283{,}000$ busy cores.
 
@@ -174,7 +175,7 @@ immutable, CDN-cached objects.
 
 **Platform APIs** (developers): a one-to-many / many-to-many matrix endpoint for fleets
 ([`12-ride-hailing.md`](12-ride-hailing.md)), per-key quotas with token buckets
-([`rate_limiters.py`](../reliability/rate_limiters.py)), `429` with `Retry-After`. Errors: `404
+([`rate_limiters.hpp`](../reliability/rate_limiters.hpp)), `429` with `Retry-After`. Errors: `404
 NO_ROUTE` (island, closed area), `422` unroutable point (snapped more than 500 m from a road),
 `503` with a cached or straight-line fallback flag when degraded.
 
@@ -212,7 +213,9 @@ location referencing standards such as OpenLR).
 small-file problem of [`blob_storage`](../blob_storage/) section 12: store one archive per region
 with a directory index (the approach of single-file formats such as PMTiles) and let the tile origin
 serve byte ranges. Tile ids are quadkeys: the bits of $x$ and $y$ interleaved, one base-4 digit per
-zoom level, which is the Z-order curve of [`space_curves.py`](../search_geo/space_curves.py)
+zoom level (in binary $x$ = 2 is 10 and $y$ = 1 is 01, which gives the digits 1, 2: each is the $x$ bit + 2 ×
+the $y$ bit),
+which is the Z-order curve of [`space_curves.hpp`](../search_geo/space_curves.hpp)
 `z_index`; a tile's descendants share its prefix, so "every tile under this z6 tile" is one key
 range.
 
@@ -322,7 +325,7 @@ per random travel-time query (5.6 s with turn costs) on a 3.33 GHz Xeon (section
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | Dijkstra / bidirectional | Settle by distance from both ends | No preprocessing, any metric | Seconds per continental query | Tiny graphs, correctness reference |
-| A* / ALT | Lower bounds steer the search; ALT uses landmark distances and the triangle inequality | Simple preprocessing, metric-flexible | Straight-line bounds are weak for travel time (must assume top speed); ALT gives roughly an order of magnitude, not three | Local queries, as a component |
+| A* / ALT | Lower bounds steer the search; ALT uses landmark distances and the triangle inequality: from v to the target t it takes at least d(v, L) − d(t, L), for any landmark L | Simple preprocessing, metric-flexible | Straight-line bounds are weak for travel time (must assume top speed); ALT gives roughly an order of magnitude, not three | Local queries, as a component |
 | **Contraction hierarchies (CH)** | Order vertices by importance, contract them in order adding shortcuts; query = bidirectional search that only goes "up" | ~0.1–0.2 ms queries, a few hundred scans, small space | Re-contraction when the metric changes (minutes to tens of minutes); turn costs make preprocessing over 10x slower | Static metrics, on-device routing, many-to-many matrices |
 | **Customizable route planning (CRP / MLD)** | Multi-level partition (metric independent) + per-cell shortcut matrices (metric dependent, recomputed in ~1 s) | Any metric, turn costs nearly free, ~1.5–2 ms queries, 71 MiB per extra metric | Queries ~10x slower than CH on good metrics; a partitioner to run | **Live traffic, many profiles** |
 | Transit-node routing | Precompute distances between a few thousand "transit" vertices and each vertex's access nodes | Microsecond queries | Long preprocessing and large space; metric changes are painful | Static long-distance distance tables |
@@ -340,7 +343,8 @@ unpacked: ~0.2 ms more with a shortcut cache.
 **How CRP works in one paragraph.** Partition the graph into cells of at most $U_1$ vertices, group
 those into cells of $U_2$, and so on (the paper's default: five levels from $2^8$ to $2^{20}$
 vertices, plus a level-0 "phantom" level of 16 used only to speed up customization). For each cell,
-the boundary vertices form a small clique whose edge weights are the shortest paths *through that
+the boundary vertices form a small clique (every pair is joined; 6 border points make 15 pairs) whose
+edge weights are the shortest paths *through that
 cell*: computing those cliques is customization, and higher levels are built from the cliques below,
 so it is cheap. A query runs bidirectional Dijkstra that uses the original graph inside the source
 and target cells and the highest-level cliques everywhere else: ~3,000 scans instead of 9.4M.
@@ -387,7 +391,8 @@ time $t + h$, blend live and historical travel time with a weight that decays wi
 \hat{t}_{seg}(h) = w(h)\, t_{live} + \bigl(1 - w(h)\bigr)\, t_{profile}(\text{time of week at } t + h), \qquad w(h) = e^{-h/\tau},\ \tau \approx 20\text{–}30\text{ min}
 ```
 
-and choose among alternatives on that ETA. The linear pass along a path is microseconds; a full
+and choose among alternatives on that ETA ($w$ is the weight of live data: 37% of it is left after $\tau$
+minutes, 14% after $2\tau$). The linear pass along a path is microseconds; a full
 time-dependent search would be the expensive way to get nearly the same answer.
 
 ### 6.3 ETA from live probe data
@@ -399,7 +404,10 @@ hidden states are candidate road positions within tens of metres of each point; 
 probability falls off as a Gaussian of the GPS-to-road distance (they estimated a standard deviation
 of about 4 m from their data); the transition probability favours candidate pairs whose *route*
 distance matches the straight-line distance between the two fixes; Viterbi picks the most likely
-road sequence. For live traffic, run it with a **fixed lag** (commit a point once 3 later points have
+road sequence. Example: one point on a motorway trip lies 5 m from the frontage road and 6 m from the
+motorway. Alone, it snaps to the frontage road; but getting there and back would take a 400 m detour
+between fixes that are 30 m apart, so the transitions keep it on the motorway. For live traffic, run it
+with a **fixed lag** (commit a point once 3 later points have
 arrived): at 1 Hz that is 3 s of lag on top of the 10 s upload batch, so ~13 s of latency instead
 of waiting for the trip to end. Cost: ~5 candidates per point and short local route computations,
 ~50 µs per point → 6M points/s × 50 µs = **300 busy vCPUs** at peak.
@@ -407,8 +415,9 @@ Partition the `probes` topic by pseudonymous trip id so a trajectory stays on on
 
 **From traversals to segment speeds.** The matcher emits traversals (segment, entry time, exit
 time). The aggregator is exactly the event-time sliding window of
-[`stream.py`](../stream_processing/stream.py): 5-minute windows sliding every 60 s, per segment,
-watermark 60 s for batches delayed in tunnels; processing-time windows would miscount exactly when
+[`stream.hpp`](../stream_processing/stream.hpp): 5-minute windows sliding every 60 s, per segment,
+watermark 60 s (a window waits that long for batches delayed in tunnels); processing-time windows would
+miscount exactly when
 the network is bad ([`stream_processing`](../stream_processing/) sections 7–9). Two subtleties
 decide the quality:
 
@@ -424,6 +433,8 @@ decide the quality:
 \hat{t} = \frac{n\, \bar{t}_{live} + k\, t_{profile}}{n + k}, \qquad k \approx 3 \;\Rightarrow\; n = 1 \text{ gives } 25\% \text{ live},\ n = 12 \text{ gives } 80\%
 ```
 
+Here $n$ is the number of live samples and $k$ says how many live samples the historical profile is worth.
+
 Filter what is not traffic: a delivery van parked for 4 minutes, a pedestrian on the pavement, a bus
 in its own lane, the phone of someone at a red light whose window catches only the stop.
 
@@ -437,7 +448,8 @@ in a row far slower than the profile on a normally fast segment raise an inciden
 session behind a crash in the same traffic update herds them onto one detour. Say 300 sessions are
 queued behind it and half accept within 5 minutes: 1,800 vehicles/h land on an arterial already
 carrying 900 vehicles/h with a capacity of 1,500. The BPR volume-delay curve of transport planning,
-$t = t_0\,\bigl(1 + 0.15\,(v/c)^4\bigr)$, puts the arterial at $1 + 0.15 \times 1.8^4 \approx 2.6$
+$t = t_0 (1 + 0.15 (v/c)^4)$ with $v$ the flow in vehicles/h (not the speed), $c$ the capacity and $t_0$ the
+free-flow time, puts the arterial at $1 + 0.15 \times 1.8^4 \approx 2.6$
 times its free-flow time instead of $1.02$ times at $v/c = 0.6$, so a 10-minute detour becomes ~26
 minutes and the promised 240 s saving turns into a loss. Because the evidence is ~4 minutes old,
 the system sees that jam only after it has formed, while the motorway it emptied now looks fast:
@@ -491,17 +503,20 @@ four orders of magnitude and the hit ratio collapses. A vector tile set is one k
 40 languages are attributes inside the tile.
 
 **Hit-ratio math.** A metro of 2,500 km² at 40° latitude: a z14 tile is
-$40{,}075 / 2^{14} \times \cos 40° = 1.87$ km on a side (3.5 km²), so ~710 tiles at z14 and ~950 for
-z0–14. At ~50 KB per urban tile that is **50 MB per metro**: a PoP serving a region of a hundred
-metros holds its whole working set (~3–5 GB) in RAM. Cold misses are negligible: ~$10^5$ tiles per
+$40{,}075 / 2^{14} \times \cos 40^{\circ} = 1.87$ km on a side (the circle around the globe at 40° is
+$\cos 40^{\circ}$ = 0.77 times as long as the equator), so 3.5 km², ~710 tiles at z14 and ~950 for
+z0–14 (each lower zoom needs a quarter as many: 710 × (1 + 1/4 + 1/16 + …) = 710 × 4/3). At ~50 KB per
+urban tile that is **50 MB per metro**: a PoP serving a region of a hundred
+metros holds its whole working set (~3–5 GB) in RAM. Cold misses are negligible: ~10⁵ tiles per
 PoP per day against $463\text{k/s} / 200 \text{ PoPs} \times 86{,}400 \approx 2 \times 10^8$
 requests per PoP per day is 0.05%. The real misses are the **long tail**: a rural z14 tile viewed
-$\lambda$ times per TTL $T$ hits with probability $\lambda T / (1 + \lambda T)$
-(`ttl_hit_ratio` in [`cdn.py`](../networking/cdn.py)), 50% at one view per TTL. If 20% of requests
+$\lambda$ times per second with TTL $T$ hits with probability $\lambda T / (1 + \lambda T)$: one miss
+loads it, then $\lambda T$ hits follow until it expires
+(`ttl_hit_ratio` in [`cdn.hpp`](../networking/cdn.hpp)). That is 50% at one view per TTL. If 20% of requests
 fall on such tiles the edge hit ratio is ~90%; an origin shield sees the tail of all its PoPs
 combined and lifts the system ratio to ~98–99% ([`networking`](../networking/) section 12: a shield
-makes many PoPs look like one cache to the origin). Origin: $1.39\text{M} \times 1.5\% \approx
-21$k tile reads/s at peak, byte ranges from release archives.
+makes many PoPs look like one cache to the origin). Origin: 1.39M × 1.5% ≈ 21k tile reads/s at peak, byte
+ranges from release archives.
 
 **Updates without a stampede.** Options: (a) put the release in every tile URL: simple and
 immutable, but each daily release invalidates every edge at once and repays the cold misses
@@ -568,7 +583,7 @@ pattern of [`architecture`](../architecture/) section 10 applied to data rollout
 | CDN PoP outage | Edge health, anycast withdrawal | Traffic shifts to neighbouring PoPs; shield absorbs extra misses | Slightly slower tiles |
 | Tile origin overload after release | Shield miss rate | ETag revalidation (304s), request collapsing, `stale-if-error` | Stale tiles for minutes |
 | Navigation gateway crash (100k streams) | Connection drop | Jittered reconnect ([`networking`](../networking/) section 14); client keeps navigating on its stored route | Seconds without updates, no lost guidance |
-| Overload (event exits, holiday) | Latency burn | Shed better-route checks first, then alternatives, never basic directions ([`metastable.py`](../reliability/metastable.py) retry budgets) | Fewer reroute suggestions |
+| Overload (event exits, holiday) | Latency burn | Shed better-route checks first, then alternatives, never basic directions ([`metastable.hpp`](../reliability/metastable.hpp) retry budgets) | Fewer reroute suggestions |
 | Region down | Probes | Clients fail over to another region (whole graph everywhere); offline packs as last resort | Higher latency |
 
 The client is part of the reliability design: a navigating phone holds its route and can guide
@@ -606,7 +621,7 @@ without the server; the server only makes it better.
 | Realized vs predicted saving per accepted reroute | Realized ≥ ~70% of predicted, per corridor | Detects herding onto detours (6.3) |
 
 Dashboards per city, not global averages; burn-rate alerts with
-[`slo.py`](../observability/slo.py). Replay a sample of yesterday's trips against today's release
+[`slo.hpp`](../observability/slo.hpp). Replay a sample of yesterday's trips against today's release
 and model nightly: ETA regressions show up before users see them.
 
 ## 11. Cost
@@ -631,12 +646,13 @@ Routing servers are memory-optimized 32 vCPU / 256 GB at an assumed ~\$1,240/mon
 
 **CDN bytes are ~65% of the bill; routing is ~10%.** At the canonical \$0.05/GB the tile line alone
 would be \$1.2M. The levers, in order: tile bytes (generalization per zoom, dropping features users
-cannot see, better encodings), client caching (every 10 points of device hit ratio cut CDN bytes by
-a fifth at 50%), and CDN contracts or ISP-embedded caches. The cost you *avoided* is the routing
+cannot see, better encodings), client caching (10 more points of device hit ratio, 50% → 60%, cut CDN
+bytes by a fifth: 40 misses per 100 instead of 50), and CDN contracts or ISP-embedded caches. The cost you
+*avoided* is the routing
 counterfactual: 283,000 busy cores for Dijkstra ≈ 566k vCPUs at 50% utilization ≈
-$566{,}000 / 4 \times \$140 \approx$ **\$20M/month** for worse latency. Buying routing per call
-instead (an assumed \$1 per 1,000 requests, illustrative): $113\text{k/s} / 3 \text{ (average)}
-\times 2.6\text{M s/month} \approx 98$B calls ≈ \$98M/month, which is why every company with this
+566,000 ÷ 4 × \$140 ≈ **\$20M/month** for worse latency. Buying routing per call
+instead (an assumed \$1 per 1,000 requests, illustrative): 113k/s ÷ 3 (average) × 2.6M s/month ≈ 98B
+calls ≈ \$98M/month, which is why every company with this
 volume builds it.
 
 ## 12. What great looks like: senior vs staff vs principal
@@ -674,7 +690,7 @@ Principal-only insights:
 
 - Proposing Dijkstra or plain A* for continental routes without numbers.
 - Storing the road graph in a graph database and querying it per request.
-- "Precompute all-pairs shortest paths": $(5 \times 10^8)^2$ pairs is $2.5 \times 10^{17}$ entries.
+- "Precompute all-pairs shortest paths": (5 × 10⁸)² pairs is 2.5 × 10¹⁷ entries.
 - Updating traffic by re-running a preprocessing that takes minutes, or never saying how traffic
   enters the routing data structure.
 - Averaging spot speeds, ignoring sparse segments, ignoring map matching.
@@ -808,7 +824,7 @@ Principal-only insights:
     <details><summary>Answer</summary>
 
     The reroutes become the traffic. Hundreds of drivers accepting the same detour within minutes
-    push an arterial past capacity: on the BPR curve $t = t_0\,(1 + 0.15\,(v/c)^4)$, going from
+    push an arterial past capacity: on the BPR curve $t = t_0 (1 + 0.15 (v/c)^4)$, going from
     $v/c = 0.6$ to $1.8$ raises its travel time from 1.02x to ~2.6x free flow, so the promised
     saving becomes a loss. The probes that reveal it arrive ~4 minutes later, when the motorway now
     looks empty, and the next update sends everyone back: oscillation. Prevent it by counting the

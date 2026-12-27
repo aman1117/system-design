@@ -2,7 +2,7 @@
 
 > **Asked at:** exchanges and trading firms (Nasdaq, NYSE/ICE, CME, Coinbase, Jane Street, Citadel, Hudson River Trading), crypto exchanges, fintechs, and big tech as a "hard mode" design · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`consensus`](../consensus/) (replicated log, leases, fencing), [`messaging`](../messaging/) (sequenced logs, idempotent sessions), [`architecture`](../architecture/) (event sourcing, snapshots), [`reliability`](../reliability/) (rate limits, kill switches, static stability), [`estimation`](../estimation/) (latency numbers, queueing), [`networking`](../networking/) (multicast vs unicast fan-out)
-> **Prerequisite reading:** [`architecture/event_sourcing.py`](../architecture/event_sourcing.py) (replay and snapshots), [`consensus/raft.py`](../consensus/raft.py) and [`consensus/quorum_latency.py`](../consensus/quorum_latency.py), [`consensus/lock.py`](../consensus/lock.py) (fencing tokens), [`reliability/rate_limiters.py`](../reliability/rate_limiters.py)
+> **Prerequisite reading:** [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp) (replay and snapshots), [`consensus/raft.hpp`](../consensus/raft.hpp) and [`consensus/quorum_latency.hpp`](../consensus/quorum_latency.hpp), [`consensus/lock.hpp`](../consensus/lock.hpp) (fencing tokens), [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -52,6 +52,10 @@ and market-wide); deterministic replay for audit; send trades to clearing.
 | Durability | No acknowledged order or trade lost within the primary site; DR site may lag milliseconds |
 | Availability | Trading hours 99.99%+; failover within seconds; **halt rather than diverge** |
 | Auditability | Every input and output journaled with sequence numbers and timestamps |
+
+**Reading the targets:** p99 < 100 µs means that 99 of every 100 messages take less than 100 µs, and
+p99.99 < 1 ms that only 1 message in 10,000 takes longer than 1 ms. 99.99% of a 6.5-hour session
+leaves 2.3 seconds a day for all failures together.
 
 **Out of scope:** clearing and settlement, brokers' smart order routing, options pricing, the
 regulatory reporting pipeline itself.
@@ -132,7 +136,7 @@ struct NewOrder {          /* 48 bytes on the wire                     */
 - **Responses:** an ack (or reject with reason: risk limit, price collar, halted, unknown symbol),
   then fills as they happen.
 - **Throttles:** per-session message rate limits (token bucket,
-  [`reliability/rate_limiters.py`](../reliability/rate_limiters.py)); excess is rejected, never
+  [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)); excess is rejected, never
   queued (queueing adds latency to everyone).
 
 **Market data** (ITCH-like, UDP multicast, binary): `AddOrder(seq, order_ref, side, qty, symbol, price)`,
@@ -179,7 +183,7 @@ ClOrdID): 500 M x ~24 B ≈ 12 GB/day across all partitions, cleared at the star
 | Audit: why did order X fill at Y? | Replay the journal up to X's sequence | Minutes |
 
 Nothing on the left of this table touches a database. The trades store is fed asynchronously from
-the output journal, like a projection in [`architecture/event_sourcing.py`](../architecture/event_sourcing.py).
+the output journal, like a projection in [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp).
 
 ## 5. High-level design
 
@@ -227,7 +231,7 @@ flowchart LR
   take over.
 - **Output sequencer and publishers**: fills and book events in sequence order to gateways, the
   multicast feed, drop copies and post-trade.
-- **Control plane**: a small Raft group ([`consensus/raft.py`](../consensus/raft.py)) decides which
+- **Control plane**: a small Raft group ([`consensus/raft.hpp`](../consensus/raft.hpp)) decides which
   sequencer/engine is primary and issues epochs; it is never on the per-order path.
 
 **Critical path: a buy order that partially fills.**
@@ -266,32 +270,33 @@ trade that someone was told about.
 ### 6.1 The order book and the matching algorithm
 
 **Price-time priority:** a buy matches the lowest asks first; at one price, the earliest resting
-order (lowest sequence number) first. The core loop, in Python for readability (production is
-C++/Java/Rust with no allocation):
+order (lowest sequence number) first. The core loop, with the structures of section 4 (it allocates
+no memory):
 
-```python
-def match_buy(book, order):
-    while order.leaves > 0 and book.best_ask is not None and book.best_ask.price <= order.price:
-        level = book.best_ask
-        while order.leaves > 0 and level.head is not None:
-            resting = level.head
-            if order.stp_key and resting.stp_key == order.stp_key:   # self-trade prevention
-                if apply_stp(book, order, resting):    # mode on the order; True: incoming canceled
-                    break
-                continue                               # resting canceled or decremented
-            qty = min(order.leaves, resting.leaves)
-            emit_trade(price=level.price, qty=qty, buy=order, sell=resting)   # resting price
-            order.leaves -= qty
-            resting.leaves -= qty
-            level.total -= qty
-            if resting.leaves == 0:
-                level.pop_head()                       # O(1) unlink, remove from id map
-        if level.head is None:
-            book.remove_level(level)                   # advance best_ask
-    if order.leaves > 0 and order.tif == "DAY":
-        book.add(order)                                # rest at its price, tail of the FIFO
-    elif order.leaves > 0:
-        emit_cancel(order, reason="IOC remainder")
+```cpp
+void match_buy(Book& book, Order& order) {
+    while (order.leaves_qty > 0) {
+        PriceLevel* level = book.best_ask();  // nullptr when no sell order is left
+        if (!level || level->price_ticks > order.price_ticks) break;
+        while (order.leaves_qty > 0 && level->head) {
+            Order& resting = *level->head;  // the oldest order at this price
+            if (order.stp_key && resting.stp_key == order.stp_key) {  // self-trade prevention
+                apply_stp(book, order, resting);  // cancels or reduces one of them, or both
+                continue;                         // a canceled order has leaves_qty = 0
+            }
+            const uint32_t qty = std::min(order.leaves_qty, resting.leaves_qty);
+            emit_trade(level->price_ticks, qty, order, resting);  // at the resting price
+            order.leaves_qty -= qty;
+            resting.leaves_qty -= qty;
+            level->total_qty -= qty;
+            if (resting.leaves_qty == 0) book.pop_head(*level);  // O(1) unlink, out of the id map
+        }
+        if (!level->head) book.remove_level(*level);  // best_ask() moves to the next price
+    }
+    if (order.leaves_qty == 0) return;
+    if (order.tif == Tif::Day) book.add(order);  // rests at its price, last in the FIFO queue
+    else emit_cancel(order, "IOC remainder");
+}
 ```
 
 The invariant after every message in continuous trading: **the book is not crossed** (best bid <
@@ -302,14 +307,15 @@ resting orders.
 |---|---|---|---|---|---|
 | Balanced tree (red-black) of levels | O(log P) | O(1) with id map | O(1) with cached min/max | Pointer chasing | General purpose, wide price ranges |
 | Binary heap of orders | O(log n) | **O(n)** to find | O(1) | Good | Never: cancels dominate |
-| **Array indexed by price tick** around the reference price | O(1) | O(1) with id map | O(1) amortized scan to next non-empty | Contiguous, prefetch-friendly | **Liquid symbols within price bands** |
+| **Array indexed by price tick** around the reference price | O(1) | O(1) with id map | O(1) amortized scan to next non-empty (a long scan is rare: spread over all messages it costs a constant) | Contiguous, prefetch-friendly | **Liquid symbols within price bands** |
 | Array + tree for far-away prices | O(1) near, O(log P) far | O(1) | O(1) | Good | **Default** |
 
-**Choice:** a tick-indexed array covering the price band (collars make far-away prices rare), a
-tree for outliers, intrusive doubly-linked FIFOs per level, and a hash map from order id to node.
-Cancels must be O(1): in markets with heavy automated trading, the large majority of orders are
-canceled rather than executed. Integers in ticks everywhere: a floating-point price can differ in
-the last bit between two machines and break determinism.
+**Choice:** a tick-indexed array covering the price band (collars make far-away prices rare), a tree
+for outliers, intrusive doubly-linked FIFOs per level, and a hash map from order id to node. Cancels
+must be O(1): in markets with heavy automated trading, the large majority of orders are canceled
+rather than executed. Integers in ticks everywhere: floating-point results depend on the order of
+the additions ((0.1 + 0.2) + 0.3 and 0.1 + (0.2 + 0.3) differ in the last digit), so a
+floating-point price can differ in the last bit between two machines and break determinism.
 
 **Cancel/replace priority rule:** reducing quantity keeps time priority; increasing quantity or
 changing price loses it (cancel + new order at the tail). It must be in the spec because members'
@@ -344,7 +350,7 @@ standby make the same decision. Cost: one integer comparison per match step.
 - Every external input, including admin actions (halts, limit changes, new symbols), arrives as a
   sequenced message. A halt typed into one engine's console would fork the replicas.
 
-**Event sourcing** ([`architecture/event_sourcing.py`](../architecture/event_sourcing.py)): the input
+**Event sourcing** ([`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp)): the input
 journal is the event store, books are a fold over it. Snapshots bound recovery: with snapshots every
 5 minutes and an average of 21,400 msg/s, replay after a crash is 21,400 x 300 = 6.4 M messages, about
 **1–3 s** at 2–5 M msg/s. Even a full-day replay (500 M) is a few minutes. Snapshot without stopping
@@ -388,8 +394,10 @@ NIC.
 | **Total, gateway to gateway** | **~10–30 µs** |
 
 The queueing lesson from [`estimation`](../estimation/) applies: at 1 M msg/s and a 1 µs service
-time a matching thread is at 100% utilization and waits explode. Keep each engine's peak
-utilization under ~50–70% by partitioning hot symbols onto their own threads.
+time a matching thread is at 100% utilization and waits explode. With random arrivals the time in
+the system is the service time divided by $1 - \rho$, where $\rho$ is the utilization: 2x at 50%,
+3.3x at 70%, 10x at 90%. Keep each engine's peak utilization under ~50–70% by partitioning hot
+symbols onto their own threads.
 
 ### 6.4 Replication and failover without losing determinism
 
@@ -402,14 +410,15 @@ utilization under ~50–70% by partitioning hot symbols onto their own threads.
 | Cross-region synchronous | Quorum spans regions | Tens of ms (the [`consensus`](../consensus/) table: US east to Europe ~80 ms RTT) | Nothing | **Never on the trading path** |
 | Async replication to a DR site | Journal shipped continuously | 0 on the path | The last milliseconds | **DR** |
 
-The commit-latency formula from [`consensus/quorum_latency.py`](../consensus/quorum_latency.py)
-(RTT to the majority-th closest replica plus persistence) is why the quorum must be in one building:
-1.5 ms across three zones is already 100 times the whole budget.
+The commit-latency formula from [`consensus/quorum_latency.hpp`](../consensus/quorum_latency.hpp) (RTT
+to the majority-th closest replica, counting the leader itself as the closest, plus persistence) is
+why the quorum must be in one building: 1.5 ms across three zones is already 50 to 150 times the
+whole 10–30 µs budget.
 
 **Split brain is the real danger.** Two primaries assigning different orders to sequence 88,412,908
 would create two markets. The control plane (a Raft group) grants a primary **epoch**; every
 sequenced message carries it; standbys, gateways and publishers reject messages from an older epoch:
-the fencing token of [`consensus/lock.py`](../consensus/lock.py) applied to a stream. The failover:
+the fencing token of [`consensus/lock.hpp`](../consensus/lock.hpp) applied to a stream. The failover:
 detect the primary's death (missed heartbeats, ~100s of ms), the control plane bumps the epoch, the
 standby (already at the same sequence) becomes primary, gateways reconnect or are redirected, and
 clients reconcile via session sequence numbers and resend requests.
@@ -441,7 +450,7 @@ Alternative market designs exist precisely because speed races are costly: IEX's
 
 | Scale | What breaks | Fix |
 |---|---|---|
-| **10x messages** (10 M msg/s peak) | Busiest partitions exceed one core | Finer partitions: hot symbols get dedicated threads and machines; the busiest single book (1 M msg/s, 1 µs each) is at the limit of one thread, so throttle per session and price more aggressively for message-heavy members |
+| **10x messages** (10 M msg/s peak) | Busiest partitions exceed one core | Finer partitions: hot symbols get dedicated threads and machines; the busiest single book (1 M msg/s, 1 µs each) would keep one thread 100% busy, and the 60% rule of section 10 allows only ~0.6 M msg/s: cut the matching step below 0.6 µs, throttle per session and price more aggressively for message-heavy members |
 | More symbols | Partition count, reference data | Partition by symbol range; rebalancing only between sessions (overnight), never intraday |
 | Market data volume | Feed bandwidth | Split feeds by symbol range on separate multicast groups |
 | New asset classes, 24/7 | No nightly window | Rolling upgrades with standby promotion; snapshots on standbys; per-partition maintenance halts |
@@ -645,9 +654,11 @@ guarantees (shared hosts, variable network paths).
    <details><summary>Answer</summary>
 
    Collect orders without matching during the pre-open, then compute the single price that maximizes
-   executed volume (tie-breaks by imbalance and reference price), execute all crossing orders at that
-   price, and switch to continuous matching. It is a different deterministic algorithm triggered by a
-   sequenced "auction" message.
+   executed volume (tie-breaks by imbalance and reference price). Example: buyers want 300 shares at
+   up to 101, 200 at up to 100 and 400 at up to 99; sellers offer 200 from 98, 250 from 99 and 300
+   from 100 upwards. At 99, 450 shares can trade; at 100, 500; at 101, 300: the price is 100. Then
+   execute all crossing orders at that price, and switch to continuous matching. It is a different
+   deterministic algorithm triggered by a sequenced "auction" message.
 
    </details>
 10. Volume grows 10x. What changes?
@@ -655,8 +666,9 @@ guarantees (shared hosts, variable network paths).
 
     Repartition so the busiest symbols get dedicated threads and machines (rebalancing only between
     sessions), split market data into more multicast groups, and enforce message-to-trade ratios per
-    member. The busiest single book becomes the hard limit: at about 1 M msg/s and ~1 µs per
-    message it saturates a core, so pricing and throttling of message traffic matter as much as hardware.
+    member. The busiest single book becomes the hard limit: at about 1 M msg/s and ~1 µs per message
+    it saturates a core, and the 60% rule (section 10) allows only ~0.6 M msg/s, so a faster
+    matching step, pricing and throttling of message traffic matter as much as hardware.
 
     </details>
 
@@ -672,7 +684,9 @@ guarantees (shared hosts, variable network paths).
    matching algorithm: the engine accumulates orders, and at the batch boundary (a sequenced
    message, like the opening auction of follow-up 9) computes the volume-maximizing clearing price
    from the aggregated supply and demand curves, then allocates at the marginal price pro rata in
-   integer shares with a deterministic remainder rule. Work moves from per-message matching to a
+   integer shares with a deterministic remainder rule. For example, 10 shares for three equal orders
+   are 3 each, and the last one goes to the lowest hash of order id and batch number, not to the
+   earliest order, which would bring the speed race back. Work moves from per-message matching to a
    burst at every boundary across 8,000 symbols, so partitions are sized for the boundary, not the
    average. Market data becomes one result per symbol per batch, at most 80,000 updates/s, which
    ends the multicast bandwidth problem of section 2 and makes conflated distribution acceptable

@@ -2,7 +2,7 @@
 
 > **Asked at:** Google (Search and display ads), Meta (Feed and Reels ads), Amazon Ads, Microsoft Advertising, TikTok/ByteDance, Pinterest, Snap, LinkedIn, X, retail-media teams (Uber, Instacart, DoorDash, Walmart) · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** core: [`search_geo`](../search_geo/) (boolean retrieval over an inverted index, WAND pruning, ANN, scatter-gather), [`stream_processing`](../stream_processing/) (per-second spend windows, impression-click joins, watermarks), [`probabilistic`](../probabilistic/) (Count-Min and HyperLogLog, and the sizing arithmetic that says when *not* to use them), [`reliability`](../reliability/) (deadlines, hedging, fallbacks, distributed rate limiting as the model for budget leases); also [`caching`](../caching/), [`partitioning`](../partitioning/), [`messaging`](../messaging/), [`observability`](../observability/), [`security`](../security/), [`api_design`](../api_design/), [`architecture`](../architecture/), [`estimation`](../estimation/)
-> **Prerequisite reading:** [`search_geo/inverted_index.py`](../search_geo/inverted_index.py) (boolean must/should/must_not, WAND), [`reliability/rate_limiters.py`](../reliability/rate_limiters.py) (`simulate_distributed`: central counter vs static split vs synced local counters), [`probabilistic/cms.py`](../probabilistic/cms.py) and [`probabilistic/hll.py`](../probabilistic/hll.py), [`stream_processing/stream.py`](../stream_processing/stream.py), [`observability/experiments.py`](../observability/experiments.py); the designs this one plugs into: [`18-ad-click-aggregator.md`](18-ad-click-aggregator.md) (counting and billing) and [`29-recommendation-system.md`](29-recommendation-system.md) (the ranking funnel); the companion ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) section 10 (calibration)
+> **Prerequisite reading:** [`search_geo/inverted_index.hpp`](../search_geo/inverted_index.hpp) (boolean must/should/must_not, WAND), [`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp) (`simulate_distributed`: central counter vs static split vs synced local counters), [`probabilistic/cms.hpp`](../probabilistic/cms.hpp) and [`probabilistic/hll.hpp`](../probabilistic/hll.hpp), [`stream_processing/stream.hpp`](../stream_processing/stream.hpp), [`observability/experiments.hpp`](../observability/experiments.hpp); the designs this one plugs into: [`18-ad-click-aggregator.md`](18-ad-click-aggregator.md) (counting and billing) and [`29-recommendation-system.md`](29-recommendation-system.md) (the ranking funnel); the companion ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) section 10 (calibration)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -41,6 +41,11 @@ is written after the ad renders, and experiments that lie when both arms share a
 | Frequency caps: granularity and strictness? | "3 per user per ad set per day" as best effort, or contractual ("exactly one launch-day impression"), decides whether the cap check sits on the critical path |
 | How does the host page wait for ads? | The feed or search service calls the ad server in parallel with organic ranking and waits about 100 ms; a late response is an empty slot, which is lost revenue |
 | Privacy and policy constraints? | Consent, minimum audience sizes, restricted targeting for sensitive categories: they shape both targeting and logging |
+
+One ad, three price tags: 1,000 impressions, 20 clicks (CTR 2%) and 1 sale (CVR 5% of clicks) earn
+\$10 at a CPM of \$10, at a CPC of \$0.50, or at \$10 per sale. pCTR and pCVR are the *predicted* rates.
+Whatever the billing, ads are compared by **eCPM**, the expected revenue per 1,000 impressions: here 2% ×
+\$0.50 × 1,000 = \$10.
 
 **Functional requirements**
 
@@ -159,7 +164,7 @@ event:
 ```
 
 It is `base64url(payload).HMAC-SHA256(payload)`, the signing pattern of
-[`api_design/webhooks.py`](../api_design/webhooks.py), with a key id for rotation. The click
+[`api_design/webhooks.hpp`](../api_design/webhooks.hpp), with a key id for rotation. The click
 tracker of [`18-ad-click-aggregator.md`](18-ad-click-aggregator.md) charges `price_micros` without
 calling back into the ad server, and a forged or replayed click fails the signature or the
 dedup on `imp`.
@@ -169,7 +174,7 @@ impression (the industry standard for display is 50% of pixels on screen for at 
 second), and `GET /c?t=<imp_token>&r=<url>` for the click redirect owned by the aggregator.
 
 **Campaign management** (advertiser API, OAuth, idempotency keys from
-[`api_design/idempotency.py`](../api_design/idempotency.py)):
+[`api_design/idempotency.hpp`](../api_design/idempotency.hpp)):
 
 ```http
 PATCH /v1/adsets/4411
@@ -187,7 +192,7 @@ query, not a support ticket. Budget edits (`PATCH /v1/campaigns/{id}` with
 
 **Errors.** The ad request never fails the host page: on deadline or internal error it returns
 empty fills with `degraded = true`. Management APIs return 409 on a stale `version` (optimistic
-concurrency), 429 per advertiser token bucket ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)).
+concurrency), 429 per advertiser token bucket ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)).
 
 ---
 
@@ -266,8 +271,9 @@ Four loops share this picture, each on its own clock:
   pruning, light ranker) → heavy ranker on 200 → auction → response with signed tokens; the
   served rows go to Kafka asynchronously.
 - **Spend loop (seconds).** Impression beacons and clicks land in Kafka; a stream job sums spend
-  per campaign in 1-second event-time windows ([`stream_processing/stream.py`](../stream_processing/stream.py)
-  `TumblingWindows` with a short watermark); the pacing service compares spend with each
+  per campaign in 1-second event-time windows ([`stream_processing/stream.hpp`](../stream_processing/stream.hpp)
+  `TumblingWindows` with a short watermark: how long a window waits for late events); the pacing service
+  compares spend with each
   campaign's target curve and pushes multiplier deltas to every mixer every ~10 s.
 - **Learning loop (minutes to hours).** A windowed join of served rows with clicks and
   conversions on `imp_id` (the Photon shape, as in [`18-ad-click-aggregator.md`](18-ad-click-aggregator.md))
@@ -344,21 +350,25 @@ An ad set's targeting is a boolean expression, for example
 The request is an *assignment*: this user is in US-CA, is 31, has ~300 interests and ~200
 audience memberships. Retrieval must find every expression the assignment satisfies. It is search
 turned inside out: the "documents" are queries, and the "query" is a bag of attribute values.
+(∈ means "is one of", ∧ "and", ∨ "or", ¬ "not".) An index wants plain lists where *every* term must
+hold, called conjunctions, so the "or" is multiplied out into alternatives (disjunctive normal form,
+**DNF**): the example becomes two conjunctions, one with `interest:running` and one with
+`interest:cycling`, and one full match is enough.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Scan every ad set | Evaluate 5M expressions per request | Trivial, exact | 5M × ~100 ns = 0.5 s of CPU per request | ≤ 10⁴ ad sets |
-| Inverted index per attribute, intersect | Postings per `attr=value`; AND by intersection ([`search_geo/inverted_index.py`](../search_geo/inverted_index.py)) | Standard machinery | `geo=US` has millions of postings; OR across attributes and NOT are awkward; huge merges per request | Simple targeting |
+| Inverted index per attribute, intersect | Postings per `attr=value`; AND by intersection ([`search_geo/inverted_index.hpp`](../search_geo/inverted_index.hpp)) | Standard machinery | `geo=US` has millions of postings; OR across attributes and NOT are awkward; huge merges per request | Simple targeting |
 | **Conjunction (boolean-expression) index** | Expressions in DNF; each conjunction indexed under its terms and grouped by size K; a conjunction matches when the request hits all K of its terms; `∉` terms are negative postings that veto | Touches only the postings of the user's own attribute values; exact | DNF expansion of complex specs; build complexity | **Hard constraints: geo, age, language, placement, schedule, exclusions** |
 | User-side audience expansion | Read the user's ~200 audience ids, look up ad sets by audience id | 10⁵+ advertiser lists become ~200 key lookups | A membership store per user; list freshness | **Customer lists, retargeting, lookalikes** |
-| Two-tower embeddings + ANN | User tower vs ad-set tower, top-k by dot product ([`search_geo/vector_search.py`](../search_geo/vector_search.py)) | Finds relevant ads for broad or automated targeting | Approximate; hard constraints still apply after | **Broad and automated campaigns** |
+| Two-tower embeddings + ANN | User tower vs ad-set tower, top-k by dot product ([`search_geo/vector_search.hpp`](../search_geo/vector_search.hpp)) | Finds relevant ads for broad or automated targeting | Approximate; hard constraints still apply after | **Broad and automated campaigns** |
 
 **Choice:** the union of the conjunction index (hard constraints), audience expansion and ANN
 for broad-targeting ad sets, then one filter pass (kill list, pacing throttle, frequency caps,
 advertiser block lists, policy), then **prune to the top 2,000 by an upper bound** on the auction
 score: bid × the ad set's historical CTR × its pacing multiplier λ. Postings are sorted by that
 bound, so a top-k heap with WAND-style early termination skips any posting whose maximum possible
-score cannot enter the top 2,000: the same idea [`search_geo/inverted_index.py`](../search_geo/inverted_index.py)
+score cannot enter the top 2,000: the same idea [`search_geo/inverted_index.hpp`](../search_geo/inverted_index.hpp)
 applies to BM25.
 
 **Why prune with a bound and not the model.** The eligible set is ~10⁴ for a median request but
@@ -371,10 +381,11 @@ applied in place, each guarded by the ad set's `version` so a reordered delta ne
 set back. Pauses and budget exhaustion travel on a separate **kill list** topic, checked first on
 every request, so a slow snapshot rebuild never delays a pause. Every few hours a fresh snapshot
 compacts the deltas. **Replicate, do not shard:** 111 leaves each hold everything, and a request
-goes to one leaf with a hedged backup after the p95 ([`reliability/resilience.py`](../reliability/resilience.py)
+goes to one leaf with a hedged backup after the p95 ([`reliability/resilience.hpp`](../reliability/resilience.hpp)
 `simulate_hedging`). Only when the index outgrows RAM do you document-partition by ad set and
-scatter-gather, and then the slowest of S shards sets the latency: $P(\text{slow}) = 1 - (1 - p)^S$
-([`search_geo/distributed_search.py`](../search_geo/distributed_search.py)).
+scatter-gather, and then the slowest shard sets the latency: with $n$ shards that are each slow with
+probability $p$, $P(\text{slow}) = 1 - (1 - p)^n$
+([`search_geo/distributed_search.hpp`](../search_geo/distributed_search.hpp)).
 
 ### 6.2 pCTR and pCVR in the request path: features, latency, calibration
 
@@ -402,12 +413,14 @@ once per request and shared across the 200 ads, the same trick as the heavy rank
 
 **Calibration is a pricing requirement.** In a second-price auction the winner pays the next score
 divided by *its own* pCTR (section 6.3), so if ad $i$'s pCTR is overpredicted by 20%, its price
-per click drops by $1 - 1/1.2 = 17\%$ *and* it wins auctions it should lose: the platform earns
+per click drops by 17% (with the numbers of 6.3: 0.090 / 0.05 = \$1.80, but 0.090 / 0.06 = \$1.50) *and*
+it wins auctions it should lose: the platform earns
 less and shows worse ads. A uniform bias across all ads barely changes the order, but a
 *segment* bias (new ads, one country, one surface) moves money between advertisers. So:
 
 - Correct for negative downsampling. Trained with negatives kept at rate $w$, a predicted $p'$
-  maps back to $p = p' / (p' + (1 - p')/w)$ (He et al., ADKDD 2014).
+  maps back to $p = p' / (p' + (1 - p')/w)$ (He et al., ADKDD 2014; worked example in
+  [`29-recommendation-system.md`](29-recommendation-system.md) section 6.2).
 - Fit a per-segment calibration layer (isotonic or Platt) hourly on fresh labels, and monitor the
   predicted/observed ratio per segment (surface, country, ad age, vertical) with an SLO of
   0.95–1.05. Reliability diagrams and expected calibration error are in the ML repo's
@@ -444,21 +457,26 @@ below). Three ads, two slots, $\alpha_1 = 1$, $\alpha_2 = 0.5$:
 
 A takes slot 1, B slot 2, C loses. Prices at these same bids:
 
-- **GSP** (pay the next score divided by your own pCTR): A pays $0.090 / 0.05 = \$1.80$ per
-  click, B pays $0.040 / 0.03 = \$1.33$. Expected revenue per page
-  $= 0.05 \times 1 \times 1.80 + 0.03 \times 0.5 \times 1.33 = 0.090 + 0.020 = \$0.110$.
-- **VCG** (pay the value you take from the others): without B, C would get slot 2, worth
+- **GSP** (pay the next score divided by your own pCTR, the smallest bid that keeps your slot): A pays
+  0.090 / 0.05 = \$1.80 per click, B pays 0.040 / 0.03 = \$1.33. Expected revenue per page =
+  0.05 × 1 × 1.80 + 0.03 × 0.5 × 1.33 = 0.090 + 0.020 = \$0.110.
+- **VCG** (pay the value you take from the others: what they would get without you, minus what they get
+  with you): without B, C would get slot 2, worth
   $1.00 \times 0.04 \times 0.5 = 0.020$, so B pays 0.020 in total (\$1.33 per click, the same as
   GSP for the last slot). Without A, the others would get $3 \times 0.03 \times 1 + 0.020 = 0.110$;
   with A they get $3 \times 0.03 \times 0.5 = 0.045$; A pays $0.110 - 0.045 = 0.065$, i.e.
   \$1.30 per click. Revenue \$0.085.
-- **First-price** (pay your bid): $0.05 \times 2.00 + 0.015 \times 3.00 = \$0.145$, at these bids.
+- **First-price** (pay your bid): 0.05 × 2.00 + 0.015 × 3.00 = \$0.145, at these bids.
 
 Revenue at *the same bids* is the wrong comparison, because bidders respond to the format. Under
-VCG, bidding your true value is a dominant strategy. Under GSP it is not: if A's value is
+VCG, bidding your true value is a dominant strategy, the best choice whatever the others do. Your bid
+decides *what* you win, not *what you pay*: bidding above your value only adds wins that cost more than
+they are worth, and bidding below it only loses wins that were worth their price. Under GSP it is not:
+if A's value is
 \$2.00, slot 1 gives A a surplus of $0.05 \times (2.00 - 1.80) = 0.010$, but dropping to slot 2
-(price $0.040 / 0.05 = \$0.80$) gives $0.05 \times 0.5 \times (2.00 - 0.80) = 0.030$, so A shades
-its bid. Edelman, Ostrovsky and Schwarz (2007) showed GSP has an equilibrium whose payments equal
+(price 0.040 / 0.05 = \$0.80) gives $0.05 \times 0.5 \times (2.00 - 0.80) = 0.030$, so A shades
+its bid (bids less than its value). Edelman, Ostrovsky and Schwarz (2007) showed GSP has an equilibrium
+(bids that nobody wants to change alone) whose payments equal
 VCG's; under first-price everyone shades below value. Under the textbook assumptions revenue is
 roughly equivalent; what really differs is **bidder complexity, price stability and
 explainability**.
@@ -471,14 +489,17 @@ explainability**.
 
 **Reserve prices.** A reserve $r$ applies to the score: an ad is eligible only if $s_i \ge r$,
 and the last winner pays $\max(s_{\text{next}}, r) / q_i$. With one eligible bidder the reserve
-*is* the price: reserves earn their revenue in thin auctions. Myerson's optimal reserve depends
+*is* the price: reserves earn their revenue in thin auctions. Example: one bidder whose value is equally
+likely anywhere between \$0 and \$1 accepts a reserve $r$ with probability $1 - r$, so it earns
+$r(1 - r)$ on average, most at $r$ = \$0.50. Myerson's optimal reserve depends
 on the value distribution, not on the number of bidders; Ostrovsky and Schwarz's field experiment
 at Yahoo found that theory-based reserves raised search-ad revenue. Set reserves per segment
 (query class, surface, country), learned from logged bid distributions, and expect advertisers to
 notice: a reserve change is a pricing change and goes through an experiment (section 10).
 
-**Quality.** The score adds user experience: $s_i = b_i q_i (\times \text{pCVR}) + \beta \cdot
-\text{quality}_i - \gamma \cdot p(\text{hide})_i$. Meta publicly describes its auction's total value
+**Quality.** The score adds user experience:
+$s_i = b_i q_i (\times \text{pCVR}) + \beta \cdot \text{quality}_i - \gamma \cdot p(\text{hide})_i$,
+with weights $\beta$ and $\gamma$. Meta publicly describes its auction's total value
 as bid × estimated action rate + ad quality, and Google's Ad Rank includes quality and thresholds:
 a low-quality ad does not show even when it would pay. The weights trade short-term revenue for
 long-term ad blindness; measure them with long-term holdouts, not a one-week A/B test.
@@ -503,41 +524,52 @@ missing the cheaper evening traffic, and overshooting at exhaustion), or too slo
 $\text{target}(t) = B \cdot F(t)$, where $F(t)$ is the forecast share of the campaign's eligible
 traffic seen by time $t$ (from yesterday's per-minute eligible-request counts). Every $\Delta =$
 10 s a PI controller nudges a pacing multiplier. Write it in **velocity (incremental) form** on
-$\log \lambda$, so the multiplier itself is the controller's only state:
+$\log \lambda$, so the multiplier itself is the controller's only state. The error $e_t$ is how far spend
+is behind the target, as a share of the budget; $k_p$ and $k_i$ are tuning constants (gains);
+clip($x$, $a$, $b$) keeps $x$ between $a$ and $b$:
 
 ```math
 e_t = \frac{\text{target}(t) - \text{spend}(t)}{B}, \qquad
-\lambda_{t+1} = \operatorname{clip}\!\left(\lambda_t \cdot \exp\!\big(k_p\,(e_t - e_{t-1}) + k_i\, e_t\big),\ \lambda_{\min},\ 1\right)
+\lambda_{t+1} = \mathrm{clip}\!\left(\lambda_t \cdot \exp\!\big(k_p\,(e_t - e_{t-1}) + k_i\, e_t\big),\ \lambda_{\min},\ 1\right)
 ```
 
-```python
-def pacing_step(lam, e, e_prev, kp, ki, lam_min):
-    u = math.log(lam) + kp * (e - e_prev) + ki * e   # P acts on the change in error, I on the error
-    return min(1.0, max(lam_min, math.exp(u)))        # clipping the state is the anti-windup
+```cpp
+double pacing_step(double lambda, double e, double e_prev, double kp, double ki, double lambda_min) {
+    const double u = std::log(lambda) + kp * (e - e_prev) + ki * e;  // P: change in error, I: error
+    return std::clamp(std::exp(u), lambda_min, 1.0);  // clipping the state is the anti-windup
+}
 ```
+
+Example with $k_p = 2$, $k_i = 1$ and $\lambda = 0.50$. Spend falls 2% of the budget behind:
+$\lambda = 0.50 \times e^{2 \times 0.02 + 0.02} = 0.531$, so the campaign bids more. Ten seconds later it is
+only 1% behind: $\lambda = 0.531 \times e^{2 \times (-0.01) + 0.01} = 0.526$, it is catching up and eases off.
 
 $k_i e_t$ is the integral action (each step adds a correction proportional to the current error,
 so a steady underspend keeps raising $\lambda$), and $k_p (e_t - e_{t-1})$ is the proportional
 action expressed as an increment. Because there is no separate error sum, clipping $\lambda$ is
 all the anti-windup needed: a campaign pinned at $\lambda = 1$ for an hour resumes from 1 the
 moment it starts overspending, instead of first unwinding an hour of accumulated error. (The
-positional form, $\log \lambda_t = \log \lambda_0 + k_p e_t + k_i \sum_{j \le t} e_j$, is equivalent until a clip
+positional form, $\log \lambda_{t+1} = \log \lambda_0 + k_p e_t + k_i \sum_{j \le t} e_j$ (add up all the
+steps, with $e_{-1} = 0$: the changes in error cancel except the last), is equivalent until a clip
 binds; it then needs explicit anti-windup: freeze the sum while $\lambda$ is at a limit. Do not
 combine a multiplicative update with a summed error, which integrates twice and oscillates.)
 
 A campaign that stays at $\lambda = 1$ and still underspends is not budget-constrained: its bid
-or targeting is the limit, and the dashboard should say so.
+or targeting is the limit, and the dashboard should say so. When the budget *is* the limit, a dollar
+spent in one auction is missing in another, so it must bring at least $1 + \mu$ dollars of value. The best
+bid is therefore $v/(1 + \mu)$ instead of the value $v$, which is what $\lambda = 1/(1 + \mu)$ does.
+Economists call $\mu$, the gain from one more dollar of budget, the budget's dual (or shadow) price.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | No pacing (as fast as possible) | Serve whenever eligible | Maximum early delivery | Budget gone in hours; large overspend at exhaustion | Opt-in "accelerated" delivery only |
 | Probabilistic throttling | The campaign enters a fraction $p$ of eligible auctions (LinkedIn, KDD 2014) | Works with any auction; the advertiser's bid is untouched | Random participation skips cheap, high-value opportunities as often as bad ones | Manual bids, fixed-price and CPM-guaranteed buys |
-| **Bid modification (pacing multiplier λ)** | Bid `value × λ`; λ chosen so spend tracks the target | Buys the cheapest value per dollar first; optimal for a budget-constrained bidder in a second-price auction (bid $= v/(1+\mu)$, the budget constraint's dual price) | Moves prices for everyone; multipliers interact (pacing equilibria); oscillates if gains are too high | **Autobid campaigns, the default** |
+| **Bid modification (pacing multiplier λ)** | Bid `value × λ`; λ chosen so spend tracks the target | Buys the cheapest value per dollar first; optimal for a budget-constrained bidder in a second-price auction (above) | Moves prices for everyone; multipliers interact (pacing equilibria); oscillates if gains are too high | **Autobid campaigns, the default** |
 | Central approval per auction | A budget service approves each win | Exact | 926k RPC/s to a stateful service on the critical path | Never |
 | **Budget leases near exhaustion** | Each mixer holds a slice of the remaining budget and spends it locally | Hard bound on impression overspend | Stranded slices cause under-delivery | **The last few minutes of a budget** |
 
 **The overspend bound.** This is the distributed rate-limiting problem of
-[`reliability/rate_limiters.py`](../reliability/rate_limiters.py) (`simulate_distributed`): local
+[`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp) (`simulate_distributed`): local
 counters synchronized every $S$ seconds overshoot by up to nodes × rate × $S$. For a campaign
 spending at $r$ dollars per second fleet-wide, the fleet keeps serving for about $L + S$ after
 the budget is truly gone:
@@ -546,15 +578,16 @@ the budget is truly gone:
 \text{overspend} \approx r\,(L + S)
 ```
 
-- A large campaign at \$432k/day spends $r = 432{,}000 / 86{,}400 = \$5$/s; with $L + S = 15 + 10
-  = 25$ s the overspend is \$125, **0.03%** of budget. Fine.
+- A large campaign at \$432k/day spends 432,000 ÷ 86,400 = \$5/s; with $L + S$ = 15 + 10 = 25 s the
+  overspend is \$125, **0.03%** of budget. Fine.
 - A \$100/day campaign paced evenly spends \$0.0012/s: overspend 3 cents. Fine.
 - The dangerous case: a \$100 campaign with broad targeting and a high bid spending unpaced at
-  \$1/s (2,000 impressions/s at a \$0.50 CPM): $1 \times 25 = \$25$, **25%** over. Pacing alone
+  \$1/s (2,000 impressions/s at a \$0.50 CPM): \$1/s × 25 s = \$25, **25%** over. Pacing alone
   cannot see it in time.
 
 So: (1) pacing caps each campaign's rate relative to its remaining budget; (2) when the remaining
-budget $R < 3 \, r \, (L + S)$, the campaign switches to **lease mode**: the pacing service
+budget $R \lt 3r(L + S)$, three times what the blind window can spend (the 3 is a safety factor), the
+campaign switches to **lease mode**: the pacing service
 grants each mixer serving it a slice of $R / (2 \times \text{active mixers})$, spent locally and
 renewed on request, with unspent slices expiring after 30 s. Outstanding slices never exceed
 $R$, so impression overspend is zero by construction; the price is under-delivery from stranded
@@ -601,7 +634,7 @@ later, or never (an ad served below the fold that the user never scrolled to).
 | Eventual across regions | Asynchronously replicated counters | Local reads anywhere | Overshoot during replication lag and failover | Travelling users, disaster recovery |
 
 A user's ad requests are usually seconds apart, so the chance a request overlaps the previous
-one's 100 ms window is about $100\text{ ms} / 10\text{ s} = 1\%$; a violation also needs the count
+one's 100 ms window is about 100 ms ÷ 10 s = 1%; a violation also needs the count
 to be exactly at cap − 1 and the same ad set to win both auctions, which puts it well below the
 0.1% SLO. Measure it from the confirmed-impression log rather than trusting the estimate.
 
@@ -614,12 +647,15 @@ to be exactly at cap − 1 and the same ad set to win both auctions, which puts 
   ~26 GB, **~\$13k/month** at \$10/GB (section 11). The shard count is set by operations (2.1M
   writes/s ÷ ~100k ops/s per shard ≈ 21–25 shards, × 2 replicas = 50 nodes), and bytes happen
   to fit the same 50 nodes.
-- **One global Count-Min sketch** over (user, ad set) pairs ([`probabilistic/cms.py`](../probabilistic/cms.py)):
-  error ≤ $\varepsilon N$ with $N = 5 \times 10^{10}$ impressions a day. Keeping $\varepsilon N < 1$
+- **One global Count-Min sketch** over (user, ad set) pairs ([`probabilistic/cms.hpp`](../probabilistic/cms.hpp)):
+  with $w = e/\varepsilon$ counters per row ($e = 2.718$ here, not the pacing error) and
+  $d = \ln(1/\delta)$ rows, the error is ≤ $\varepsilon N$ except with probability $\delta$
+  ([`probabilistic`](../probabilistic/) section 6). Take $\delta$ = 1% and
+  $N = 5 \times 10^{10}$ impressions a day. Keeping $\varepsilon N \lt 1$
   for a cap of 3 needs $w = e/\varepsilon \ge e \times 5 \times 10^{10} \approx 1.4 \times 10^{11}$
   counters per row, $7 \times 10^{11}$ cells with $d = 5$: about 3x the exact map's bytes even at
   one byte per cell, and a day's entries cannot be expired per user.
-- **A Count-Min sketch per user:** $N \approx 50$ impressions/day, so $\varepsilon < 1/50$,
+- **A Count-Min sketch per user:** $N \approx 50$ impressions/day, so $\varepsilon \lt 1/50$,
   $w = \lceil e \times 50 \rceil = 136$, $d = \lceil \ln(1/0.01) \rceil = 5$: 680 one-byte counters
   = 680 B, **2.8x the exact map**, and 6.8 KB for a heavy user with 500 impressions.
 
@@ -627,8 +663,9 @@ So caps stay exact. Sketches belong where the key space is huge and the threshol
 Count-Min for per-IP and per-device velocity in invalid-traffic rules (thresholds in the hundreds;
 its one-sided error only over-flags, and flagged keys are confirmed exactly, as in
 [`18-ad-click-aggregator.md`](18-ad-click-aggregator.md) section 6.4), and HyperLogLog
-([`probabilistic/hll.py`](../probabilistic/hll.py)) for **reach**, the unique users a campaign
-reached: 12 KB per sketch at 0.81% error, mergeable across regions and days by register max,
+([`probabilistic/hll.hpp`](../probabilistic/hll.hpp)) for **reach**, the unique users a campaign
+reached: 12 KB per sketch at 0.81% standard error (about 2 of 3 answers are within it), mergeable across
+regions and days by register max,
 used by reach-and-frequency buys and by the delivery forecaster. If a sketch ever does enforce a
 cap-like limit, its error direction is the safe one: Count-Min never under-counts, so it
 under-delivers and never over-shows.
@@ -648,7 +685,7 @@ under-delivers and never over-shows.
 The decision that ages worst is **sharding the index too early**: a replicated 6 GB index has no
 fan-out tail and no cross-shard top-k merge. Shard only when RAM forces you, and then partition by
 ad set (documents), never by term, so each shard answers independently
-([`search_geo/distributed_search.py`](../search_geo/distributed_search.py) `term_partition_cost`).
+([`search_geo/distributed_search.hpp`](../search_geo/distributed_search.hpp) `term_partition_cost`).
 
 ---
 
@@ -657,7 +694,7 @@ ad set (documents), never by term, so each shard answers independently
 | Failure | Detection | Mitigation | User / advertiser impact |
 |---|---|---|---|
 | Heavy ranker slow or down | Deadline-exceeded rate | Auction on light-ranker scores, logged `degraded`; shed exploration first | Slightly lower revenue |
-| One leaf slow (GC, noisy neighbour) | Per-replica p95 | Hedged request to a second leaf after the p95 ([`reliability/resilience.py`](../reliability/resilience.py)) | None |
+| One leaf slow (GC, noisy neighbour) | Per-replica p95 | Hedged request to a second leaf after the p95 ([`reliability/resilience.hpp`](../reliability/resilience.hpp)) | None |
 | User-state store slow | p99 > 10 ms | Contextual features only; ad sets with strict caps become ineligible for that request | Less relevant ads |
 | Frequency-cap store down | Error rate | Strict-cap ad sets ineligible (fail closed for them); best-effort caps fail open with a per-mixer in-memory limit | Some under-delivery |
 | Pacing service down | Age of the pacing table | Static stability: mixers keep the last table; after 5 minutes stale, λ decays and campaigns within 10% of budget stop | Under-delivery, never overspend |
@@ -668,7 +705,8 @@ ad set (documents), never by term, so each shard answers independently
 | Bot flood | Invalid-traffic rate, per-IP velocity | Pre-bid filtering and per-IP limits; no auction, no charge | None for advertisers |
 
 The property to say out loud: **degrade toward fewer ads and under-delivery, never toward
-overspend or unbillable impressions.** An empty slot costs \$0.0125 in expectation; an
+overspend or unbillable impressions.** An empty slot costs \$0.01 in expectation (2% CTR × \$0.50), an
+empty response \$0.0125 (1.25 slots); an
 unexplainable charge costs an advertiser's trust.
 
 ---
@@ -677,8 +715,8 @@ unexplainable charge costs an advertiser's trust.
 
 - **Invalid-traffic hooks, three tiers.** *Pre-bid*, in the mixer: data-center IP ranges, the
   IAB/ABC Spiders and Bots list, malformed or replayed requests, per-IP token buckets
-  ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)) and per-device Count-Min
-  velocity ([`probabilistic/cms.py`](../probabilistic/cms.py)): suspected bots get no auction,
+  ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)) and per-device Count-Min
+  velocity ([`probabilistic/cms.hpp`](../probabilistic/cms.hpp)): suspected bots get no auction,
   no charge and no training label. *Post-serve*, in the aggregator: dedup, real-time rules, the
   T+1 model and refunds ([`18-ad-click-aggregator.md`](18-ad-click-aggregator.md) section 6.4).
   *Deep scoring* of accounts, devices and publishers with a risk platform
@@ -729,15 +767,17 @@ looks like a loss, and at 100% the effect is smaller or gone.
 
 | Design | How it works | Pros | Cons |
 |---|---|---|---|
-| User-split | Hash users into arms ([`observability/experiments.py`](../observability/experiments.py) `assign`) | Many units, high power | Biased when budgets bind |
+| User-split | Hash users into arms ([`observability/experiments.hpp`](../observability/experiments.hpp) `assign`) | Many units, high power | Biased when budgets bind |
 | **Budget-split** | Users split as usual *and* each campaign's budget is split into per-arm sub-budgets in proportion to traffic (LinkedIn, KDD 2021) | Each arm is a self-contained marketplace; unbiased for budget effects | Pacing runs per arm; small budgets get noisy |
 | Advertiser-split | Randomize campaigns | Isolates advertiser-side changes (a new bidder) | Few units, high variance; advertisers still compete across arms |
 | Switchback | Alternate the whole marketplace between policies in time slices | Captures equilibrium effects | Carry-over between slices; needs many slices |
 
-Statistics from [`observability/experiments.py`](../observability/experiments.py): check sample-ratio
+Statistics from [`observability/experiments.hpp`](../observability/experiments.hpp): check sample-ratio
 mismatch first (a broken assignment fakes a win); ad revenue per user is heavy-tailed, so use
 CUPED with pre-period revenue. With the per-user standard deviation at 5x the mean, detecting a
-0.5% change needs $n = 16\sigma^2/\delta^2 = 16 \times 25 / 0.005^2 = 1.6 \times 10^7$ users per arm:
+0.5% change needs $n = 16\sigma^2/\delta^2 = 16 \times 25 / 0.005^2 = 1.6 \times 10^7$ users per arm
+(16 is the 15.7 of [`30-experimentation-platform.md`](30-experimentation-platform.md) section 2,
+rounded: 5% false alarms, 80% power):
 1.6% of DAU, affordable here, impossible for a small marketplace. Ad-load and quality changes also
 need **long-term holdouts** because ad blindness builds over weeks. The platform side is in
 [`30-experimentation-platform.md`](30-experimentation-platform.md).
@@ -748,7 +788,7 @@ need **long-term holdouts** because ad blindness builds over weeks. The platform
 
 Prices are the canonical ones from [`README.md`](README.md) section 5.4: a 4 vCPU / 16 GiB VM at
 ~\$140/month, the 4 vCPU / 32 GiB memory-optimized VM of
-[`principal/cost_model.py`](../principal/cost_model.py) at \$0.252/hour ≈ \$184/month, RAM at
+[`principal/cost_model.hpp`](../principal/cost_model.hpp) at \$0.252/hour ≈ \$184/month, RAM at
 \$10/GB-month, object storage at \$0.023/GB-month, cross-AZ transfer at \$0.02/GB. **Deviations,
 stated:** there is no canonical GPU price, so GPUs are \$2.50/hour (the figure
 [`29-recommendation-system.md`](29-recommendation-system.md) uses); SSD-backed KV nodes are
@@ -861,7 +901,7 @@ is:
 
    New ads rank too high, win auctions they should lose and, in a second-price auction, pay
    *less* per click, because the price is the next score divided by their own (inflated) pCTR:
-   $1 - 1/1.15 = 13\%$ less. Revenue drops, users see worse ads, and established advertisers lose
+   1 − 1/1.15 = 13% less. Revenue drops, users see worse ads, and established advertisers lose
    delivery. Fix with a per-segment calibration layer keyed on ad age, monitor
    predicted/observed per segment, and make the new-ad exploration boost explicit and logged
    instead of hiding it in a biased model.
@@ -896,7 +936,7 @@ is:
 
    It must not assume spend stopped. The controller uses the stream's watermark: spend after the
    watermark is unknown, so it extrapolates from the last known rate, and the lease-mode trigger
-   $R < 3 r (L + S)$ uses the measured $L$ = 300 s, which moves many more campaigns into leases.
+   $R \lt 3 r (L + S)$ uses the measured $L$ = 300 s, which moves many more campaigns into leases.
    Delivery becomes conservative: under-delivery, never overspend. Alert on watermark lag.
 
    </details>

@@ -2,7 +2,7 @@
 
 > **Asked at:** Amazon (AWS), Microsoft (Azure Storage), Google (Cloud Storage), Dropbox, Meta, Cloudflare, Databricks, Snowflake, MinIO, Backblaze · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** core: [`blob_storage`](../blob_storage/) (manifests, erasure coding, durability math, GC, presigned URLs), [`partitioning`](../partitioning/) (range partitions, hot prefixes, splits), [`consensus`](../consensus/) (Raft per partition, linearizable reads, leases), [`storage_engines`](../storage_engines/) (LSM storage nodes, compaction); also: [`replication`](../replication/) (cross-region, anti-entropy), [`caching`](../caching/) (metadata cache, hot objects), [`security`](../security/) (HMAC signatures, envelope encryption, policies), [`reliability`](../reliability/) (throttling, shuffle sharding, cells), [`architecture`](../architecture/) (cells, multi-region), [`estimation`](../estimation/) (MTTDL), [`observability`](../observability/)
-> **Prerequisite reading:** [`blob_storage`](../blob_storage/) sections 2, 3, 5, 9–11, 13 and 14 with [`object_store.py`](../blob_storage/object_store.py), [`durability.py`](../blob_storage/durability.py) and [`reed_solomon.py`](../blob_storage/reed_solomon.py); [`partitioning`](../partitioning/) sections 2, 7, 8 and 11; [`consensus`](../consensus/) sections 6, 9 and 13; [`storage_engines`](../storage_engines/) sections 6, 7 and 10.
+> **Prerequisite reading:** [`blob_storage`](../blob_storage/) sections 2, 3, 5, 9–11, 13 and 14 with [`object_store.hpp`](../blob_storage/object_store.hpp), [`durability.hpp`](../blob_storage/durability.hpp) and [`reed_solomon.hpp`](../blob_storage/reed_solomon.hpp); [`partitioning`](../partitioning/) sections 2, 7, 8 and 11; [`consensus`](../consensus/) sections 6, 9 and 13; [`storage_engines`](../storage_engines/) sections 6, 7 and 10.
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -21,7 +21,7 @@ durability, cost) follows from keeping them apart and from the background jobs t
 | 5–10 | Estimates: objects, metadata bytes, request mix, bandwidth, disks, IOPS | Metadata is PBs; IOPS, not capacity, is the tight resource |
 | 10–15 | API: PUT/GET/LIST/multipart/versioning/conditional writes; data model | Range-partitioned key index, manifests, extents |
 | 15–25 | High-level design; PUT and GET sequences | Stage then commit; a consistent read path with a cache |
-| 25–42 | Deep dives: metadata partitioning and LIST, consistency, placement and EC across AZs, durability math, background jobs | Numbers from `durability.py`; AZ loss as the sizing event |
+| 25–42 | Deep dives: metadata partitioning and LIST, consistency, placement and EC across AZs, durability math, background jobs | Numbers from `durability.hpp`; AZ loss as the sizing event |
 | 42–55 | Scaling, failures, security, SLOs, cost per TB-month, level-up | Small objects are metadata-priced; deletes are the dangerous code |
 | 55–60 | Follow-ups | Calm, quantitative answers |
 
@@ -47,7 +47,7 @@ lifecycle transitions and expiry; cross-region replication.
 
 | Property | Target | Why |
 |---|---|---|
-| Durability | 11 nines per object per year (design target) | The product's promise |
+| Durability | 11 nines per object per year (design target): a loss chance of 10⁻¹¹ a year | The product's promise |
 | Availability | 99.99% for GET/PUT in the standard class | Every other service depends on it |
 | Consistency | Linearizable per key for PUT, GET, DELETE, HEAD; LIST reflects every acknowledged write | Data lakes and job frameworks need it |
 | Latency | Small GET first byte p99 < 100 ms; PUT p99 < 200 ms | "Tens of milliseconds" class storage |
@@ -89,8 +89,8 @@ Average load per partition: $(1\text{M} + 0.3\text{M}) / 40{,}000 = 33$ writes/s
 $(3 + 0.5 + 0.2)\text{M} / 40{,}000 = 93$ reads/s. Tiny. The problem is never the average: it is
 one bucket writing 50k keys/s that sort next to each other (section 6.1).
 
-**Data plane.** With RS(10,8) across three AZs (1.8x, section 6.3): $1\text{ EB} \times 1.8 =
-1.8$ EB raw, **75,000 drives** of 24 TB, ~1,250 storage servers of 60 drives.
+**Data plane.** With RS(10,8) across three AZs (1.8x, section 6.3): 1 EB × 1.8 = 1.8 EB raw,
+**75,000 drives** of 24 TB, ~1,250 storage servers of 60 drives.
 
 | Resource | Arithmetic | Result |
 |---|---|---|
@@ -148,7 +148,7 @@ GET /?list-type=2&prefix=photos/2026/&delimiter=/&max-keys=1000&continuation-tok
 **Multipart:** `POST /key?uploads` → `upload_id`; `PUT /key?partNumber=7&uploadId=...` (5 MiB to
 5 GiB per part, up to 10,000 parts, any order, re-uploading a part number replaces it);
 `POST /key?uploadId=...` with the ordered part list commits by concatenating manifests, copying no
-bytes; ETag is `md5(md5(p1) || ... || md5(pN))-N` ([`object_store.py`](../blob_storage/object_store.py)
+bytes; ETag is `md5(md5(p1) || ... || md5(pN))-N` ([`object_store.hpp`](../blob_storage/object_store.hpp)
 `complete_multipart_upload`). Unfinished uploads are billed until aborted, so lifecycle rules abort
 them after N days.
 
@@ -199,9 +199,9 @@ pattern.
 storage layer erasure-codes and garbage-collects big units, not billions of tiny files (the
 small-file problem, [`blob_storage`](../blob_storage/) section 12). An object's bytes sit contiguously
 inside one data shard, so a healthy small GET is one disk read and no decoding: the systematic code
-of [`reed_solomon.py`](../blob_storage/reed_solomon.py) stores data shards as-is. Large objects are
+of [`reed_solomon.hpp`](../blob_storage/reed_solomon.hpp) stores data shards as-is. Large objects are
 written as their own RS stripes. **No content-defined chunking or cross-object dedup:**
-[`chunking.py`](../blob_storage/chunking.py)'s CDC pays off for sync and backup
+[`chunking.hpp`](../blob_storage/chunking.hpp)'s CDC pays off for sync and backup
 ([`11-file-sync.md`](11-file-sync.md)), but here every object is encrypted under its own data key,
 so identical plaintexts are different ciphertexts, and cross-tenant dedup would leak existence
 ([`blob_storage`](../blob_storage/) section 8).
@@ -218,7 +218,7 @@ so identical plaintexts are different ciphertexts, and cross-tenant dedup would 
 
 **Storage nodes** are a key-value store of shards (keys = shard ids, values = bytes), an LSM index
 with the data kept outside the tree to avoid rewriting it during compaction: this is the published
-shape of S3's ShardStore and of WiscKey, and the LSM of [`lsm.py`](../storage_engines/lsm.py) with
+shape of S3's ShardStore and of WiscKey, and the LSM of [`lsm.hpp`](../storage_engines/lsm.hpp) with
 values moved out.
 
 ## 5. High-level design
@@ -246,7 +246,7 @@ flowchart LR
 1. **Front ends** (stateless): verify the signature and policy, look up the bucket's cell, stream
    bytes in and out, compute checksums, enforce per-prefix and per-account throttles.
 2. **Metadata partitions**: 40,000 Raft groups, each with one replica per AZ, owning a contiguous
-   key range; a write commits when 2 of 3 AZs have it in their logs ([`raft.py`](../consensus/raft.py)).
+   key range; a write commits when 2 of 3 AZs have it in their logs ([`raft.hpp`](../consensus/raft.hpp)).
 3. **Witness**: an in-memory, replicated service whose token for a key's bucket changes on every
    write before it is acknowledged, and lets caches prove freshness (6.2).
 4. **Extent directory and placement**: where each extent's shards live; placement spreads every
@@ -322,11 +322,11 @@ the budget leaves headroom for compaction, splits and a slow replica. When a ran
 it splits at its median *request* key; front ends return `503 Slow Down` while it does, and clients
 back off with jitter. Front ends cache the partition map and learn about splits from "moved"
 replies, the stale-map-and-redirect protocol of `Cluster` and `Client` in
-[`rebalance.py`](../partitioning/rebalance.py).
+[`rebalance.hpp`](../partitioning/rebalance.hpp).
 
 **Sequential keys defeat splitting.** A bucket writing 50k objects/s named
 `logs/2026-11-18T09:12:01.123Z-...` sends every new key to the *last* range: split it and the
-writes follow the new last range. `hot_spot_share` in [`rebalance.py`](../partitioning/rebalance.py)
+writes follow the new last range. `hot_spot_share` in [`rebalance.hpp`](../partitioning/rebalance.hpp)
 shows exactly this: under range partitioning the hot spot moves, it never spreads. The fix is in the
 key: a hash prefix with $\lceil 50{,}000 / 3{,}500 \rceil = 15$ or more buckets. The cost is paid by
 LIST-by-time, which now merges 16 ordered streams: decide with the application owner which access
@@ -358,7 +358,7 @@ consumer is analytics, not an interactive caller.
 
 Bytes are immutable and written before the commit, so consistency is purely a metadata property:
 "the key → version pointer is linearizable" (the toy's atomic `commit()` in
-[`object_store.py`](../blob_storage/object_store.py)). Writes are easy: one Raft log per partition
+[`object_store.hpp`](../blob_storage/object_store.hpp)). Writes are easy: one Raft log per partition
 orders them, conditions are checked by the leader at apply time. Reads are the problem, because
 3.5M/s of them should not all go to partition leaders across AZs.
 
@@ -366,7 +366,7 @@ orders them, conditions are checked by the leader at apply time. Reads are the p
 |---|---|---|---|---|
 | Read the leader | Every GET/HEAD/LIST hits the partition leader | Linearizable, simple | Leader load, cross-AZ hop for 2/3 of requests | LIST, cache misses |
 | Follower read + ReadIndex | Follower asks the leader for its commit index, waits until applied | Spreads load | Still a round trip to the leader | Lifecycle scans, LIST offload |
-| Leader leases | Leader serves reads locally while its lease is valid | No extra round trip | Correctness depends on bounded clock drift ([`lock.py`](../consensus/lock.py) shows what pauses do) | Inside the partition |
+| Leader leases | Leader serves reads locally while its lease is valid | No extra round trip | Correctness depends on bounded clock drift ([`lock.hpp`](../consensus/lock.hpp) shows what pauses do) | Inside the partition |
 | TTL cache in front ends | Serve cached metadata for N seconds | Fast | Eventually consistent: S3's behaviour before 2020 for overwrites and LIST | Never for the default contract |
 | **Cache + witness (read barrier)** | A write bumps its key bucket's token in an in-memory witness before it is acknowledged; a cache fill reads the token before the leader, and the entry is served only while the witness still holds that token | Cache hit rates with linearizable reads | A new service on the read path; must be correct under every interleaving | **Default for GET/HEAD** |
 
@@ -381,7 +381,18 @@ safe form:
   Raft commit and before acknowledging. Raw per-partition sequence numbers would not work as a
   barrier: a bucket mixes ~30,000 keys ($10^{13} / 3.3 \times 10^8$), and comparing one key's
   cached sequence with a bucket maximum fed by other keys almost never matches.
-- **Fill order: token first, then the leader.** On a miss the front end reads the witness token
+- **Fill order: token first, then the leader.** A write that lands between the two reads shows why:
+
+  ```text
+  leader first (wrong)               token first (right)
+  read leader: v1                    read token: 7
+  write v2, token 7 -> 8             write v2, token 7 -> 8
+  read token: 8                      read leader: v2
+  cache (v1, 8): the stale v1        cache (v2, 7): the next check sees 8,
+  is served as fresh                 one harmless extra miss
+  ```
+
+  On a miss the front end reads the witness token
   $T$, *then* reads the leader, and caches (value, $T$). A hit is served only while the witness
   still returns exactly $T$. Any write that becomes visible after the token read either changes the
   token or, if a higher log index already set the counter, was committed before the token read, so
@@ -389,7 +400,8 @@ safe form:
   already in the leader read. Reading the leader first would let a
   write slip in between and be cached under its own new token, which is a stale read.
 - **Entry lifetime, and what it does to hit rate.** Any write to any of a bucket's keys invalidates
-  the whole bucket. At the average peak load of 33 writes/s per partition (section 2), a bucket is
+  the whole bucket. At the average peak load of 33 writes/s per partition (section 2), shared by its
+  8,192 buckets, each bucket is
   written every $8{,}192 / 33 \approx 250$ s (equivalently $3.3 \times 10^8$ buckets / 1.3M
   writes/s), so an entry lives ~4 minutes (~8 at average load). The cache therefore absorbs keys
   re-read within minutes, the hot objects that would overload a leader, and the long tail misses
@@ -450,14 +462,17 @@ safe form:
   leader and returns `404`.
 - Prove it, do not argue it: S3's team reported model checking and proofs for its protocol; in an
   interview, say you would check histories with a linearizability checker like
-  [`linearizability.py`](../consensus/linearizability.py) under fault injection.
+  [`linearizability.hpp`](../consensus/linearizability.hpp) under fault injection.
 
 The cost of strong consistency, made concrete: one extra in-memory round trip per cached GET
 (~0.2–0.5 ms in-AZ), witness RAM, and a leader read on every miss. Nothing on the data plane.
 
 ### 6.3 Data placement and erasure coding across AZs
 
-The requirement "survive an AZ" decides the code: a stripe spread $n/3$ per AZ loses $n/3$ shards
+RS($k$, $m$) cuts a stripe into $k$ data shards and adds $m$ parity shards, and *any* $k$ of these
+$n = k + m$ shards give everything back. The smallest case stores the numbers $a$, $b$ and $a + b$: any two
+of the three give you both. The requirement "survive an AZ" decides the code: a stripe spread $n/3$ per AZ
+loses $n/3$ shards
 when an AZ disappears, so the parity count must exceed that.
 
 | Option | Layout | Overhead | Tolerates | Repair reads per byte | Pros | Cons |
@@ -466,11 +481,12 @@ when an AZ disappears, so the parity count must exceed that.
 | RS(10,4) in one AZ | 14 shards, single AZ | 1.4x | 4 disks, no AZ | 10 | Cheapest durable code | Dies with the AZ (a "one-zone" class) |
 | f4-style XOR | RS(10,4) in two AZs, XOR of the two in a third | 2.1x | AZ + 4 disks per AZ | 10 locally | Reads stay in one AZ | Two coded copies to manage; XOR decode on AZ loss |
 | RS(9,6) | 15 shards, 5/5/5 | 1.67x | AZ + 1 disk | 9 | Cheap | AZ + 1 is thin while an AZ is gone |
-| **RS(10,8)** | 18 shards, 6/6/6 | **1.8x** | **AZ + 2 disks** | 10 (1.67 for an AZ rebuild) | Survives an AZ and two more failures | Every large read is 2/3 cross-AZ; 18-way fan-out |
+| **RS(10,8)** | 18 shards, 6/6/6 | **1.8x** | **AZ + 2 disks** | 10 (1.67 for an AZ rebuild: 10 reads give 6 shards) | Survives an AZ and two more failures | Every large read is 2/3 cross-AZ; 18-way fan-out |
 
 **Durability under independent failures** (`durability.mttdl` and `mttr_hours` in
-[`durability.py`](../blob_storage/durability.py): AFR 2%, 24 TB drives, 100 rebuild helpers at
-50 MB/s each, 30 minutes to detect):
+[`durability.hpp`](../blob_storage/durability.hpp): AFR 2%, 24 TB drives, 100 rebuild helpers at
+50 MB/s each, 30 minutes to detect). MTTDL is the mean time to data loss of one stripe; a loss in one year
+has the chance 1 year ÷ MTTDL, and 10⁻¹² is 12 nines:
 
 | Scheme | MTTR | Nines per stripe-year |
 |---|---|---|
@@ -493,7 +509,7 @@ survivors once, 1.67 bytes per byte rebuilt, so ~600 PB takes ~5 days at 2.5 TB/
 surviving drives); spare *capacity* for those 600 PB is, so plan for months. Expected extent losses
 over 90 days on two AZs, with prioritized
 repair (stripes at their last margin rebuilt within ~6 h), from `durability.mttdl` on the surviving
-shards:
+shards, with $P = 1 - e^{-t/\text{MTTDL}} \approx t/\text{MTTDL}$ for $t$ = 90 days = 2,160 h:
 
 | Scheme | Shards left, tolerates | P(stripe lost in 90 days) | × $10^9$ extents | Objects lost |
 |---|---|---|---|---|
@@ -512,7 +528,7 @@ seals; a coding job writes the 18 shards, verifies them by decoding, flips the e
 entry and deletes the replicas. Objects over ~64 MiB skip the buffer and are striped directly as
 RS(10,8) by the front end, avoiding a second write of the bytes that dominate volume. Placement uses
 rendezvous hashing over nodes with failure-domain constraints (`ChunkStore.place` in
-[`object_store.py`](../blob_storage/object_store.py)) and limits how many distinct node sets stripes
+[`object_store.hpp`](../blob_storage/object_store.hpp)) and limits how many distinct node sets stripes
 use (copysets, [`blob_storage`](../blob_storage/) section 3): the narrower the set of node
 combinations that hold data, the fewer extents a burst of simultaneous node failures can kill,
 which is the correlated case the Markov model above ignores. The price is slower rebuilds, since
@@ -521,7 +537,7 @@ fewer peers share each dead node's data, so tune the scatter width rather than m
 **The AZ outage you will actually see is temporary, and it is an IOPS event.** With one AZ down, a
 small object whose data shard is there must be decoded from 10 other shards: 10 I/Os instead of 1.
 If a third of the HDD-served GETs (after an NVMe hot cache absorbs ~40%) become degraded:
-$1.8\text{M} \times (2/3 \times 1.5 + 1/3 \times 10) \approx 7.8$M IOPS against the 6M the two
+1.8M × (2/3 × 1.5 + 1/3 × 10) ≈ 7.8M IOPS against the 6M the two
 surviving AZs have. Plan the degraded mode: grow the hot cache's share, shed lower-priority traffic
 (LIST-heavy batch, lifecycle, scrub) first, and keep recently written objects in their replicated
 form longer, since they are the most read.
@@ -532,23 +548,25 @@ Durability is a process, not a replication factor. Four fleets run forever:
 
 - **Scrub.** Read every shard, verify its CRC: a mismatch turns the shard into an erasure that the
   code repairs like a dead disk (`scrub`, `repair` and `_healthy_shards` in
-  [`object_store.py`](../blob_storage/object_store.py); latent sector errors are a few percent of
+  [`object_store.hpp`](../blob_storage/object_store.hpp); latent sector errors are a few percent of
   disks, [`blob_storage`](../blob_storage/) section 14). At 20 MB/s per drive a pass takes 14 days;
   an undetected bad shard silently removes one unit of redundancy, so scrub rate is a durability
   knob.
 - **Repair, by priority.** Queue stripes by remaining margin: a stripe that has lost 7 of 18 shards
   is repaired before 10,000 stripes that lost 1. The steady state is ~4 dead drives a day and ~1 PB of
   repair reads; throttle against foreground IOPS, and spread each dead drive's rebuild over hundreds
-  of helpers because MTTR enters durability squared or worse (section 3 of
-  [`blob_storage`](../blob_storage/)).
+  of helpers because MTTR enters durability squared or worse: with $f$ tolerated losses the loss chance grows
+  as $\text{MTTR}^f$, so twice the repair time is 4x the risk for 3 copies ($f$ = 2) and 256x for RS(10,8)
+  (section 3 of [`blob_storage`](../blob_storage/)).
 - **Garbage collection.** A DELETE removes a pointer; the bytes are reclaimed when their extent is
   compacted. Track live bytes per extent; when an extent falls below a threshold, copy its live
   objects into a new extent (updating each pointer with a conditional write on the version so a
   concurrent overwrite wins), then retire the old extent after a grace period. The threshold is a
   RUM trade-off ([`storage_engines`](../storage_engines/) section 10): compacting at 50% live writes
   one byte per byte reclaimed (~1.5 PB/day of rewrites for our deletes); at 30% live, 0.43 bytes
-  per byte reclaimed but up to 70% of an extent wasted. An independent mark-and-sweep audit
-  (`referenced_digests` in [`object_store.py`](../blob_storage/object_store.py)) checks every
+  per byte reclaimed (live ÷ dead = 0.3 ÷ 0.7) but up to 70% of an extent wasted. An independent
+  mark-and-sweep audit
+  (`referenced_digests` in [`object_store.hpp`](../blob_storage/object_store.hpp)) checks every
   extent's live bytes against a scan of the index before anything is physically deleted.
 - **Lifecycle.** A daily scanner per partition (100 GB at 200 MB/s ≈ 500 s on a follower) evaluates
   rules: expire, delete non-current versions, abort old multipart uploads, transition classes.
@@ -561,12 +579,12 @@ Durability is a process, not a replication factor. Four fleets run forever:
 |---|---|---|---|---|
 | Delete bytes synchronously | DELETE frees space immediately | Simple accounting | Rewrites extents on the request path; no undo | Never at scale |
 | Refcounts per extent | +/− live bytes on commit and delete | Incremental, cheap | A lost decrement leaks, a double one destroys | **Online accounting** |
-| Mark and sweep | Scan the index, recompute live sets | Obviously correct | Scans 10^13 keys | **Audit before physical deletion** |
+| Mark and sweep | Scan the index, recompute live sets | Obviously correct | Scans 10¹³ keys | **Audit before physical deletion** |
 | Grace period + soft delete | Retire extents, delete after N days | Undo window for GC bugs | Space held longer | **Always** |
 
 **The dedup-free race still exists.** A multipart part or a staged PUT references bytes that no
 committed manifest does yet: GC must treat extents with in-flight uploads as live (the grace-period
-fix of [`blob_storage`](../blob_storage/) section 9, reproduced in `object_store.py`'s check).
+fix of [`blob_storage`](../blob_storage/) section 9, reproduced in `object_store.hpp`'s check).
 
 ### 6.5 Throughput, presigned URLs and auth on the hot path
 
@@ -584,7 +602,7 @@ one derived key per (access key, day, region) and verify locally in microseconds
 call is fetching the secret on a cache miss. **Presigned URLs** are the same signature placed in the
 query string with an expiry (SigV4 caps it at 7 days): your API authorizes, signs `(method, bucket,
 key, expiry)` and hands the URL to a browser that uploads straight to storage (`presign` and
-`verify_presigned` in [`object_store.py`](../blob_storage/object_store.py)). A presigned URL is a
+`verify_presigned` in [`object_store.hpp`](../blob_storage/object_store.hpp)). A presigned URL is a
 bearer token: scope it to one key and method, keep expiries in minutes, and know that the only
 revocation is revoking the credential that signed it, which is why short-lived role credentials sign
 better than long-lived user keys.
@@ -602,7 +620,7 @@ the new policy for longer than that bound.
 | 10x small-object PUTs | Metadata write rate, per-object overhead | Batching in Raft, bigger open-extent buffers; minimum billable size so pricing follows cost |
 | Bigger drives (24 → 50+ TB) | IOPS per TB halves, repair time doubles | More NVMe hot cache, wider spreading of each bucket over drives, more helpers per rebuild, LRC-style local repair for single failures ([`blob_storage`](../blob_storage/) section 6) |
 | Analytics and ML readers | Huge LIST and GET fan-out bursts | Inventory exports, prefix design guidance, request-rate auto-scaling ahead of known jobs |
-| One region's blast radius | A bad deploy or command takes down every bucket | **Cells:** split the region into independent cells (metadata partitions, storage, front ends), buckets assigned to cells, deploys cell by cell ([`architecture`](../architecture/) section 10, [`cells.py`](../architecture/cells.py)) |
+| One region's blast radius | A bad deploy or command takes down every bucket | **Cells:** split the region into independent cells (metadata partitions, storage, front ends), buckets assigned to cells, deploys cell by cell ([`architecture`](../architecture/) section 10, [`cells.hpp`](../architecture/cells.hpp)) |
 
 **Multi-region replication.** Strong consistency is per region; replication is asynchronous and
 per bucket. Each partition's committed log is the change feed (CDC, [`messaging`](../messaging/)
@@ -612,9 +630,9 @@ unreplicated version, target p99 < 15 minutes (the shape of S3 Replication Time 
 if 20% of ingest is replicated, $0.2 \times 2.16 = 0.43$ PB/day ≈ 40 Gb/s between regions. Delete
 markers are replicated only if asked; permanent version deletes are not, which is what protects
 replicas from a mistaken or malicious bulk delete. Verify replicas with Merkle trees over key
-ranges ([`merkle.py`](../replication/merkle.py)) rather than full scans. Two-way replication for
+ranges ([`merkle.hpp`](../replication/merkle.hpp)) rather than full scans. Two-way replication for
 active-active buckets resolves concurrent writes to one key by last-writer-wins on a hybrid
-logical clock ([`clocks.py`](../replication/clocks.py)): convergent, but one write silently loses,
+logical clock ([`clocks.hpp`](../replication/clocks.hpp)): convergent, but one write silently loses,
 so keep each key written in one region.
 
 ## 8. Reliability and failure modes
@@ -648,7 +666,7 @@ faster restarts by splitting the index into smaller cells) are this table's last
   buckets (S3 made Block Public Access and disabled ACLs the default for new buckets in 2023),
   because misconfigured public buckets are the classic cloud data leak.
 - **Encryption at rest:** envelope encryption with a data key per object wrapped by a KMS key
-  ([`envelope.py`](../security/envelope.py)); deleting a tenant's key crypto-shreds every shard,
+  ([`envelope.hpp`](../security/envelope.hpp)); deleting a tenant's key crypto-shreds every shard,
   replica and backup; S3 encrypts all new objects by default since January 2023.
 - **Integrity:** client checksums (CRC32C, SHA-256) verified before commit and stored with the
   object; CRCs catch accidents, signatures and AEAD tags catch attackers.
@@ -656,7 +674,7 @@ faster restarts by splitting the index into smaller cells) are this table's last
   plus MFA delete; replication to another account against credential compromise.
 - **Abuse:** malware and phishing hosted in public buckets (scan, takedown flow), presigned URL
   leakage (short expiries), request floods against one bucket (per-bucket throttles), noisy
-  tenants (shuffle-sharded front ends, [`shuffle_sharding.py`](../reliability/shuffle_sharding.py)).
+  tenants (shuffle-sharded front ends, [`shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp)).
 
 ## 10. Observability and SLOs
 
@@ -674,7 +692,7 @@ faster restarts by splitting the index into smaller cells) are this table's last
 
 Durability cannot be observed by waiting for losses; observe its inputs (margins, backlog, scrub
 age, failure rates by drive model) and burn-rate-alert on them
-([`slo.py`](../observability/slo.py)).
+([`slo.hpp`](../observability/slo.hpp)).
 
 ## 11. Cost
 
@@ -697,11 +715,12 @@ metadata nodes (32 vCPU, 30 TB NVMe) at an assumed \$2,500/month; NVMe cache at 
 **≈ \$12.3 per logical TB-month**, against a list price of ~\$23/TB-month for S3 Standard storage
 (before request and egress fees). Data is ~73% of the cost, so the levers are: the code's overhead
 (1.8x to ~1.5x would save \$1.5M/month, at the price of AZ tolerance), drive density, cold tiers
-on cheaper media, and compaction thresholds. Had you used 3x replication: $3.0 \times 1\text{M TB}
-\times \$5 = \$15$M for data alone.
+on cheaper media, and compaction thresholds. Had you used 3x replication: 3.0 × 1M TB × \$5 = \$15M for
+data alone.
 
-**Small objects are metadata-priced.** Metadata costs $\$2{,}500 / 30\text{ TB} \approx \$83$ per
-TB-month of NVMe, and each object carries ~1.2 KB of it (3 replicas × 400 B):
+**Small objects are metadata-priced.** Metadata costs \$2,500 ÷ 30 TB ≈ \$83 per
+TB-month of NVMe, and each object carries ~1.2 KB of it (3 replicas × 400 B). An object of size $s$ costs as
+much to index as to store when
 
 ```math
 \text{metadata} = 1.2\text{ KB} \times \$83/\text{TB} \quad\text{vs}\quad \text{data} = 1.8 \times s \times \$5/\text{TB} \quad\Rightarrow\quad s^{*} = \frac{1.2 \times 83}{1.8 \times 5} \approx 11\text{ KB}
@@ -770,7 +789,7 @@ Principal-only insights:
    Its requests to one key range exceed that partition's budget (on the order of 3,500 writes or
    5,500 reads per second) and the range is splitting or cannot split further (sequential keys).
    Retry with exponential backoff and full jitter, ramp gradually, and spread keys across prefixes;
-   a retry storm without jitter keeps the partition saturated ([`metastable.py`](../reliability/metastable.py)).
+   a retry storm without jitter keeps the partition saturated ([`metastable.hpp`](../reliability/metastable.hpp)).
 
    </details>
 
@@ -797,9 +816,14 @@ Principal-only insights:
 5. Show the durability math for 11 nines.
    <details><summary>Answer</summary>
 
-   Model each stripe as a Markov chain: failures at $(n-i)\lambda$, repairs at $i\mu$. Approximately
-   $\text{MTTDL} \approx f!\,\mu^f (n-f-1)! / (n!\,\lambda^{f+1})$, so each tolerated failure
-   multiplies MTTDL by about $\mu/\lambda$. With AFR 2% and 24 TB drives, 3x replication gives ~12
+   Model each stripe as a Markov chain with $i$ of its $n$ shards lost: failures at $(n-i)\lambda$, repairs
+   at $i\mu$ ($\lambda$ = failures per hour of one disk, $\mu$ = 1/MTTR). Start with two copies: one of them
+   fails after $1/(2\lambda)$ hours on average, and the other fails before the repair ends in only a fraction
+   $\lambda/\mu$ of the cases, so $\text{MTTDL} \approx \mu/(2\lambda^2)$. Every extra tolerated failure is one
+   more such race. For $f$ tolerated failures
+   $\text{MTTDL} \approx f! \mu^f (n-f-1)! / (n! \lambda^{f+1})$, so each tolerated failure
+   multiplies MTTDL by about $\mu/\lambda$. With AFR 2% ($\lambda$ = 2.3 × 10⁻⁶) and 24 TB drives, 3x
+   replication ($\mu$ = 1/1.8 h) gives $\mu^2/(3\lambda^3)$ = 8 × 10¹⁵ h ≈ 10¹² years: ~12
    nines per stripe-year, RS(10,8) ~32. Then go to the fleet: $10^{13}$ objects × $10^{-11}$ = 100
    objects/year, and show that correlated events (AZ loss, firmware, operators, software bugs)
    dominate, which is why the code tolerates an AZ plus two failures.

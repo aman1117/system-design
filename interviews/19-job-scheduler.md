@@ -10,11 +10,11 @@
 becomes three hard problems: finding what is due without scanning everything, firing each run once
 even while machines pause and fail, and surviving 15 million `0 * * * *` jobs becoming due in the
 same second. Your modules hold the mechanisms: leases and fencing in
-[`consensus/lock.py`](../consensus/lock.py), Raft in [`consensus/raft.py`](../consensus/raft.py),
-visibility timeouts and DLQs in [`messaging/work_queue.py`](../messaging/work_queue.py), the outbox
-in [`messaging/outbox.py`](../messaging/outbox.py), backoff and token buckets in
-[`reliability/resilience.py`](../reliability/resilience.py) and
-[`reliability/rate_limiters.py`](../reliability/rate_limiters.py).
+[`consensus/lock.hpp`](../consensus/lock.hpp), Raft in [`consensus/raft.hpp`](../consensus/raft.hpp),
+visibility timeouts and DLQs in [`messaging/work_queue.hpp`](../messaging/work_queue.hpp), the outbox
+in [`messaging/outbox.hpp`](../messaging/outbox.hpp), backoff and token buckets in
+[`reliability/resilience.hpp`](../reliability/resilience.hpp) and
+[`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp).
 
 ---
 
@@ -63,6 +63,9 @@ in [`messaging/outbox.py`](../messaging/outbox.py), backoff and token buckets in
 | Semantics | At-least-once triggering; duplicates detectable by an idempotency key; `forbid` never runs two copies concurrently |
 | Scale | 50M recurring schedules, 500M one-off tasks per day |
 
+**Reading the targets:** p99 lateness < 2 s means that 99 of every 100 runs start less than 2 s
+late. 99.99% on time allows 1 late run in 10,000, which is still 5 million runs a month here.
+
 **Out of scope:** DAG orchestration (use a durable workflow engine on top; see
 [`architecture`](../architecture/) sagas and workflows), the compute cluster itself
 ([`CI/CD platform`](28-ci-cd-platform.md) design).
@@ -72,7 +75,7 @@ in [`messaging/outbox.py`](../messaging/outbox.py), backoff and token buckets in
 ## 2. Back-of-the-envelope estimates
 
 **Assumptions:** 50M recurring schedules averaging one run per hour; 500M one-off tasks/day with an
-average delay of one day; job definition 1 KB; run record 200 B; 30% of hourly schedules are
+average delay of one day; job definition 1 KB; run record 200 bytes; 30% of hourly schedules are
 written for minute 0 of the hour.
 
 **Average fire rate**
@@ -83,15 +86,16 @@ written for minute 0 of the hour.
 
 **The top-of-hour herd**
 
-- $0.3 \times 50\text{M} = 15$M fires due at hh:00:00.
+- $0.3 \times 50\text{M} = 15\text{M}$ fires due at hh:00:00.
 - Fired literally at once: 15M/s, impossible for any store.
 - Spread over a 60 s window: $15\text{M} / 60 = 250{,}000$/s. Over 5 min: 50,000/s.
 - Design point: default schedules (assume 1/3, 5M) get a **stable hash offset within 60 s**
-  ($5\text{M}/60 = 83$k/s) and flexible ones (10M) are placed over 5 minutes ($10\text{M}/300 = 33$k/s).
-  The herd lands **on top of the baseline**, which does not pause at hh:00: the other 70% of hourly
-  schedules ($35\text{M}/3{,}600 = 9.7$k/s) and the one-offs (5.8k/s). Peak in the first minute:
-  $83 + 33 + 9.7 + 5.8 \approx$ **~132,000 fires/s**, 6.6x the average. The offset is part of
-  `next_fire_at`, so the 2 s lateness SLO is measured against it and nobody is surprised.
+  ($5\text{M}/60 = 83\text{k}$ per second) and flexible ones (10M) are placed over 5 minutes
+  ($10\text{M}/300 = 33\text{k}$ per second). The herd lands **on top of the baseline**, which does
+  not pause at hh:00: the other 70% of hourly schedules ($35\text{M}/3{,}600 = 9.7\text{k}$ per
+  second) and the one-offs (5.8k/s). Peak in the first minute: $83 + 33 + 9.7 + 5.8 \approx$
+  **~132,000 fires/s**, 6.6x the average. The offset is part of `next_fire_at`, so the 2 s lateness
+  SLO is measured against it and nobody is surprised.
 - Truly exact `hh:00:00` is a quota-limited opt-in (say 150k schedules). Firing them inside 2 s
   would add 75k fires/s × 4 row writes = 300k row writes/s on top of the herd. Instead their fire
   transactions are **pre-committed during the preceding minute** (run row + outbox row with
@@ -101,18 +105,19 @@ written for minute 0 of the hour.
 **Storage**
 
 - Schedules: $50\text{M} \times 1\ \text{KB} = 50$ GB.
-- Pending one-offs: Little's law, $L = \lambda W = 5{,}800/\text{s} \times 86{,}400\ \text{s} = 500$M
-  pending × 1 KB = 500 GB.
-- Run history: $20{,}000 \times 86{,}400 = 1.73$B runs/day × 200 B = 346 GB/day; 30 days = 10 TB
-  (time-partitioned, TTL, outside the hot store).
+- Pending one-offs: Little's law, $L = \lambda W$: the number waiting ($L$) is the number arriving
+  per second ($\lambda$) times the seconds each one waits ($W$). Here
+  $5{,}800/\text{s} \times 86{,}400\ \text{s} = 500\text{M}$ pending × 1 KB = 500 GB.
+- Run history: $20{,}000 \times 86{,}400 = 1.73$ billion runs/day × 200 bytes = 346 GB/day; 30 days
+  = 10 TB (time-partitioned, TTL, outside the hot store).
 
-**Writes per fire:** in one transaction, insert the run row, advance `next_fire_at`, insert an outbox
-row (3 row writes); later, a completion update (1): **4 row writes per fire**. Peak: $132\text{k}
-\times 4 = 528$k row writes/s. At an assumed 20k row writes/s per primary with batched
-transactions: $528 / 20 = 26.4$ → **27 shards**.
+**Writes per fire:** in one transaction, insert the run row, advance `next_fire_at`, insert an
+outbox row (3 row writes); later, a completion update (1): **4 row writes per fire**. Peak:
+$132\text{k} \times 4 = 528\text{k}$ row writes/s. At an assumed 20k row writes/s per primary with
+batched transactions: $528 / 20 = 26.4$ → **27 shards**.
 
-**Lookahead memory:** schedulers preload what is due in the next 60 s: at peak ~$132\text{k} \times
-60 = 7.9$M entries × ~200 B = 1.6 GB across the scheduler fleet.
+**Lookahead memory:** schedulers preload what is due in the next 60 s: at peak
+$132\text{k} \times 60 = 7.9\text{M}$ entries × ~200 bytes = 1.6 GB across the scheduler fleet.
 
 **Concurrency in flight:** most targets acknowledge in ~200 ms (enqueue, webhook 202), so in-flight
 dispatches $= 132{,}000 \times 0.2 = 26{,}400$ at peak; long-running jobs run elsewhere and report
@@ -242,7 +247,7 @@ flowchart LR
 - **Schedule API** validates cron and time zone, computes the first `next_fire_at` (with the
   schedule's stable jitter offset), enforces quotas, and writes the row.
 - **Coordination service** grants each scheduler node leases on a set of partitions, each with a
-  monotonically increasing epoch used as a fencing token ([`consensus/lock.py`](../consensus/lock.py)).
+  monotonically increasing epoch used as a fencing token ([`consensus/lock.hpp`](../consensus/lock.hpp)).
 - **Scheduler nodes** load due rows for their partitions every few seconds into an in-memory
   timing wheel; at fire time they run the fire transaction; nothing else talks to targets.
 - **Outbox relay** publishes committed fires to the **dispatch queue** (the dual write between DB
@@ -296,7 +301,10 @@ regardless of fire rate; the wheel holds ~7.9M entries at peak (1.6 GB fleet-wid
 created for "in 10 seconds" lands inside an already-loaded window, so the API also sends it to the
 owning scheduler (best effort; the next scan catches it within 2 s).
 
-**Choice:** durable index + lookahead + hierarchical timing wheel (O(1) insert and tick).
+**Choice:** durable index + lookahead + hierarchical timing wheel (O(1) insert and tick). The wheel
+works like a clock face with 60 one-second slots: a job due in 47 s goes into slot (now + 47) mod
+60, which is one step however many jobs wait, and every second the scheduler fires one slot.
+"Hierarchical" means that later jobs wait on a second wheel with one slot per minute.
 
 ### 6.2 Ownership: exactly one scheduler per partition
 
@@ -315,14 +323,15 @@ transaction updates a schedule only `WHERE owner_epoch <= :my_epoch` and sets
 updates zero rows and aborts; if both race on the same occurrence first, the `runs` primary key
 `(schedule_id, scheduled_for)` lets only one transaction commit.
 
-**Failover math.** Lease TTL 10 s, renewal every 3 s. A dead node's partitions are re-leased after
-≤ 10 s, the new owner scans its lookahead (~100 ms per partition), and fires overdue runs
-immediately: worst-case lateness ≈ 10–11 s for runs due during the gap. With 32 schedulers and one
-failure per node per month, affected partitions are ~1/32 of the fleet for ~10 s per failure:
-expected late runs per month $\approx 32 \times 20{,}000/\text{s} \times 10\ \text{s} / 32 = 200{,}000$
-of 52.6B, $4 \times 10^{-6}$, comfortably inside the 99.99% on-time SLO.
+**Failover math.** Lease TTL 10 s, renewal every 3 s. A dead node's partitions are re-leased after ≤
+10 s, the new owner scans its lookahead (~100 ms per partition), and fires overdue runs immediately:
+worst-case lateness ≈ 10–11 s for runs due during the gap. With 32 schedulers and one failure per
+node per month, affected partitions are ~1/32 of the fleet for ~10 s per failure: expected late runs
+per month $\approx 32 \times 20{,}000/\text{s} \times 10\ \text{s} / 32 = 200{,}000$ of 52.6
+billion, $4 \times 10^{-6}$, comfortably inside the 99.99% on-time SLO. The 32 cancels: twice as
+many schedulers fail twice as often, but each failure stops half as many runs.
 
-**Choice:** 1,024 partition leases from etcd ([`consensus/raft.py`](../consensus/raft.py) is the toy),
+**Choice:** 1,024 partition leases from etcd ([`consensus/raft.hpp`](../consensus/raft.hpp) is the toy),
 fencing epochs checked by the store, unique run keys as the backstop.
 
 ### 6.3 Execution semantics: at-least-once, made harmless
@@ -335,7 +344,7 @@ fencing epochs checked by the store, unique run keys as the backstop.
 | Leases with heartbeats + fencing token | Running attempt holds a lease; target rejects older tokens | Safe `FORBID` concurrency, recovers stuck runs | Targets must check tokens | Long-running jobs |
 
 **Mechanics.** The executor receives a run with a visibility timeout
-([`messaging/work_queue.py`](../messaging/work_queue.py)); for long runs it hands off to the batch
+([`messaging/work_queue.hpp`](../messaging/work_queue.hpp)); for long runs it hands off to the batch
 platform and the run's lease is extended by heartbeats. If heartbeats stop for longer than the
 lease, the run is marked `TIMED_OUT` and retried with a **new fencing token**; a zombie attempt that
 reports later presents the old token and is rejected. `FORBID` means "do not fire a new run while a
@@ -343,9 +352,10 @@ run with an unexpired lease exists" (the next fire is skipped or delayed per pol
 cancels the old attempt by bumping the token.
 
 **Retries:** exponential backoff with full jitter (`backoff()` in
-[`reliability/resilience.py`](../reliability/resilience.py)), max attempts, then the run moves to a
-per-tenant DLQ visible in the UI. Retries are themselves triggers in the store, so a retry survives
-a scheduler crash.
+[`reliability/resilience.hpp`](../reliability/resilience.hpp)), max attempts, then the run moves to a
+per-tenant DLQ visible in the UI. Full jitter means: before retry $k$ = 0, 1, 2, ..., wait a random
+time between 0 and the smaller of a cap and $\text{base} \times 2^k$. Retries are themselves
+triggers in the store, so a retry survives a scheduler crash.
 
 **Choice:** outbox + idempotency key for every target; leases and fencing tokens for long runs.
 Document the contract: "you may receive a run more than once; dedupe on `run_id`".
@@ -356,7 +366,7 @@ Document the contract: "you may receive a run more than once; dedupe on `run_id`
 |---|---|---|---|---|
 | Fire exactly on time | No spreading | Predictable | 15M/s spikes; downstream DBs hammered | Never as a default |
 | Random jitter per run | Random delay in a window each time | Spreads load | Run times move every period | One-offs |
-| Stable hash jitter | Offset = hash(schedule_id) mod window | Spread and predictable per job (Jenkins' `H` cron syntax) | Job owners must accept an offset | Default for recurring |
+| Stable hash jitter | Offset = hash(schedule_id) mod window, the remainder of a division: 7,384,219 mod 300 = 19, so this job always starts 19 s after the hour | Spread and predictable per job (Jenkins' `H` cron syntax) | Job owners must accept an offset | Default for recurring |
 | Flexible windows | Tenant declares "any time within N minutes"; scheduler places the run | Lets the scheduler level load | API concept to teach | Batch-type work |
 | Admission control at dispatch | Per-tenant token buckets, priority queues, weighted fair dequeue | Protects shared targets and tenants from each other | Delays low-priority work | Always |
 
@@ -366,8 +376,8 @@ firing underneath, and the few exact-time opt-ins are pre-staged
 (section 2). Downstream matters too: if 20,000
 tenants' jobs all query a shared database at 02:00, the scheduler is the load generator behind that
 database's outage. Per-tenant concurrency caps and token buckets
-([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)) bound it; shuffle-sharded dispatch
-queues ([`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py)) stop one tenant's
+([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)) bound it; shuffle-sharded dispatch
+queues ([`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp)) stop one tenant's
 backlog from delaying everyone.
 
 **Choice:** stable hash jitter by default (exact-time opt-in with quota), flexible windows for batch
@@ -444,10 +454,10 @@ lock service is unreachable would turn a control-plane outage into a data-plane 
 
 The key idea from Google's cron work: **monitor expected fires against actual fires**, independently
 of the scheduler's own view. Dashboards: lateness histogram (merge histograms, not percentiles:
-[`observability/sketches.py`](../observability/sketches.py)), fires/s vs forecast herd, leases per
+[`observability/sketches.hpp`](../observability/sketches.hpp)), fires/s vs forecast herd, leases per
 node and rebalances, outbox age, dispatch queue depth per priority and tenant, retries and DLQ
-inflow, per-target error rates. Burn-rate alerts on the on-time SLO
-([`observability/slo.py`](../observability/slo.py)).
+inflow, per-target error rates. Burn-rate alerts (error rate ÷ allowed error rate) on the on-time
+SLO ([`observability/slo.hpp`](../observability/slo.hpp)).
 
 ---
 
@@ -466,15 +476,16 @@ Assumed list prices: database node (16 vCPU, 128 GB, NVMe) about \$1.50/hour; ge
 | Run history | 10,000 GB × \$0.023 | \$230 |
 | **Total** | | **≈ \$137,000** |
 
-Per fire: $20{,}000/\text{s} \times 2{,}628{,}000\ \text{s} = 52.6$B fires/month, so \$137,000 / 52,560
-million = **\$2.6 per million fires**. A managed scheduler priced around \$1 per million invocations
-would be cheaper on infrastructure alone; building is justified by requirements (fencing tokens,
-custom fairness, integration) or by negotiating leverage, not by the bill.
+Per fire: $20{,}000/\text{s} \times 2{,}628{,}000\ \text{s} = 52.6$ billion fires/month, so
+\$137,000 / 52,560 million = **\$2.6 per million fires**. A managed scheduler priced around \$1 per
+million invocations would be cheaper on infrastructure alone; building is justified by requirements
+(fencing tokens, custom fairness, integration) or by negotiating leverage, not by the bill.
 
 **Levers:** the store is 65% of the bill and is sized by the herd, so widen default jitter windows
-(every 2x wider window halves the herd's share of peak writes; the ~15.5k/s baseline stays); batch fire transactions per partition per tick (fewer
-commits, same rows); move one-off tasks to time-bucketed tables dropped wholesale; keep history out
-of the hot store.
+(every 2x wider window halves the herd's share of peak writes; the ~15.5k/s baseline stays); batch
+fire transactions per partition per tick (fewer commits, same rows); move one-off tasks to
+time-bucketed tables dropped wholesale; keep history out of the hot store. The first lever works
+because rate = jobs / window: 5M jobs in 60 s are 83k/s, in 120 s they are 42k/s.
 
 ---
 

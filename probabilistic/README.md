@@ -449,7 +449,7 @@ set, near the floor, ideal for immutable SSTables or shipped blocklists.
 | Counting Bloom | yes | yes | ~58 (4-bit counters) | k | rarely: cuckoo is better |
 | Cuckoo (b = 4) | yes | yes, until ~95% full | 13.6 | 2 | deletes, tight FPR |
 | Quotient | yes | yes, resizable | ~13–15 | 1–2 (linear probe) | deletes plus resize/merge |
-| XOR / binary fuse | no | no (static) | ~12.3 / ~11.3 ($1.23$ / $1.13 \log_2(1/p)$) | 3 | immutable sets |
+| XOR / binary fuse | no | no (static) | ~12.3 / ~11.3 (1.23 or 1.13 times $\log_2(1/p)$ bits) | 3 | immutable sets |
 
 ## 6. Count-Min sketch and Count sketch
 

@@ -85,7 +85,9 @@ model architecture research, the ads auction (ads are slots the re-ranker fills)
 - New items: 20M ÷ 86,400 = **231 uploads/s**, each needing an embedding and an index insert.
 
 **The funnel (candidates scored per request):** ~5,000 retrieved → light ranker keeps 500 →
-heavy ranker scores 500 → re-ranker picks 10 (plus 20 cached for the next page).
+heavy ranker scores 500 → re-ranker picks 10 (plus 20 cached for the next page). Two units that
+look alike: a **FLOP** is one addition or multiplication, an amount of work; **FLOP/s** is a
+speed. Work per second ÷ speed of one machine = number of machines.
 
 | Stage | Items/s at peak | Cost per item (assumed) | Compute at peak | Hardware |
 |---|---|---|---|---|
@@ -94,7 +96,9 @@ heavy ranker scores 500 → re-ranker picks 10 (plus 20 cached for the next page
 | Heavy ranker | 260k × 500 = 1.3 × 10⁸ | 0.2 GFLOP after sharing the user-side work | 2.6 × 10¹⁶ FLOP/s = 26 PFLOP/s | 130 GPUs at 200 TFLOP/s effective; **~220** at 60% target |
 
 Why not exact search: over 100M 64-dimensional embeddings it is 10⁸ × 64 × 2 = 12.8 GFLOP per
-query; × 520k queries/s = 6.7 PFLOP/s, ~35 GPUs of batched matrix multiplication, plus a
+query (one dot product of 64 numbers is 64 multiplications and 64 additions); × 520k queries/s =
+6.7 PFLOP/s of batched matrix multiplication. At 200 TFLOP/s that is 33 GPUs running flat out, or
+~56 at the same 60% target as the table, plus a
 top-1,500 selection over 10⁸ scores per query (5 × 10¹³ scores/s to scan), which is where GPU
 brute force actually struggles. At this size exact search is a real option (and it is the
 recall ground truth), but it grows with corpus × QPS: at 10x both it is 100x, while HNSW's cost
@@ -117,9 +121,11 @@ one machine's RAM, so you replicate the whole index for throughput instead of sh
 **Training data and the feature snapshot:** logging the ~2 KB feature snapshot for every
 impression is 2.6M/s × 2 KB = **5.2 GB/s at peak** (1.74 GB/s average, 150 TB/day). Pushed
 through Kafka into a streaming label join it becomes a major system of its own: the 10-minute join
-window holds 2.6M/s × 600 s × 2 KB ≈ **3.1 TB of state** at peak, and with replication factor 3
-across three zones each byte crosses a zone ~3.3 times (producer to leader 2/3 of the time, two
-follower copies, one consumer group 2/3), so 4.6 PB/month × 3.3 × \$0.02/GB ≈ **\$300k/month of
+window holds 2.6M/s × 600 s × 2 KB ≈ **3.1 TB of state** at peak (Little's law: what is inside =
+arrival rate × time each one stays; 10 visitors a minute who stay 5 minutes means 50 in the shop).
+With replication factor 3 across three zones each byte crosses a zone ~3.3 times: producer to
+leader 2/3 of the time (the leader is in the producer's own zone one time in three), two follower
+copies, and one consumer group, again 2/3. So 4.6 PB/month × 3.3 × \$0.02/GB ≈ **\$300k/month of
 cross-AZ transfer**, on top of several times the broker fleet. So snapshots go to a **TTL'd
 feature-log store keyed by `impression_id`** (section 6.4): each orchestrator writes them in its
 own zone to object-storage files partitioned by hour and `user_id` bucket (no inter-zone charge),
@@ -129,14 +135,15 @@ row. Training keeps all positives (~10% of impressions, 7.5B) and 10% of negativ
 
 **So what**
 
-1. **The funnel is a cost curve.** Every stage is ~10x more expensive per item and sees ~10x fewer
-   items; the heavy ranker's 500 is the number that sets the GPU bill (section 11).
+1. **The funnel is a cost curve.** The heavy ranker costs 2,000x more per item than the light one
+   (0.2 GFLOP vs 0.1 MFLOP) but sees only 10x fewer items, so it needs 200x the compute: its 500
+   is the number that sets the GPU bill (section 11).
 2. **Feature fetch, not model FLOPs, is the latency risk**: 130 GB/s of item features forces an
    in-process cache, and user features are one 20 KB read that must not miss its 10 ms budget.
 3. **ANN vs exact is a cost and growth decision**: ~55 CPU boxes (\$27.5k/month) at ~95% recall
-   against ~35 GPUs (~\$64k/month), both on the same 3-year-commitment price basis (section 11),
-   plus top-k selection that scales with corpus × QPS. The HNSW
-   index fits in RAM: replicate, do not shard, until the corpus grows ~10x (variant 4).
+   against ~56 GPUs (~\$102k/month, 3.7x more), both at 60% load and on the same
+   3-year-commitment price basis (section 11), plus top-k selection that scales with corpus × QPS.
+   The HNSW index fits in RAM: replicate, do not shard, until the corpus grows ~10x (variant 4).
 4. **The log streams (5.2M records/s) are the system's training data**: impression logging is on
    the critical path of model quality, not an analytics afterthought, and its bulky part (the
    2 KB snapshots, 13x the 150 B rows) must bypass the streaming path.
@@ -230,23 +237,30 @@ RAM and in-process. Logs are partitioned by `user_id` so a user's impressions an
 the same partition, which makes the label join local and keeps a user's events ordered
 ([`messaging`](../messaging/) section 5). The **seen filter** is a Bloom filter
 ([`probabilistic`](../probabilistic/) section 3), and it must be sized for the **heavy tail, not
-the average user**. An average user sees ~150 items/day, 4,500 in 30 days; one 30-day filter at
-1% false-positive rate would need $m = -n \ln p / (\ln 2)^2 = 4{,}500 \times 4.6 / 0.48 \approx 43{,}000$ bits =
-5.3 KB with 7 hashes. A p99 user scrolling ~4 hours a day sees ~1,500 items/day, 45,000 in 30
-days: in that same 5.3 KB filter the false-positive rate is $(1 - e^{-7 \cdot 45{,}000 / 43{,}000})^7
-\approx 99.5\%$, so 5,000 candidates shrink to ~25 and the most engaged users get an empty
+the average user**. For $n$ items and a false-positive rate (FPR) $p$, a filter needs
+$m = -n \ln p / (\ln 2)^2$ bits and $k = (m/n) \ln 2$ hashes, where $\ln$ is the natural logarithm
+([`probabilistic`](../probabilistic/) section 3 derives both). Ten items at 1% need 10 × 4.6 / 0.48 = 96
+bits and 7 hashes. An average user sees ~150 items/day, 4,500 in 30 days; one 30-day filter at 1%
+would need $4{,}500 \times 4.6 / 0.48 \approx 43{,}000$ bits = 5.3 KB with 7 hashes. A p99 user
+scrolling ~4 hours a day sees ~1,500 items/day, 45,000 in 30 days. In that same 5.3 KB filter a bit
+is still 0 with probability $e^{-7 \cdot 45{,}000 / 43{,}000} \approx 0.0007$, and a false positive
+needs all 7 checked bits to be 1: $(1 - 0.0007)^7 \approx 0.995$. So 99.5% of unseen items look seen,
+5,000 candidates shrink to ~25 and the most engaged users get an empty
 feed. So size per **activity tier** (recomputed weekly; $m$ is linear in $n$). Entries must also
 **age out**, and a Bloom filter cannot delete, so each user has **two rotating 15-day filters**:
 inserts go to the current one, a lookup checks both, and every 15 days the previous one is
 dropped and an empty one starts, so the last 15–30 days are always covered. A lookup is a false
-positive if either filter says yes, so the FPRs add and each filter is built for 0.5%: an
-average user puts 15 × 150 = 2,250 items in one, $m = 2{,}250 \times \ln 200 / (\ln 2)^2 \approx
-2{,}250 \times 5.3 / 0.48 \approx 24{,}800$ bits ≈ 3.1 KB with 8 hashes, **6.2 KB per user** for the
+positive if either filter says yes, so for small rates the FPRs add ($1 - (1-p)^2 = 2p - p^2 \approx 2p$)
+and each filter is built for 0.5%: an
+average user puts 15 × 150 = 2,250 items in one,
+$m = 2{,}250 \times \ln 200 / (\ln 2)^2 \approx 2{,}250 \times 5.3 / 0.48 \approx 24{,}800$ bits ≈ 3.1 KB
+with 8 hashes, **6.2 KB per user** for the
 pair; a p99 user puts 22,500 in one, 31 KB each, **62 KB at p99**. (Inside a period, a
 **scalable Bloom filter** that adds a slice with a tighter FPR whenever the current one reaches
 its design count avoids mis-tiering a user whose activity jumps; see
-[`probabilistic`](../probabilistic/) section 4, `ScalableBloomFilter`; its total FPR stays bounded
-because the slices' FPRs form a geometric series.) If heavy users are ~10% of requests, the fetch
+[`probabilistic`](../probabilistic/) section 4, `ScalableBloomFilter`; its total FPR stays below $p$
+because the slices get $p/2$, $p/4$, $p/8$, …: each one takes half of what is left, a geometric
+series.) If heavy users are ~10% of requests, the fetch
 is 260k/s × (0.9 × 6.2 + 0.1 × 62) KB = 260k/s × 11.8 KB ≈ **3.1 GB/s**, so co-locate it with the
 user-feature row. The error direction is the right one: a
 false positive hides an unseen item (harmless while the rate stays near 1%), a false negative
@@ -337,7 +351,9 @@ sequenceDiagram
 (deadline; a late source is dropped, not waited for) · filters 5 ms · light ranker 20 ms · item
 features + heavy ranker 60 ms · re-rank 10 ms · logging (asynchronous) 0 ms · serialization and
 network 20 ms · ~40 ms slack for fan-out tails ([`estimation`](../estimation/) section 9: the
-p99 of the slowest of ten sources is far worse than the p99 of one).
+p99 of the slowest of ten sources is far worse than the p99 of one). These are budgets enforced
+by deadlines: measured p99s do not add up
+([`33-vector-search-rag.md`](33-vector-search-rag.md) section 10 shows why).
 
 **Critical path: turning an impression into a training example**
 
@@ -388,9 +404,12 @@ that the ranker picks its items and engagement rises.
 
 **Training the towers.** In-batch sampled softmax: for a batch of $B$ (user, engaged item) pairs,
 every other item in the batch is a negative (the InfoNCE loss of the ML repo's
-[rag module](https://github.com/aman1117/ml/tree/main/rag) section 6). Popular items appear in
-more batches, so they are over-penalized as negatives; correct each logit by the item's
-sampling probability $Q(i)$ (Yi et al., RecSys 2019):
+[rag module](https://github.com/aman1117/ml/tree/main/rag) section 6). The score of a pair is the
+dot product $\langle \mathbf{u}, \mathbf{v}_i \rangle$ of the two vectors, and softmax turns scores
+into probabilities: $e^{s_i} / \sum_j e^{s_j}$. Popular items appear in
+more batches, so they are over-penalized as negatives: an item twice as popular is counted twice as
+often in that sum. Dividing its $e^{s}$ by its sampling probability $Q(i)$ undoes this, and since
+$e^{s} / Q = e^{s - \log Q}$ the correction is one subtraction (Yi et al., RecSys 2019):
 
 ```math
 s^{c}(u, i) = \langle \mathbf{u}, \mathbf{v}_i \rangle - \log Q(i)
@@ -422,8 +441,9 @@ $Q(i)$ is estimated in a streaming fashion from how often item $i$ appears in ba
 | **Three stages** | Retrieval 5,000 → light ranker 500 → heavy ranker | Spends heavy compute where it matters | Stages can disagree (the light ranker prunes items the heavy one would love) | **Default at this scale** |
 | Cascade with early exit | Stop scoring once confident | Saves compute | Hard to calibrate and debug | Later optimization |
 
-**The heavy ranker** is multi-task: one network with shared layers predicting $P(\text{watch} >
-50\%)$, $E[\text{watch time}]$, $P(\text{like})$, $P(\text{share})$, $P(\text{skip})$,
+**The heavy ranker** is multi-task: one network with shared layers predicting several
+probabilities ($P$) and one average ($E$): $P(\text{watch more than half})$,
+$E[\text{watch time}]$, $P(\text{like})$, $P(\text{share})$, $P(\text{skip})$,
 $P(\text{not interested})$ (MMoE-style experts let tasks share without fighting, as in YouTube's
 2019 "watch next" ranker). The final value is a weighted combination:
 
@@ -434,7 +454,10 @@ $P(\text{not interested})$ (MMoE-style experts let tasks share without fighting,
 The weights are a **product decision tuned by A/B tests**, not learned, and they only make sense
 if each head is **calibrated** (predicted 10% means 10%). Negative downsampling breaks
 calibration: trained with negatives kept at rate $r = 0.1$, a predicted $p'$ must be corrected to
-$p = p' / (p' + (1 - p')/r)$ (He et al., ADKDD 2014). Monitor calibration per head in production.
+$p = p' / (p' + (1 - p')/r)$ (He et al., ADKDD 2014). Example: 100 clicks in 10,000 views is 1%.
+Keep the clicks and a tenth of the other 9,900: now 100 of 1,090 rows are clicks, the model learns
+9.2%, and the formula gives back 0.092 / (0.092 + 0.908 / 0.1) = 1%: each kept negative stands for
+$1/r$ real ones. Monitor calibration per head in production.
 
 **Sharing the user-side compute.** The heavy ranker encodes the user's 500-item history once per
 request (the expensive sequence part), then scores 500 items against it. Batching 500 items with
@@ -449,8 +472,11 @@ survived the light ranker (target > 95%).
 **Re-ranking** is a greedy pass over the top ~100 with a sliding window:
 
 - **Diversity:** no two adjacent items from the same creator; ≤ 3 per page from one topic
-  cluster; an MMR-style penalty $\lambda \cdot \text{value}(i) - (1-\lambda) \max_{j \in S}
-  \text{sim}(i, j)$ against already-picked items $S$, with similarity from item embeddings.
+  cluster; an MMR-style score
+  $\lambda \cdot \text{value}(i) - (1-\lambda) \max_{j \in S} \text{sim}(i, j)$, which subtracts
+  the similarity to the closest item already picked. Here $S$ is the set of picked items (the
+  maximum counts as 0 while it is empty), sim is the cosine similarity of the item embeddings, and
+  $\lambda$ between 0 and 1 sets value against variety.
 - **Freshness:** a boost for items under 24 h that decays, so the feed is not only last week's hits.
 - **Policy:** demote borderline content, enforce age and regional rules (hard filters already ran;
   re-ranking applies soft ones), cap sensitive topics per session.
@@ -485,15 +511,17 @@ backfilled over months of history before an experiment.
 
 **Point-in-time correctness.** For a training example (user $u$, item $i$, impression time $t$),
 each feature must take the value it had **at serving time**, not the latest value and not the
-end-of-day value:
+end-of-day value. If entity $e$ got the values $v_1, v_2, \dots$ at the times $ts_1, ts_2, \dots$:
 
 ```math
-f_{\text{train}}(e, t) = v_k \quad \text{with}\ k = \arg\max_j \{\, ts_j : ts_j \le t - \Delta_{\text{lag}} \,\}
+f_{\text{train}}(e, t) = v_k, \qquad k = \text{the index of the latest } ts_j \text{ with } ts_j \le t - \Delta_{\text{lag}}
 ```
 
 $\Delta_{\text{lag}}$ is the online pipeline's delay (e.g. 30 s for streaming counters, the last
 completed day for batch features); without it, training sees fresher values than serving ever
-could. This is an **as-of join** (a stream-table join keyed by entity, ordered by event time:
+could. Example: an item's CTR was 2% at 12:00:00, 3% at 12:05:00 and 9% at 12:10:00. An impression
+at 12:10:10 with a lag of 30 s may use values up to 12:09:40, so it gets 3%, exactly what serving
+saw. This is an **as-of join** (a stream-table join keyed by entity, ordered by event time:
 [`stream_processing`](../stream_processing/) sections 7 and 13). The classic leakage: an
 item's "CTR today" computed at end of day includes the very click being predicted; offline AUC
 jumps, online quality does not.
@@ -514,7 +542,8 @@ impression stream with the event stream on `impression_id`. The window is a trad
 | 24 h | Shares, comments, follows from the item | Daily | Slower heads |
 | 7 days | "Returned tomorrow", long-term satisfaction | Weekly | Retention models, evaluation |
 
-Implement it in the stream job with event-time watermarks; events beyond the window go to a side
+Implement it in the stream job with event-time watermarks (a watermark is the job's claim that every event
+up to that time has probably arrived); events beyond the window go to a side
 output and a correction table instead of silently becoming negatives
 ([`stream_processing`](../stream_processing/) section 10). Monitor the **join rate**: the share
 of viewable impressions that found their impression row. A logging bug in one app version drops
@@ -547,8 +576,15 @@ Over months, diversity collapses and new creators starve.
 | Sampling from the scores | Sample items with probability ∝ $\exp(\text{value}/\tau)$, log the probability | Explores near-misses cheaply; enables inverse propensity scoring | Needs calibrated scores, careful $\tau$ | **Default** |
 | Bandits for new items | Thompson sampling or UCB on per-item engagement posteriors | Spends exploration where uncertainty is high | Per-item state, non-stationarity | Cold-start pools |
 
+Two of these in one line each. Sampling with probability proportional to (∝) $e^{\text{value}/\tau}$:
+items of value 1 and 2 are shown 27% and 73% of the time at $\tau = 1$, and 12% and 88% at
+$\tau = 0.5$, so a smaller "temperature" $\tau$ explores less. A bandit keeps a range of plausible
+engagement rates per item: Thompson sampling draws one rate from each range and shows the highest
+draw, UCB shows the item with the highest upper end; either way an uncertain item gets its chance.
+
 **Choice:** sample-from-scores for a small share of slots plus a bandit-managed pool for new
-items, **logging the propensity** of every shown item. Propensities let you evaluate a new policy
+items, **logging the propensity** (the probability with which it was shown) of every shown item.
+Propensities let you evaluate a new policy
 offline with inverse propensity scoring and train with off-policy correction (YouTube's REINFORCE
 recommender, WSDM 2019). Cost: if 5% of impressions are exploratory and they engage 30% less, the
 engagement cost is 5% × 30% = **1.5%**, paid for data the system cannot otherwise get.
@@ -561,7 +597,9 @@ engagement cost is 5% × 30% = **1.5%**, paid for data the system cannot otherwi
   language), not only the item ID, so a new item gets a meaningful vector at upload; it is in the
   index within minutes.
 - A **guaranteed exposure budget**: every new item gets ~200 impressions to users whose
-  embeddings are near it, then graduates if its early completion rate beats its cohort. Budget:
+  embeddings are near it, then graduates if its early completion rate beats its cohort. (At a 30%
+  completion rate, 200 views leave a standard error of √(0.3 × 0.7 / 200) = 3.2 points, so they
+  separate a hit from a flop, not 30% from 33%.) Budget:
   20M × 200 = 4B impressions/day = **5.3%** of the 75B daily impressions. That is the cold-start
   "tax", and it should be set explicitly by product, per creator tier.
 - Real-time item counters (5-minute windows) let the ranker learn from those 200 impressions
@@ -673,7 +711,7 @@ commitment ≈ \$450, rounded up for disks and network; GPU \$2.50/hour, a commi
 \$1,500/month; RAM \$10/GB-month; object storage \$0.02/GB-month; Kafka broker \$1,000/month;
 cross-AZ transfer \$0.02/GB. Bought on demand, every CPU line is 2.5x (box ≈ \$1,120) and every
 GPU line rises by your provider's on-demand/committed ratio; the ANN-vs-exact comparison of
-section 2 (55 boxes vs 35 GPUs) is only meaningful when both sides use the same basis.
+section 2 (55 boxes vs 56 GPUs) is only meaningful when both sides use the same basis.
 
 | Item | Arithmetic | \$/month |
 |---|---|---|
@@ -686,7 +724,7 @@ section 2 (55 boxes vs 35 GPUs) is only meaningful when both sides use the same 
 | Kafka + stream jobs | 40 brokers × \$1,000 + 100 boxes × \$500 | 90,000 |
 | Kafka cross-AZ | 260 MB/s of 150 B rows, ~52 MB/s compressed × 2.63M s = 137 TB × 4 zone crossings (producer 2/3, two followers, two consumer groups × 2/3) × \$0.02 | ~11,000 |
 | Feature log (snapshots) | 150 TB/day × 3-day TTL = 450 TB × \$0.02, written from the orchestrator's zone | ~9,000 |
-| Logs and training data | (1.6 PB events + 0.86 PB examples) × 1,000 GB × \$0.02 | ~49,000 (year-end) |
+| Logs and training data | (1.6 PB events + 0.86 PB examples) × 10⁶ GB/PB × \$0.02 | ~49,000 (year-end) |
 | Training GPUs | 256 GPUs (production + experiments) × \$2.50 × 730 | 467,000 |
 | **Total** | | **≈ \$1.44M** |
 
@@ -840,7 +878,8 @@ for training storage.
    <details><summary>Answer</summary>
 
    Per user: distinct topic clusters and creators per session, share of impressions from the top
-   1% of items, new-creator exposure; system-wide: the Gini coefficient of exposure across items.
+   1% of items, new-creator exposure; system-wide: the Gini coefficient of exposure across items
+   (0 = every item is shown equally often, 1 = one item gets everything; exposures 1, 1, 8 give 0.47).
    Put them as guardrails on every A/B test, because engagement-only experiments drift toward
    narrower feeds that win short-term and lose retention.
 

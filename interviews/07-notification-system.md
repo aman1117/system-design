@@ -2,7 +2,7 @@
 
 > **Asked at:** Meta, Google, Amazon, Microsoft, Uber, Netflix, LinkedIn, Airbnb, Stripe, DoorDash and any company with mobile apps · **Difficulty:** ★★☆ (★★★ with campaigns, multi-tenancy and cost) · **Time:** 45–60 min
 > **Concepts:** [`messaging`](../messaging/), [`reliability`](../reliability/), [`api_design`](../api_design/), [`databases`](../databases/), [`caching`](../caching/), [`networking`](../networking/), [`estimation`](../estimation/), [`observability`](../observability/)
-> **Prerequisite reading:** queues, DLQs, the outbox and "exactly-once = at-least-once + idempotency" in [`messaging`](../messaging/) ([`messaging/work_queue.py`](../messaging/work_queue.py), [`messaging/outbox.py`](../messaging/outbox.py)); backoff with jitter, retry budgets, circuit breakers, bulkheads and rate limiters in [`reliability`](../reliability/); webhook signatures in [`api_design/webhooks.py`](../api_design/webhooks.py). Producers of notifications: [`05-news-feed.md`](05-news-feed.md), [`06-chat-system.md`](06-chat-system.md).
+> **Prerequisite reading:** queues, DLQs, the outbox and "exactly-once = at-least-once + idempotency" in [`messaging`](../messaging/) ([`messaging/work_queue.hpp`](../messaging/work_queue.hpp), [`messaging/outbox.hpp`](../messaging/outbox.hpp)); backoff with jitter, retry budgets, circuit breakers, bulkheads and rate limiters in [`reliability`](../reliability/); webhook signatures in [`api_design/webhooks.hpp`](../api_design/webhooks.hpp). Producers of notifications: [`05-news-feed.md`](05-news-feed.md), [`06-chat-system.md`](06-chat-system.md).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -53,7 +53,7 @@ bill).
 
 | Property | Target | Reasoning |
 |---|---|---|
-| Latency to provider hand-off | Critical (OTP, security): p99 < 2 s; transactional/social: p99 < 10 s; marketing: best effort within the campaign window | User is waiting for a code; social can tolerate seconds |
+| Latency to provider hand-off | Critical (OTP, security): p99 < 2 s (99 of 100 are faster); transactional/social: p99 < 10 s; marketing: best effort within the campaign window | User is waiting for a code; social can tolerate seconds |
 | Intake availability | 99.99% | Producers must be able to enqueue even if channels are degraded |
 | Durability | An accepted (202) request is never silently dropped; it ends in sent, suppressed, expired or failed | Auditable outcomes |
 | Duplicates | Rare, and chosen per category (duplicate OTP OK; duplicate marketing SMS not) | Provider boundary prevents exactly-once |
@@ -71,7 +71,7 @@ across categories, peak = **3x** average for organic traffic, plus campaigns; **
 per user; channel mix after preferences: 70% push, 10% email, 0.2% SMS (mostly OTP), and 60%
 also written to the in-app inbox.
 
-**Organic intake**
+**Organic intake** (a day has 86,400 s)
 
 ```math
 \frac{500\text{M} \times 10}{86{,}400} = \frac{5\times 10^{9}}{86{,}400} \approx 57.9\text{k/s avg};\quad \times 3 \approx 174\text{k/s peak}
@@ -95,10 +95,11 @@ Organic peak + one campaign ≈ **285 k/s**; design for **300 k/s** at the orche
 | SMS | 5 B × 0.2% | 10 M | 116 | 350 |
 
 **Provider connections (Little's law, from [`estimation`](../estimation/)).** Throughput = requests
-in flight ÷ latency. At 182 k push/s and ~100 ms per APNs/FCM request, you need
-182 k × 0.1 s = **18.2 k requests in flight**. HTTP/2 multiplexes many streams per connection; at
-an assumed ~500 concurrent streams per connection that is ~37 connections, ~80 with 2x headroom,
-spread over ~20 sender workers. (Measure the per-connection stream limit the provider advertises.)
+in flight ÷ latency. At 182 k push/s and ~100 ms per APNs/FCM request, you need 182 k × 0.1 s =
+**18.2 k requests in flight** (one slot, busy 0.1 s per request, finishes 10 per second). HTTP/2
+multiplexes many streams per connection; at an assumed ~500 concurrent streams per connection that
+is ~37 connections, ~80 with 2x headroom, spread over ~20 sender workers. (Measure the
+per-connection stream limit the provider advertises.)
 
 **SMS throughput is provider-limited:** US carriers rate-limit per sending number (on the order
 of 1 msg/s for a standard long code, ~100/s for a short code, per provider documentation; check
@@ -112,7 +113,7 @@ current limits). 350 SMS/s at peak needs a few short codes or a pool of numbers 
 | In-app inbox | 1 B users × last 200 × 300 B | 60 TB (× 3 = 180 TB) |
 | Preferences | 1 B × ~1 KB | 1 TB; hot half (DAU) cached: ~500 GB |
 | Device tokens | 1.5 B × ~300 B | 450 GB |
-| Dedupe keys, 24 h | 5 B × ~64 B | 320 GB in Redis (or a 1 h window: ~70 GB) |
+| Dedupe keys, 24 h | 5 B × ~64 B | 320 GB in Redis (or a 1 h window, even at the 300 k/s peak: ~70 GB) |
 
 **Policy lookups:** every notification reads preferences, suppression, frequency counters and
 device list: ~4 lookups × 300 k/s = **1.2 M cache reads/s**, so policy data must be cached
@@ -156,7 +157,7 @@ Idempotency-Key: comment-reply:8812:42
 
 - **Idempotency-Key** is required. A natural key ("comment-reply:{comment_id}:{recipient}")
   makes producer retries and producer-side duplicate events collapse to one notification
-  ([`api_design/idempotency.py`](../api_design/idempotency.py): replay on retry, 422 on
+  ([`api_design/idempotency.hpp`](../api_design/idempotency.hpp): replay on retry, 422 on
   a different body with the same key).
 - `channels: null` means "let the policy engine choose"; producers may only *restrict*
   channels, never override opt-outs.
@@ -180,7 +181,7 @@ fan-outs (e.g. "your group event changed").
 **User-facing:**
 
 - `GET /v1/me/inbox?cursor=...&limit=30` (keyset on `(created_at, id)`), `POST /v1/me/inbox/read {"up_to": "ntf_..."}`.
-- `GET|PUT /v1/me/notification-settings` with ETag/If-Match ([`api_design/etag.py`](../api_design/etag.py)) so two devices don't overwrite each other's changes:
+- `GET|PUT /v1/me/notification-settings` with ETag/If-Match ([`api_design/etag.hpp`](../api_design/etag.hpp)) so two devices don't overwrite each other's changes:
 
 ```json
 { "timezone": "Asia/Kolkata", "quiet_hours": { "start": "22:30", "end": "07:30" },
@@ -194,7 +195,7 @@ fan-outs (e.g. "your group event changed").
 
 **Provider callbacks:** `POST /v1/providers/{name}/events` (bounces, complaints, delivery
 receipts, inbound STOP), verified by the provider's signature scheme (HMAC with timestamp, as in
-[`api_design/webhooks.py`](../api_design/webhooks.py)) and processed idempotently by event id.
+[`api_design/webhooks.hpp`](../api_design/webhooks.hpp)) and processed idempotently by event id.
 
 **Limits:** per-producer quotas (token bucket per team and category), 429 with `Retry-After`;
 `400 TEMPLATE_DATA_INVALID` at intake (validate against the template's schema before
@@ -223,7 +224,9 @@ transactions needed). Preferences and templates are small, relational, change ra
 strong consistency on write (an unsubscribe must stick): a SQL database, read through a cache
 invalidated on change (CDC → delete, [`caching`](../caching/)). Suppression lists are checked on
 every send: an in-memory bloom filter answers "definitely not suppressed" for most addresses
-without a lookup ([`probabilistic`](../probabilistic/)); positives are confirmed in the KV store.
+without a lookup ([`probabilistic`](../probabilistic/)): adding an address sets its bits, so one unset
+bit proves it was never added, while set bits may come from others. Positives are confirmed in the KV
+store.
 
 **The intake transaction, committed and sized.** "Unique key + request row + outbox row in one
 transaction" needs a store with local multi-row transactions, which Cassandra is not, at 300 k/s.
@@ -396,7 +399,7 @@ harmless; a missing one locks the user out). Push: at-least-once with collapse i
 SMS and email: at-most-once at the provider boundary (record "attempting" first, never retry an
 attempt whose outcome is unknown). The **internal** dedupe key is
 `(notification_id, channel, device_or_address)` in Redis with a 24 h TTL: a replayed Kafka event
-or a redelivered queue job ([`messaging/work_queue.py`](../messaging/work_queue.py) visibility
+or a redelivered queue job ([`messaging/work_queue.hpp`](../messaging/work_queue.hpp) visibility
 timeouts) finds the key and skips. Producer-level duplicates are already removed by the
 idempotency key at intake.
 
@@ -422,12 +425,12 @@ and expires unread. Isolation is a requirement, not an optimization.
 | One shared queue | FIFO for everything | Simple | Head-of-line blocking by bulk traffic | Never at scale |
 | Priority field in one queue | Consumers pick higher priority first | One queue | Logs (Kafka) can't reorder; starvation of low priority | Queues with native priority (small scale) |
 | **Separate topics + separate worker pools per priority** | critical / high / normal / bulk lanes, each with its own consumers and capacity | Hard isolation (bulkheads); per-lane SLOs; bulk can be paused | More topics and pools to run | Default |
-| Weighted fair queueing per producer/tenant | Deficit round robin across tenants inside a lane | One team can't starve another | Scheduler complexity | Platforms with many internal teams |
+| Weighted fair queueing per producer/tenant | Deficit round robin across tenants inside a lane: each round a tenant may spend its weight in credits, unused credits carry over | One team can't starve another | Scheduler complexity | Platforms with many internal teams |
 
 **Choice:** four lanes with **reserved** capacity for critical (it never shares workers or
 provider connections with bulk), per-producer quotas inside each lane, and a **campaign
 throttle** (`max_rate_per_s`) enforced by the campaign service with a token bucket
-([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)). Per-provider rate limiters
+([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)). Per-provider rate limiters
 sit in the senders because providers throttle you (HTTP 429/503 from push services, carrier
 limits for SMS).
 
@@ -454,22 +457,24 @@ age, not just depth.
 
 - **Connection pools.** Keep long-lived HTTP/2 connections to APNs/FCM (handshakes are expensive,
   [`networking`](../networking/)); size by Little's law (section 2); spread across sender hosts.
-- **Retries** with capped exponential backoff and **full jitter**, under a **retry budget**
-  (e.g. retries ≤ 10% of requests), so a provider brown-out doesn't triple your load on it
-  ([`reliability/resilience.py`](../reliability/resilience.py) measures retry amplification).
-  Retry only retryable errors (429, 5xx, timeouts); never retry 400/410.
+- **Retries** with capped exponential backoff and **full jitter** (before retry $k$ wait a random
+  time between 0 and $\text{base} \cdot 2^k$, at most a fixed cap), under a **retry budget** (e.g.
+  retries ≤ 10% of requests): a provider brown-out then costs at most 1.1x the load, not the 3x of
+  three attempts each ([`reliability/resilience.hpp`](../reliability/resilience.hpp) measures retry
+  amplification). Retry only retryable errors (429, 5xx, timeouts); never retry 400/410.
 - **Circuit breaker per provider**, with **failover** for SMS (provider A → B; keep both warm with
   a small share of traffic, or failover will hit cold rate limits).
-- **Hedging, not timeout-then-failover, for the critical lane.** A 2 s timeout followed by a
-  retry on B cannot meet a 2 s p99: every slow call already spent the budget. Instead send to A
-  and, if A has not accepted within ~300 ms (assumed to be A's p95 accept latency), send the
-  same code to B as well and take the first acceptance ([`reliability`](../reliability/)
-  hedging). Then p99 ≈ 300 ms + B's accept latency, well under 1.5 s, unless both are slow. The
-  price is duplicates: ~5% of OTPs are hedged and A usually delivers its copy too, so **~5% of
-  users get the same code twice** (harmless, because the auth service generated one code), and SMS
-  spend on OTPs rises ~5% (~\$120 k/month at section 11's volume; hedging later, at A's p98,
-  cuts both to ~2% but adds that later hedge delay to every hedged send). Track the hedge rate and the duplicate-OTP rate as SLIs; once
-  A's breaker opens, sends go straight to B and the hedge rate returns to zero.
+- **Hedging, not timeout-then-failover, for the critical lane.** A 2 s timeout followed by a retry
+  on B cannot meet a 2 s p99: every slow call already spent the budget. Instead send to A and, if A
+  has not accepted within ~300 ms (assumed to be A's p95 accept latency), send the same code to B as
+  well and take the first acceptance ([`reliability`](../reliability/) hedging). Only ~5% of sends
+  are hedged, so the slowest 1% of all sends is the slowest fifth of those: p99 ≈ 300 ms + B's
+  80th-percentile accept latency, well under 1.5 s, unless both are slow. The price is duplicates:
+  ~5% of OTPs are hedged and A usually delivers its copy too, so **~5% of users get the same code
+  twice** (harmless, because the auth service generated one code), and SMS spend on OTPs rises ~5%
+  (~\$120 k/month at section 11's volume; hedging later, at A's p98, cuts both to ~2% but adds that
+  later hedge delay to every hedged send). Track the hedge rate and the duplicate-OTP rate as SLIs;
+  once A's breaker opens, sends go straight to B and the hedge rate returns to zero.
 - **Token hygiene.** Invalid tokens are a large fraction of a mature app's device table; deleting
   them on 410/UNREGISTERED keeps push sends (and their latency) proportional to real devices.
   Also expire devices not seen for ~60–90 days.
@@ -496,15 +501,17 @@ fencing token ([`consensus`](../consensus/)), so after a failover a zombie scann
 double-publish without the dedupe key catching it.
 
 **Spreading the campaign.** Computing each user's `due_minute = 10:00 local + hash(user_id) mod 60
-minutes` turns a 183 M-user campaign into per-time-zone waves. The largest single offset might
-hold ~30% of recipients: 55 M over 60 minutes = **15 k/s**, versus 111 k/s if everyone in that
-zone were sent at exactly 10:00. Time zones plus jitter are free load levelling.
+minutes` turns a 183 M-user campaign into per-time-zone waves (the remainder is 0 to 59, and a good
+hash makes each equally likely, so 1/60 of the users per minute). The largest single offset might
+hold ~30% of recipients: 55 M over 60 minutes = **15 k/s**. If all of them were due in the single
+minute 10:00, that would be 55 M / 60 s = 917 k/s, three times the whole 300 k/s pipeline. Time zones
+plus jitter are free load levelling.
 
 **Quiet hours** are evaluated by the orchestrator at send time (preferences can change after
-scheduling): a non-critical notification arriving at 23:10 with quiet hours 22:30–07:30 is
-re-scheduled to 07:30 + jitter, unless it will have expired by then (then drop and record
-`expired`). Critical categories bypass quiet hours by policy, and that policy lives in one
-place.
+scheduling). The interval crosses midnight, so the test is "after 22:30 *or* before 07:30": a
+non-critical notification arriving at 23:10 with quiet hours 22:30–07:30 is re-scheduled to 07:30 +
+jitter, unless it will have expired by then (then drop and record `expired`). Critical categories
+bypass quiet hours by policy, and that policy lives in one place.
 
 ### 6.5 Policy: preferences, frequency caps and aggregation
 
@@ -515,7 +522,7 @@ The orchestrator applies an ordered pipeline, cheapest and most decisive checks 
 `replies:{post}` within 5 min), add the actor and stop; a timer flushes "Ana and 12 others
 replied" once. 5. **Frequency cap:** sliding-window counter per user × category (e.g. ≤ 3 social
 pushes/hour, ≤ 1 marketing push/day; `SlidingWindowCounter` in
-[`reliability/rate_limiters.py`](../reliability/rate_limiters.py)); over the cap → in-app only or
+[`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)); over the cap → in-app only or
 digest. 6. **Channel selection and device fan-out.** 7. **Render** (template version pinned at
 intake, locale fallback chain `en-IN → en → default`).
 
@@ -581,10 +588,10 @@ delivered (where reported) → opened`. Sudden drops between stages localize pro
 | Duplicate rate (push, from collapse telemetry) | < 0.1% |
 | OTP hedge rate / duplicate-OTP rate | ~5% / < 6%; alert when the hedge rate doubles (provider A degrading) |
 
-Alerts: multi-window burn rates on the critical-lane latency SLO ([`observability/slo.py`](../observability/slo.py)),
-queue **age** per lane, provider error rate and breaker state, invalid-token rate, bounce and
-complaint rates (email reputation), SMS spend per hour (fraud), opt-out rate per campaign
-(the product health signal).
+Alerts: multi-window burn rates (errors now ÷ errors the SLO allows) on the critical-lane latency
+SLO ([`observability/slo.hpp`](../observability/slo.hpp)), queue **age** per lane, provider error rate
+and breaker state, invalid-token rate, bounce and complaint rates (email reputation), SMS spend per
+hour (fraud), opt-out rate per campaign (the product health signal).
 
 ## 11. Cost
 
@@ -669,7 +676,7 @@ rounding errors; don't optimize them first.
    The unsubscribe writes to the preferences/suppression source of truth synchronously (strongly
    consistent SQL), then invalidates caches via CDC. The orchestrator checks policy at send time,
    not only at scheduling. For the cache-invalidation race (a stale read refilling the cache),
-   use versioned preferences or leases ([`caching/races.py`](../caching/races.py)); for email,
+   use versioned preferences or leases ([`caching/races.hpp`](../caching/races.hpp)); for email,
    the sender re-checks the suppression list right before handing off to the provider.
 
    </details>
@@ -703,7 +710,7 @@ rounding errors; don't optimize them first.
 
    Intake writes the request, its idempotency key and an outbox row in one transaction on the
    intake SQL shard that owns the key (section 4), returns 202, and the relay publishes when Kafka is back
-   ([`messaging/outbox.py`](../messaging/outbox.py)). Producers see no errors. After recovery,
+   ([`messaging/outbox.hpp`](../messaging/outbox.hpp)). Producers see no errors. After recovery,
    the orchestrator drops items past `expires_at` instead of sending them late.
 
    </details>
@@ -781,10 +788,10 @@ rounding errors; don't optimize them first.
    poison template, provider throttling on its own credentials, or a complaint spike on its sending
    domain must not stall the others. Use weighted fair queueing across tenants inside each lane and
    shuffle-shard tenants onto worker groups: with 64 groups and 2 per tenant, two tenants share both
-   groups with probability 1/2,016 ([`reliability`](../reliability/) section 14). Kafka keys become
-   `(tenant, user)`, preferences and unsubscribes are scoped per tenant, and per-tenant reputation
-   forces dedicated or tiered sending IPs. Cost attribution per tenant stops being a dashboard and
-   becomes the billing system.
+   groups with probability 1/2,016 (there are $64 \times 63 / 2 = 2{,}016$ possible pairs,
+   [`reliability`](../reliability/) section 14). Kafka keys become `(tenant, user)`, preferences and
+   unsubscribes are scoped per tenant, and per-tenant reputation forces dedicated or tiered sending
+   IPs. Cost attribution per tenant stops being a dashboard and becomes the billing system.
 
    </details>
 

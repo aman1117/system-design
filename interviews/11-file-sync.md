@@ -46,7 +46,7 @@ files conflict.) *File sizes?* (Drives chunking.) *Version history?* (Drives ret
 | Requirement | Target | Why |
 |---|---|---|
 | Durability | 11 nines for acknowledged files; never lose an edit, even in conflicts | The product's promise |
-| Sync latency | p95 < 5 s from commit to start of download on other online devices | Feels instant |
+| Sync latency | p95 < 5 s (95 of 100 are faster) from commit to start of download on other online devices | Feels instant |
 | Availability | 99.95% metadata API; block downloads 99.99% | Clients queue and retry offline |
 | Consistency | Per-namespace total order of changes; linearizable commit per file | Devices converge; no lost updates |
 | Bandwidth efficiency | Upload only changed blocks | Mobile, slow uplinks, cost |
@@ -66,7 +66,7 @@ Assumptions: 500M registered users, 100M DAU, 10 GB stored on average per regist
 **Storage**
 
 - Logical: 500M × 10 GB = **5 EB**. Dedup across versions plus compression saves an assumed 30%
-  → 3.5 EB stored; with RS(10,4) (1.4x) → **4.9 EB raw**.
+  → 3.5 EB stored; with RS(10,4) (10 data + 4 repair pieces = 1.4x) → **4.9 EB raw**.
 - Files: 500M × 2,000 = **10¹² file entries** × ~300 B ≈ **300 TB** of metadata (before replicas).
 
 **Upload bandwidth (where delta sync matters)**
@@ -76,7 +76,7 @@ Assumptions: 500M registered users, 100M DAU, 10 GB stored on average per regist
   file has ~100 chunks, which is why chunk size scales with file size there; real edits and
   compressed formats do worse) → **0.3 PB/day**.
 - New files: 100M × 5 × 3 MB = **1.5 PB/day**.
-- Total: 1.8 PB/day × 8 ÷ 86,400 = **167 Gbit/s average**, ~500 Gbit/s at 3x peak.
+- Total: 1.8 PB/day × 8 bits ÷ 86,400 s (one day) = **167 Gbit/s average**, ~500 Gbit/s at 3x peak.
 - Without delta sync: 3.5 PB/day = 324 Gbit/s: delta sync nearly halves upload bandwidth and cuts
   edit-related storage growth 6.7x.
 - Storage growth: 1.8 PB/day × 365 ≈ **660 PB/year** (~13%/year before deletes).
@@ -87,10 +87,14 @@ Assumptions: 500M registered users, 100M DAU, 10 GB stored on average per regist
 - Commits: 100M × 15 = 1.5B/day ÷ 86,400 = **17k/s**, peak 3x ≈ **52k/s**.
 - Notifications: 1.5B × 2 = 3B/day ≈ 35k/s, peak **~100k/s**.
 - Connected devices at peak: 100M DAU × 2 devices × 50% online = **100M persistent connections**.
-  At ~250k connections per server (memory and file descriptors, `networking/ws_fanout.py`
-  `servers_needed`) = 400 servers + N+2.
-- Block index: 3.5 EB ÷ ~1 MiB bytes-weighted average block (most stored bytes sit in large media
-  files, which get large blocks; section 6.1) ≈ 3.3 × 10¹² entries × 50 B ≈ **170 TB**, sharded.
+  At ~250k connections per server (memory and file descriptors, `networking/ws_fanout.hpp`
+  `servers_needed`) = 400 servers plus two spares (N+2).
+- Block index: count the blocks per file. By the rule of section 6.1 (block = file ÷ 16) a file of
+  1–64 MiB has ~16 blocks whatever its size. If half of a user's 2,000 files are that large, that is
+  ~16,000 blocks per user (the small files add a few thousand), 500M × 16,000 = 8 × 10¹² entries ×
+  50 B ≈ **400 TB**, sharded. Do not divide the 3.5 EB by the block size a typical *byte* sits in
+  (~1 MiB): one 4 MiB block and 32 blocks of 128 KiB are 33 entries, but 8 MiB ÷ their bytes-weighted
+  average of 2 MiB says 4. Large blocks hold the bytes, small blocks fill the index.
 
 **So what**
 
@@ -142,7 +146,7 @@ Responses:
   `{ "entries": [{ "journal_id": 120455, "op": "upsert", "path": "/Plans/q3.xlsx", "rev": "r_9031",
   "blocks": [...], "size": 2874112 }], "cursor": 120455, "has_more": false }`.
   The cursor is the last journal ID applied: resumable after any crash, keyset pagination
-  ([`api_design`](../api_design/) `pagination.py`).
+  ([`api_design`](../api_design/) `pagination.hpp`).
 - `GET /v1/notify?cursors=ns_4471:120455,ns_88:9001&timeout=90` (long poll) →
   `{ "changed": ["ns_4471"] }` or `{ "changed": [], "backoff_s": 30 }`. It never returns data.
 - `GET /v1/blocks/{hash}` → bytes (presigned, cacheable forever).
@@ -232,7 +236,7 @@ flowchart LR
 - **Client** watches the file system, chunks and hashes changed files, keeps a local SQLite of the
   last synced state and one cursor per namespace.
 - **Block API** checks hashes against the index and stores bytes in an erasure-coded block store
-  (the `ChunkStore` of [`blob_storage`](../blob_storage/) `object_store.py`: SHA-256 keys, RS
+  (the `ChunkStore` of [`blob_storage`](../blob_storage/) `object_store.hpp`: SHA-256 keys, RS
   shards, CRC per shard, scrub, refcounts, grace-period GC).
 - **Metadata API** runs the commit transaction on the namespace's shard.
 - **Change log**: CDC from the journal tables ([`messaging`](../messaging/) section 12) keyed by
@@ -280,7 +284,7 @@ overlap the two transfers for large files.
 
 ### 6.1 Chunking and delta sync
 
-From [`blob_storage`](../blob_storage/) section 7 (`chunking.py`): after a 16-byte insertion in
+From [`blob_storage`](../blob_storage/) section 7 (`chunking.hpp`): after a 16-byte insertion in
 the middle of a 1 MiB file, fixed-size chunking keeps 50.0% of the bytes (every chunk after the
 insertion shifts), while content-defined chunking keeps ≥ 98.8% (one new chunk). After 8
 insertions into 512 KiB: fixed 12.2%, FastCDC 93.0%.
@@ -290,23 +294,26 @@ insertions into 512 KiB: fixed 12.2%, FastCDC 93.0%.
 | Whole file | Re-upload on every change | Trivial | 50 MB re-upload for a 1-byte edit | Small files only |
 | Fixed-size blocks (e.g. 4 MiB) | Hash each block | Simple, fast, good for in-place overwrites | An insertion shifts all later blocks | DB files, VM images, appends |
 | rsync-style rolling diff | Receiver sends block signatures, sender finds matches at any offset | Minimal transfer | Needs the old file on both sides; server stores files, not blocks; CPU | Point-to-point copies |
-| Content-defined chunking (FastCDC) | Cut where a rolling hash matches; blocks content-addressed | Insertions change ~1 block; dedup across versions and files | Variable sizes; index entry per block | Default for sync and backup |
+| Content-defined chunking (FastCDC) | Cut where a rolling hash of the last bytes matches a pattern, e.g. 17 chosen bits all zero: chance $2^{-17}$ per byte, so blocks average $2^{17}$ B = 128 KiB; blocks content-addressed | Insertions change ~1 block; dedup across versions and files | Variable sizes; index entry per block | Default for sync and backup |
 
-**Choice:** FastCDC with the average chunk size **scaled to the file**: ~size ÷ 16, clamped to
-[64 KiB, 4 MiB], with min = average ÷ 4 and max = 4 × average (so up to **16 MiB**); files under 64 KiB are
-one block. Each block compressed (Brotli/zstd) before upload. Why scale? `chunking.py`'s 93–99%
+**Choice:** FastCDC with the average chunk size **scaled to the file**: ~size ÷ 16, clamped to [64
+KiB, 4 MiB], with min = average ÷ 4 and max = 4 × average (so up to **16 MiB**); files under 64 KiB
+are one block. Each block compressed (Brotli/zstd) before upload. Why scale? `chunking.hpp`'s 93–99%
 reuse holds when a file has ~100 chunks. A fixed ~1 MiB average would give a 2 MB spreadsheet two
-chunks, so any edit re-uploads ~50% of it and the 15% assumption of section 2 breaks; at
-2 MB ÷ 16 = 128 KiB, one localized edit replaces one chunk (size-biased, ~170 KiB ≈ 8% of the
-file). Why not tiny chunks everywhere: index size and per-block overhead. Per PB, 8 KiB blocks
-need ~1.2 × 10¹¹ index entries (~6 TB); 1 MiB blocks, ~10⁹ (~48 GB); our 3.5 EB is ~170 TB of
-index at a bytes-weighted ~1 MiB, ~21 PB at 8 KiB. Large files (where the bytes are) get 4 MiB
-average blocks, and the max must stay 4x the average: capping it at 4 MiB too would make nearly
-every cut a forced max-size cut, i.e. fixed-size blocks, and one insertion would shift every
-later block again. A 1-byte change in a 1 GB file uploads one chunk, ~4 MiB on average (the chunk
-hit by an edit is size-biased toward larger ones, at most 16 MiB), fine on any modern link.
-**Don't** chunk already-encrypted or per-file-compressed formats expecting dedup: a small edit
-rewrites everything after it (zip-based office files still benefit partly; media files do not).
+chunks, so any edit re-uploads ~50% of it and the 15% assumption of section 2 breaks; at 2 MB ÷ 16 =
+128 KiB, one localized edit replaces one chunk (~170 KiB ≈ 8% of the file: a random byte lies more
+often in a long chunk, so the chunk you hit is longer than the average one). Why not tiny chunks
+everywhere: index size and per-block overhead. Per PB, 8 KiB blocks need ~1.2 × 10¹¹ index entries
+(~6 TB); 1 MiB blocks, ~10⁹ (~48 GB); our 3.5 EB needs ~400 TB of index with sizes scaled to the
+file, ~21 PB at 8 KiB. Large files (where the bytes are) get 4 MiB average blocks, and the max must
+stay 4x the average: capping it at 4 MiB too would make nearly every cut a forced max-size cut, i.e.
+fixed-size blocks, and one insertion would shift every later block again (below its average size
+FastCDC cuts with chance $2^{-24}$ per byte here, so only $1 - e^{-3/16} = 0.17$ of the blocks would
+end on their own between 1 and 4 MiB). A 1-byte change in a 1 GB file uploads one chunk, ~4 MiB on
+average (the chunk hit by an edit is size-biased toward larger ones, at most 16 MiB), fine on any
+modern link. **Don't** chunk already-encrypted or per-file-compressed formats expecting dedup: a
+small edit rewrites everything after it (zip-based office files still benefit partly; media files do
+not).
 
 **What Dropbox actually does** is a useful counterpoint: fixed 4 MiB blocks (its public API's
 `content_hash` is SHA-256 over 4 MiB blocks), and measurement studies (Drago et al., section 15)
@@ -320,7 +327,7 @@ which cost you are optimizing.
 **Why a per-namespace journal?** A device must answer "what changed since I last synced?" after
 being offline for a week, in a crash-safe, resumable way. A monotonic `journal_id` per namespace
 makes the answer a range scan and the device's state a single integer. Timestamps cannot do this
-(clock skew, ties; [`replication`](../replication/) `clocks.py`).
+(clock skew, ties; [`replication`](../replication/) `clocks.hpp`).
 
 **Concurrent edits.** Two devices edit `q3.xlsx` offline, both from `r_8812`. The first commit wins
 (its `parent_rev` matches). The second fails the check: what now?
@@ -333,7 +340,7 @@ makes the answer a range scan and the device's state a single integer. Timestamp
 | Merge (OT/CRDT) | Merge edits semantically | Best UX | Needs to understand the format | Docs/sheets editors only |
 
 **Choice:** optimistic concurrency on `parent_rev` (compare-and-set, as in
-[`api_design`](../api_design/) `etag.py`) plus conflicted copies; both versions also live in
+[`api_design`](../api_design/) `etag.hpp`) plus conflicted copies; both versions also live in
 version history. Deletes are soft (tombstone journal entries), so a delete racing an edit
 resolves to "keep the edit".
 
@@ -341,21 +348,22 @@ resolves to "keep the edit".
 Paths are compared after Unicode NFC normalization and case folding (macOS and Windows file
 systems are case-insensitive): two devices creating `Report.pdf` and `report.pdf` is a conflict,
 not two files. A folder move of 100k files: with path-keyed rows it is 100k journal entries
-(chunked into transactions); a parent-pointer model makes it O(1) but makes path lookups a
+(chunked into transactions); a parent-pointer model makes it one row but makes path lookups a
 traversal. Path-keyed with batched moves is simpler and keeps `changes` streaming trivial.
 
-**Hot namespaces.** A 50k-member company folder commits only $50{,}000 \times 15 / 86{,}400 \times 3
-\approx 26$/s at peak, easy for one shard; the load is the **fan-out**: each commit is a hint to
-~100k devices, ~2.6M hints/s, and each hint triggers a `changes` read. Mitigate: coalesce hints to
-at most one per device per second (≤ 100k/s), batch commits (`commit_batch` of many files in one
-transaction), split very large shared folders into sub-namespaces, serve `changes` from replicas (followers lag by ms; the cursor makes stale
-reads safe: the client just sees fewer entries and asks again).
+**Hot namespaces.** A 50k-member company folder commits only
+$50{,}000 \times 15 / 86{,}400 \times 3 \approx 26$/s at peak, easy for one shard; the load is the
+**fan-out**: each commit is a hint to ~100k devices, ~2.6M hints/s, and each hint triggers a
+`changes` read. Mitigate: coalesce hints to at most one per device per second (≤ 100k/s), batch
+commits (`commit_batch` of many files in one transaction), split very large shared folders into
+sub-namespaces, serve `changes` from replicas (followers lag by ms; the cursor makes stale reads
+safe: the client just sees fewer entries and asks again).
 
 ### 6.3 Notifications to 100M connected devices
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Polling every 30 s | Ask `changes` periodically | Stateless | 100M ÷ 30 = 3.3M req/s, 99% empty; ≤ 30 s latency | Never at this scale |
+| Polling every 30 s | Ask `changes` periodically | Stateless | 100M ÷ 30 = 3.3M req/s, 99% empty (2,880 polls a day for ~15 changes); ≤ 30 s latency | Never at this scale |
 | Long poll (90 s) | Server holds request until change or timeout | Plain HTTP, proxies OK, idempotent | 100M ÷ 90 = 1.1M re-polls/s | Simple, robust default |
 | WebSocket | Persistent duplex connection, server pushes | Lowest latency; only heartbeats when idle | Stateful tier, reconnect storms | Desktop clients at scale |
 | Mobile push (APNs/FCM) | OS vendor delivers a wake-up | Works when app is closed | Best effort, rate limited | Mobile background |
@@ -369,7 +377,7 @@ are rebuilt on reconnect), the design from [`networking`](../networking/) sectio
 Fan-out math: 52k commits/s × ~2 subscribed devices ≈ 100k pushes/s across 400 connection
 servers ≈ 250/s each: trivial. The danger is **reconnect storms**: a connection-server deploy or
 crash drops 250k clients who all reconnect at once. Use jittered reconnect backoff and
-drain-before-restart (`ws_fanout.py` `reconnect_storm` shows lockstep vs jittered), and coalesce
+drain-before-restart (`ws_fanout.hpp` `reconnect_storm` shows lockstep vs jittered), and coalesce
 50 changes to one namespace in a second into one hint per device.
 
 ### 6.4 Block storage, dedup scope and garbage collection
@@ -392,18 +400,18 @@ scoped check needs a per-namespace view of block references (sized below); the s
 still stores one copy.
 
 **The structure behind "is this hash in the user's own namespaces?"** Blocklists map files to
-blocks; the check needs the reverse. Keep a **reverse index** `ns_blocks`, keyed `(ns_id, block_hash)`, in each
-namespace's metadata shard, inserted by the commit transaction and removed by GC: with ~1
-referencing namespace per stored block it is ~3.3 × 10¹² entries × ~40 B ≈ **130 TB** before
-replicas (the size of the block index), and a user's check is a batched point lookup in each of
-their (usually 1–3) namespaces on shards the commit touches anyway. In front of it, optional
-per-namespace **Bloom filters** (~6,600 blocks per user × 9.6 bits at 1% ≈ 8 KB, ~4 TB in total,
-[`probabilistic`](../probabilistic/)) answer the common "not present" without a lookup; a
-"maybe" is always confirmed in the index, because a false "already have it" would lose the
-block.
+blocks; the check needs the reverse. Keep a **reverse index** `ns_blocks`, keyed
+`(ns_id, block_hash)`, in each namespace's metadata shard, inserted by the commit transaction and
+removed by GC: with ~1 referencing namespace per stored block it is ~8 × 10¹² entries × ~40 B ≈
+**320 TB** before replicas (the size of the block index), and a user's check is a batched point
+lookup in each of their (usually 1–3) namespaces on shards the commit touches anyway. In front of
+it, optional per-namespace **Bloom filters** (1% false positives cost $-\ln 0.01/(\ln 2)^2 = 9.6$
+bits per block: ~16,000 blocks per user × 9.6 bits ≈ 19 KB, ~10 TB in total,
+[`probabilistic`](../probabilistic/)) answer the common "not present" without a lookup; a "maybe" is
+always confirmed in the index, because a false "already have it" would lose the block.
 
 - **Garbage collection race.** A block is unreferenced (refcount 0) just as a new commit wants to
-  reuse it. `object_store.py` reproduces it and fixes it with a grace period: GC deletes only blocks
+  reuse it. `object_store.hpp` reproduces it and fixes it with a grace period: GC deletes only blocks
   unreferenced *and* untouched for longer than the longest commit window, and commit re-checks
   existence. Run a periodic mark-and-sweep audit against refcounts; soft-delete before reclaiming;
   rate-limit and alarm GC (a GC bug destroys data every replica agrees on).
@@ -417,7 +425,7 @@ block.
 |---|---|---|---|---|
 | Compare local vs remote by mtime | Newer timestamp wins | Trivial | Clock skew, cannot tell "deleted here" from "created there" | Never |
 | Event replay | Apply local FS events and remote journal entries as they arrive | Low CPU | Lost or reordered OS events corrupt state; hard to recover | Hints only |
-| Three trees with a merge base | Compare **remote**, **local** and **synced** (last agreed state) | Every case decidable: changed only locally → upload; only remotely → download; both → conflict | More state on the client | **Default** |
+| Three trees with a merge base | Compare **remote**, **local** and **synced** (last agreed state) | Every case decidable by comparing each side with **synced**: neither changed → nothing; only local → upload; only remote → download; both → conflict | More state on the client | **Default** |
 
 **Choice:** three trees, the model Dropbox described when it rewrote its sync engine (Nucleus, in
 Rust, 2020); file-system events and notifications only tell the engine where to look.
@@ -434,7 +442,7 @@ years ago: version-gate the protocol, rate limit per device, and keep a remote k
 
 | Growth | What breaks | Fix |
 |---|---|---|
-| 10x users | Metadata shards, block index, connections | More shards (move namespaces between shards online with CDC + cutover, [`architecture`](../architecture/) `migration.py`), more connection servers |
+| 10x users | Metadata shards, block index, connections | More shards (move namespaces between shards online with CDC + cutover, [`architecture`](../architecture/) `migration.hpp`), more connection servers |
 | Large enterprises | Hot namespaces, 1M-file folders, admin audit | Sub-namespaces, batched commits, team-level spaces, audit log off the CDC stream |
 | 10x storage | Storage bill | Cold tier for files untouched > 90 days (most are), LRC instead of RS for cheaper repair, denser disks |
 | Mobile-first | Phones cannot hold full trees | Placeholders (on-demand files), thumbnails, selective sync |
@@ -452,12 +460,12 @@ Data residency: pin namespaces of EU tenants to EU regions; the namespace is the
 | Failure | Detection | Mitigation | User impact |
 |---|---|---|---|
 | Metadata shard leader dies | Replication health | Semi-sync replica promoted; commits retried with same idempotency key | Seconds of commit errors; clients retry |
-| Block store node/disk loss | Heartbeats, scrub | RS reconstruct from any 10 of 14; repair in background | None |
+| Block store node/disk loss | Heartbeats, scrub | RS reconstruct from any 10 of 14 (10 unknown pieces need 10 independent equations, each surviving piece is one); repair in background | None |
 | Commit acknowledged, block missing (bug or GC race) | Commit-time existence check, audits | Grace-period GC; reject commits that reference absent blocks | Retry upload |
 | Connection server crash | Connection count drop | Jittered reconnect; hints are optional | Sync delayed seconds |
 | Notifier / change log lag | Consumer lag | Clients fall back to polling `changes` every few minutes | Slower sync |
 | Buggy client release deletes files | Spike in delete rate per client version | Kill switch by version; restore from journal and version history | Bulk restore |
-| Ransomware encrypts a user's files | Spike of rewrites with high entropy | Alert user; one-click "restore namespace to time T" from the journal | Recoverable |
+| Ransomware encrypts a user's files | Spike of rewrites with high entropy (encrypted bytes look random, ~8 bits of information per byte; documents have far less) | Alert user; one-click "restore namespace to time T" from the journal | Recoverable |
 | Region outage | Health checks | Namespaces fail over to replica region (RPO seconds to minutes) | Brief read-only |
 
 ---
@@ -489,7 +497,7 @@ Data residency: pin namespaces of EU tenants to EU regions; the namespace is the
 Dashboards: commits and conflicts per shard (hot namespaces), replica lag, `need_blocks` ratio
 (dedup working), repair backlog, GC deletions/day (alarm on spikes), reconnect rate, errors by
 client version. Client telemetry is essential: "stuck syncing" is invisible server-side. Alert on
-SLO burn rate ([`observability`](../observability/) `slo.py`).
+SLO burn rate (errors now ÷ errors the SLO allows, [`observability`](../observability/) `slo.hpp`).
 
 ---
 
@@ -503,14 +511,14 @@ Approximate monthly, prices labelled as assumptions:
 | Tiered cloud: 30% Standard, 70% Glacier IR (\$0.004) | 3.5 × 10⁹ × (0.3 × 0.023 + 0.7 × 0.004) | ≈ \$34M + retrieval fees |
 | Own storage at an assumed \$5/raw TB-month | 4.9 EB = 4.9M TB × \$5 | ≈ \$25M |
 | Download egress at an assumed \$0.02/GB | 3.6 PB/day × 30 = 1.08 × 10⁸ GB × \$0.02 | ≈ \$2M |
-| Metadata (300 TB + 170 TB index, 3 replicas, SSD) | ~1.4 PB SSD ≈ 500 DB servers × \$1,000 | ≈ \$0.5M |
+| Metadata (300 TB files + 400 TB block index + 320 TB `ns_blocks`, 3 replicas, SSD) | ~3 PB SSD ≈ 1,100 DB servers × \$1,000 | ≈ \$1.1M |
 | Connection servers | 400 × \$500 | ≈ \$0.2M |
 
-Storage is ~90% of the bill. The levers, in order: (1) **cold tiering** of files untouched for
-months (most are), (2) **erasure coding** instead of replication on owned hardware (1.4x vs 3x
-raw), (3) **dedup and compression**, (4) **version retention** policy (30 days of edit history is
-~0.3 PB/day × 30 = 9 PB of old blocks). The build-vs-buy crossover is why Dropbox moved most of
-its data from S3 to its own Magic Pocket system around 2015–2016.
+Storage is ~88% of the bill, even on owned hardware. The levers, in order: (1) **cold tiering** of
+files untouched for months (most are), (2) **erasure coding** instead of replication on owned
+hardware (1.4x vs 3x raw), (3) **dedup and compression**, (4) **version retention** policy (30 days
+of edit history is ~0.3 PB/day × 30 = 9 PB of old blocks). The build-vs-buy crossover is why Dropbox
+moved most of its data from S3 to its own Magic Pocket system around 2015–2016.
 
 ---
 
@@ -538,7 +546,9 @@ its data from S3 to its own Magic Pocket system around 2015–2016.
 - **Dedup is a product and security decision, not just an optimization.** Cross-user client-side
   dedup leaks existence and enables hash-based file theft; scope it.
 - **At EB scale storage is the company's gross margin.** The arithmetic (\$80M vs \$25M per month)
-  justifies a storage team; below a few tens of PB it does not. Say where the crossover is.
+  justifies a storage team; below a few tens of PB it does not. Say where the crossover is: cloud
+  storage costs \$23 per TB-month, owned 1.4 × \$5 = \$7, so an assumed \$1M-a-month team pays for
+  itself above ~60 PB.
 
 ---
 

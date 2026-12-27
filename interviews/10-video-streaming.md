@@ -45,7 +45,7 @@ DRM systems.) *What does fast mean?* (Video start time and rebuffering, not API 
 
 | Requirement | Target | Why |
 |---|---|---|
-| Video start time (VST) | p95 < 2 s, p50 < 1 s | Abandonment rises with every second |
+| Video start time (VST) | p95 < 2 s, p50 < 1 s (95 and 50 of 100 starts are faster) | Abandonment rises with every second |
 | Rebuffer ratio | < 0.5% of watch time | The quality metric viewers feel most |
 | Playback availability | 99.99% (≈ 52 min/year) | Revenue path; must degrade, not fail |
 | Upload/processing availability | 99.9% | Creators can retry; delay is acceptable |
@@ -69,8 +69,9 @@ uploaded every minute" (2019), so these are the right order of magnitude):
 
 - Watch time: 1B × 60 min = 6 × 10¹⁰ min = **1B hours/day**.
 - Bits: 1B h × 3,600 s × 2 × 10⁶ bit/s = 7.2 × 10¹⁸ bit/day = **900 PB/day** of egress.
-- Average: 7.2 × 10¹⁸ ÷ 86,400 s = **83 Tbit/s**; evening peak 2x ≈ **170 Tbit/s**.
-- Concurrent streams (Little's law): 1B h ÷ 24 h = **42M average**, ~84M at peak.
+- Average: 7.2 × 10¹⁸ ÷ 86,400 s (one day) = **83 Tbit/s**; evening peak 2x ≈ **170 Tbit/s**.
+- Concurrent streams (Little's law): a billion viewer-hours spread over 24 clock hours are
+  1B h ÷ 24 h = **42M** viewers at any moment on average, ~84M at peak.
 - Cache servers: 170 Tbit/s ÷ 40 Gbit/s usable per server = 4,250; × 1.5 for imbalance and
   failures ≈ **6,500 servers** over hundreds of sites.
 
@@ -92,9 +93,9 @@ uploaded every minute" (2019), so these are the right order of magnitude):
   AV1-vs-H.264 savings range ~30–50% at equal quality; section 11 uses a conservative 30%) is
   **popularity-gated** like its compute (section 11's break-even): assume ~2% of uploaded hours
   ever qualify, $0.6 \times 3.2 \times 0.02 \approx 0.04$ PB/day.
-- Renditions: 3.2 + 0.04 ≈ **3.2 PB/day**; with originals 6.4 PB/day ≈ **2.35 EB/year** logical,
-  3.3 EB raw with RS(10,4) (1.4x), 7.0 EB with 3x replication. (An eager second codec would make
-  it 8.4 PB/day, 3.1 EB/year: the gate saves a quarter of all storage.)
+- Renditions: 3.2 + 0.04 ≈ **3.2 PB/day**; with originals 6.4 PB/day ≈ **2.35 EB/year** logical, 3.3
+  EB raw with RS(10,4) (10 data + 4 repair pieces = 1.4x), 7.0 EB with 3x replication. (An eager
+  second codec would make it 8.4 PB/day, 3.1 EB/year: the gate saves a quarter of all storage.)
 - Metadata: 4.3M × 365 = 1.6B videos/year × 2 KB ≈ **3.2 TB/year**: tiny.
 - Transcoding (assumption: ~10 core-seconds per second of source for a full H.264 ladder; AV1
   costs several times more): 2.6 × 10⁹ s × 10 = 2.6 × 10¹⁰ core-s/day ÷ 86,400 ≈ **300,000
@@ -116,7 +117,7 @@ uploaded every minute" (2019), so these are the right order of magnitude):
 ## 3. API design
 
 **Resumable upload** (the protocol of [`blob_storage`](../blob_storage/) section 10 and
-`object_store.py`'s multipart upload):
+`object_store.hpp`'s multipart upload):
 
 ```http
 POST /v1/uploads
@@ -134,7 +135,7 @@ Idempotency-Key: 6f1c0d2e-...
   16 MiB parts, 4 in parallel, each with `Content-MD5`. After a crash, `GET /v1/uploads/up_8Zk2`
   lists stored parts and the client resumes.
 - **Part size scales with the file.** S3-style multipart allows at most 10,000 parts (5 MiB to
-  5 GiB each), so the server picks
+  5 GiB each; 1 MiB = 1,048,576 bytes, 5% more than 1 MB), so the server picks
   `part_size = max(16 MiB, next power of two ≥ size / 10,000)`: a 256 GB upload at 16 MiB would be
   ~15,300 parts (16,384 for 256 GiB), over the cap, so it gets 32 MiB parts (~7,600 parts, 8,192
   for 256 GiB).
@@ -255,9 +256,9 @@ flowchart LR
 
 - **Upload API** hands out presigned part URLs; bytes never cross API servers. On `complete` it
   sets `state=processing` and writes `video.uploaded` through a transactional outbox
-  ([`messaging`](../messaging/) section 12, `outbox.py`): a committed upload is never forgotten.
+  ([`messaging`](../messaging/) section 12, `outbox.hpp`): a committed upload is never forgotten.
 - **Orchestrator** expands a per-video DAG (probe → split → encode chunk × rung → package →
-  publish) onto work queues with visibility timeouts and a DLQ (`messaging/work_queue.py`).
+  publish) onto work queues with visibility timeouts and a DLQ (`messaging/work_queue.hpp`).
 - **Moderation** consumes the same event; `state=blocked` is honoured by playback at once.
 - **Playback API** authorizes, reads cached metadata, asks **steering** for the best edges for
   this client's ISP, returns signed URLs. Edge misses go to a regional **origin shield** that
@@ -318,16 +319,16 @@ sequenceDiagram
 ```
 
 Warm connection, 40 ms RTT: playback API 1 RTT + 30 ms = 70 ms; playlists 2 RTT = 80 ms; init +
-first 480p segment (4 s × 1.2 Mbit/s = 0.6 MB) at 10 Mbit/s = 480 ms + 1 RTT; decoder ~100 ms;
-total ≈ 0.8 s. A cold connection adds DNS + TCP + TLS 1.3 ≈ 3 RTT = 120 ms
-(`networking/request_timeline.py`). Now check the **p95**, which is what the SLO constrains: a
-p95 mobile viewer has ~3 Mbit/s and ~100 ms RTT, so the same 0.6 MB segment takes 1.6 s, plus
-API 130 ms + playlists 200 ms + cold handshake 300 ms + segment RTT 100 ms + decode 100 ms ≈
-**2.4 s: the budget is blown**, and no server optimization fixes it, because the dominant term is first-segment bytes ÷
-client throughput. The fixes are on that term: start at a rung chosen per network (360p at
-0.7 Mbit/s is 0.35 MB, 0.9 s on that link), a shorter first segment (2 s), and prefetching the
-playback response and first segment when a thumbnail scrolls into view (hides API + playlists).
-With 360p and prefetch the p95 drops to ~1.3 s.
+first 480p segment (4 s × 1.2 Mbit/s = 0.6 MB) at 10 Mbit/s = 480 ms + 1 RTT; decoder ~100 ms; total
+≈ 0.8 s. A cold connection adds DNS + TCP + TLS 1.3 ≈ 3 RTT = 120 ms
+(`networking/request_timeline.hpp`). Now check the **p95**, which is what the SLO constrains: a p95
+mobile viewer has ~3 Mbit/s and ~100 ms RTT, so the same 0.6 MB segment takes 1.6 s, plus API 130 ms +
+playlists 200 ms + cold handshake 300 ms + segment RTT 100 ms + decode 100 ms ≈ **2.4 s: the budget
+is blown**, and no server optimization fixes it, because the dominant term is first-segment bytes ÷
+client throughput. The fixes are on that term: start at a rung chosen per network (360p at 0.7
+Mbit/s is 0.35 MB, 0.9 s on that link), a shorter first segment (2 s), and prefetching the playback
+response and first segment when a thumbnail scrolls into view (hides API + playlists). With 360p and
+prefetch the p95 drops to 0.9 s + handshake 0.3 s + RTT 0.1 s + decode 0.1 s ≈ 1.4 s.
 
 ---
 
@@ -348,15 +349,17 @@ crash restarts from zero.
 
 **Choice:** split-and-stitch with a prioritized DAG; per-title only for videos that become popular.
 The 1-hour video becomes 60 chunks × 6 rungs = 360 tasks of ~100 core-s each on average: ~1–2 min
-wall time. The rungs are not equal: 1080p is ~55% of the ladder's pixels (~330 core-s per chunk),
-so the 1080p tasks are the critical path; give them 4 threads or 30 s chunks.
+wall time. The rungs are not equal: 1080p has 2.07 M of the 3.77 M pixels per frame over all six
+rungs, ~55%, so 36,000 × 0.55 ÷ 60 chunks ≈ 330 core-s per chunk. With enough machines the job ends
+when its longest task ends, so the 1080p tasks are the critical path; give them 4 threads or 30 s
+chunks.
 
 - **Aligned keyframes.** A closed GOP at every 4 s boundary in *every* rung, so players switch
   rungs between segments and chunks concatenate cleanly.
 - **Idempotent outputs.** A task writes `v/{id}/l{n}/{rung}/chunk_{i}.mp4`; a retry overwrites the
   same key, so the at-least-once queue (visibility timeout ≈ 3x p99 task time) is safe.
 - **Poison videos.** Malformed files crash the decoder: after 3 receives, DLQ, video `failed`,
-  creator told why (`work_queue.py`, `max_receives`).
+  creator told why (`work_queue.hpp`, `max_receives`).
 - **Priorities.** *Fast rungs* (360p/720p H.264, ~30% of the pixels to encode) for every upload;
   *full ladder*; *efficiency re-encodes* (AV1, per-title) for popular videos on preemptible capacity.
   At this scale encoding hardware pays: YouTube built a transcoding ASIC, the VCU (section 15).
@@ -373,7 +376,7 @@ compromise.
 |---|---|---|---|---|
 | Throughput-based | Highest rung below ~0.8x measured throughput | Simple | Noisy estimates, oscillation | Baseline |
 | Buffer-based (BBA) | Map buffer level to rung | Few rebuffers, stable (Netflix study, SIGCOMM 2014) | Slow ramp-up at start | Long-form VOD |
-| Hybrid / MPC | Optimize a QoE objective over the next few segments | Best measured QoE in studies | Tuning, device CPU | Modern default |
+| Hybrid / MPC | Optimize a QoE objective over the next few segments: their quality, minus penalties for stalls and for switching rungs | Best measured QoE in studies | Tuning, device CPU | Modern default |
 | Learned (Pensieve) | RL policy trained on network traces | Adapts to networks | Hard to debug and generalize | A/B-tested research |
 
 **Choice:** 4 s CMAF (fragmented MP4) segments, packaged once and described by both HLS and DASH
@@ -390,13 +393,14 @@ source resolution or rungs that add no visible quality.
 | ISP-embedded caches + push | Appliances in ISPs filled off-peak (Netflix Open Connect) | Bytes stay inside the ISP | Needs predictable demand | Catalogs; the popular head of UGC |
 | Peer-to-peer assist | Viewers share segments | Origin offload | NAT, battery, privacy, unpredictable | Some live events, not default |
 
-**Choice:** ISP-embedded caches (pull for UGC plus overnight push of the predicted head), edge
-PoPs, a few regional origin shields, and a commercial CDN for overflow and failover. From
-[`networking`](../networking/) section 12 (`cdn.py`): a cache sees object rate $\lambda$ and hit
-ratio $\lambda T / (1 + \lambda T)$; more caches means lower $\lambda$ per cache and lower hit
-ratio, so the **shield** is what keeps the bucket at about one fetch per object per TTL. Origin
-load is $(1 - h)$ of traffic: at 170 Tbit/s, 95% leaves 8.5 Tbit/s for the shields, 99% leaves
-1.7 Tbit/s.
+**Choice:** ISP-embedded caches (pull for UGC plus overnight push of the predicted head), edge PoPs,
+a few regional origin shields, and a commercial CDN for overflow and failover. From
+[`networking`](../networking/) section 12 (`cdn.hpp`): a cache that sees requests for an object at
+rate $\lambda$ and keeps a copy for a time $T$ hits with ratio $\lambda T / (1 + \lambda T)$. One
+request a minute with $T$ = 60 s gives 1/2; the same viewers spread over 10 caches give each only
+0.1/1.1 = 0.09. More caches means lower $\lambda$ per cache and lower hit ratio, so the **shield**
+is what keeps the bucket at about one fetch per object per TTL. Origin load is $(1 - h)$ of traffic:
+at 170 Tbit/s, 95% leaves 8.5 Tbit/s for the shields, 99% leaves 1.7 Tbit/s.
 
 **Viral new video.** Thousands of edges miss on the same first segments at once. Request
 collapsing (single-flight, [`caching`](../caching/) section 9) at edges and shields turns that
@@ -425,7 +429,7 @@ beacons from retries.
 **Choice:** beacons carry `(view_id, video_id, viewer, position, ts)`; the stream job dedupes by
 `view_id`, counts a view after a minimum watch time, applies fraud rules, and aggregates in 10 s
 event-time windows; checkpointed state plus idempotent sinks give exactly-once counts
-([`stream_processing`](../stream_processing/), `checkpoint.py`). The viral video costs 0.1
+([`stream_processing`](../stream_processing/), `checkpoint.hpp`). The viral video costs 0.1
 writes/s instead of 16,700.
 
 ---
@@ -492,8 +496,9 @@ only the CDN; a new start needs the playback API and the CDN.
 
 Client metrics are the truth (servers cannot see a rebuffer). Slice by ISP, region, device, CDN,
 player and encoder version: most incidents are one ISP or one release. Merge percentiles with
-sketches (`observability/sketches.py`), never average p95s; alert on multiwindow burn rates
-(`observability/slo.py`).
+sketches (`observability/sketches.hpp`), never average p95s: nine ISPs at 1 s and one at 10 s average
+to 1.9 s, while 1 viewer in 10 is on the slow one. Alert on multiwindow burn rates (errors now ÷
+errors the SLO allows, `observability/slo.hpp`).
 
 ---
 
@@ -555,10 +560,11 @@ per-title encoding for the head and encoding hardware fleet-wide.
   (~3 Mbit/s) the first segment's bytes are ~1.6 s of a ~2.4 s start (section 5); shaving 20 ms off
   the playback API is invisible, while choosing the start rung per (ISP, device) or shortening the
   first segment moves p95 by ~1 s. A principal names the dominant term before optimizing.
-- **The CDN is a control loop, not a box.** QoE beacons → per-(ISP, CDN) scores → steering weights
-  → manifests is a feedback system with a delay of minutes: it can oscillate (all traffic flips to
-  the "better" CDN, which then degrades) and needs damping, caps per CDN and commit-aware cost
-  terms. Ownership follows: one team owns steering policy end to end, including the contracts.
+- **The CDN is a control loop, not a box.** QoE beacons → per-(ISP, CDN) scores → steering weights →
+  manifests is a feedback system with a delay of minutes: it can oscillate (all traffic flips to the
+  "better" CDN, which then degrades) and needs damping (move only part of the way to the new target
+  each time, because the measurements are minutes old), caps per CDN and commit-aware cost terms.
+  Ownership follows: one team owns steering policy end to end, including the contracts.
 
 ---
 
@@ -673,7 +679,7 @@ per-title encoding for the head and encoding hardware fleet-wide.
 
    <details><summary>What changes</summary>
 
-   Section 5 shows the p95 start is ~1.3 s even with prefetch, dominated by first-segment bytes over
+   Section 5 shows the p95 start is ~1.4 s even with prefetch, dominated by first-segment bytes over
    client throughput, so 300 ms is reachable only if the bytes are already on the device: the player
    prefetches the first ~1 s of the next 2–3 clips while the current one plays (~90 KB each at 360p
    and 0.7 Mbit/s), which means the feed decides what comes next before the swipe. Prefetch is

@@ -2,7 +2,7 @@
 
 > **Asked at:** Microsoft (ExP), Google, Meta, Netflix, Amazon, LinkedIn, Uber, Airbnb, Booking.com, Spotify, DoorDash, and experimentation vendors (Optimizely/Statsig/Eppo-like) · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`observability`](../observability/), [`stream_processing`](../stream_processing/), [`messaging`](../messaging/), [`probabilistic`](../probabilistic/), [`caching`](../caching/), [`partitioning`](../partitioning/), [`reliability`](../reliability/), [`api_design`](../api_design/), [`estimation`](../estimation/)
-> **Prerequisite reading:** [`observability` section 16](../observability/README.md#16-experiments-measuring-the-effect-of-a-change) (SRM, peeking and CUPED, each simulated in [`observability/experiments.py`](../observability/experiments.py)); [`stream_processing`](../stream_processing/) sections 7–12 (event time, windows, watermarks, exactly-once state); the HyperLogLog section of [`probabilistic`](../probabilistic/) (and why it is the wrong tool for SRM); the companion ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) sections 6–7 (bootstrap, clustered standard errors, paired tests, sample size, many comparisons)
+> **Prerequisite reading:** [`observability` section 16](../observability/README.md#16-experiments-measuring-the-effect-of-a-change) (SRM, peeking and CUPED, each simulated in [`observability/experiments.hpp`](../observability/experiments.hpp)); [`stream_processing`](../stream_processing/) sections 7–12 (event time, windows, watermarks, exactly-once state); the HyperLogLog section of [`probabilistic`](../probabilistic/) (and why it is the wrong tool for SRM); the companion ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) sections 6–7 (bootstrap, clustered standard errors, paired tests, sample size, many comparisons)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -40,6 +40,11 @@ experiment**, the platform's scarcest resource.
 | What is the randomization unit: user, device, session, city-hour? | Logged-out traffic, shared devices and marketplaces break user-level randomization |
 | How fast must harm be detected? | "Within an hour" needs a streaming guardrail path; decision metrics can be daily |
 
+**Why split users at random?** Say 400 of your 1,000 users are heavy users. A fair coin puts 200 ± 10
+of them in each group, and it balances everything else the same way: country, device, even things
+nobody measured. The change is then the only systematic difference between the groups, so a gap
+larger than luck explains was caused by it.
+
 **Functional requirements**
 
 1. Define experiments: variants, allocation, targeting, layer, primary/secondary/guardrail metrics,
@@ -61,7 +66,7 @@ experiment**, the platform's scarcest resource.
 | Config propagation | p99 < 60 s to servers; next app start for clients | Auto-stop must take effect quickly |
 | Exposure completeness | > 99.9% delivered, **equal loss rates across variants** | Unequal loss is SRM, which invalidates results |
 | Scorecard freshness | Daily by 09:00 for yesterday; guardrails within 15 min | Decisions are daily; harm is urgent |
-| Statistical validity | False positive rate ≤ α per pre-declared metric, also under monitoring | The platform's product is trust |
+| Statistical validity | False positive rate ≤ α (5%) per pre-declared metric, also under monitoring | The platform's product is trust |
 
 **Out of scope (say it):** the feature-flag UI polish, causal ML for heterogeneous effects (mention),
 general BI dashboards, the product event pipeline itself (assume it exists and you consume it).
@@ -91,22 +96,28 @@ per user per day; peak/average = 3.
 **Metric events:** 200M × 200 = 4 × 10¹⁰ events/day = **463k/s average, 1.39M/s peak**; at 300 B,
 12 TB/day raw, ~2.4 TB/day compressed columnar.
 
-**Users needed per experiment.** For a two-sided test at $\alpha = 0.05$ with 80% power, the
-users per arm are:
+**Users needed per experiment.** Two random groups differ a little even when the change does nothing,
+so ask for enough users to make that luck small next to the effect. Let $\sigma^2$ be the variance
+of the metric between users and $\delta$ the smallest effect worth finding. The difference between
+two averages of $n$ users has standard error $\sqrt{2\sigma^2/n}$, and $\delta$ must be
+1.96 + 0.84 = 2.8 of those: 1.96 so that luck passes for an effect only $\alpha$ = 5% of the time
+(both directions together: a two-sided test), 0.84 more so that a real effect is found
+$1 - \beta$ = 80% of the time (the power). Solved for $n$, the users per arm:
 
 ```math
-n = \frac{2\,(z_{1-\alpha/2} + z_{1-\beta})^2\,\sigma^2}{\delta^2} \approx \frac{15.7\,\sigma^2}{\delta^2}
+n = \frac{2\,(z_{1-\alpha/2} + z_{1-\beta})^2\,\sigma^2}{\delta^2} = \frac{2\,(1.96 + 0.84)^2\,\sigma^2}{\delta^2} \approx \frac{15.7\,\sigma^2}{\delta^2}
 ```
 
-Conversion rate 5% ($\sigma^2 = 0.05 \times 0.95 = 0.0475$), minimum detectable effect 1% relative
-($\delta = 0.0005$):
+A conversion is 1 with probability $p$ and 0 otherwise, so its variance is $p(1-p)$. Conversion rate 5%
+($\sigma^2 = 0.05 \times 0.95 = 0.0475$), minimum detectable effect (MDE) 1% relative (1% of 5%:
+$\delta = 0.0005$):
 
 ```math
 n = \frac{15.7 \times 0.0475}{(0.0005)^2} = \frac{0.746}{2.5\times10^{-7}} \approx 3.0\text{M users per arm}
 ```
 
-With CUPED at a pre-period correlation $\rho = 0.7$, variance falls by $1 - \rho^2 = 0.51$, so
-**~1.5M per arm** (deep dive 6.4).
+With CUPED at a pre-period correlation $\rho = 0.7$, variance falls to $1 - \rho^2 = 0.51$ of its old
+value, so **~1.5M per arm** (deep dive 6.4).
 
 **Concurrent capacity.** One layer holds 200M users ÷ 6M per two-arm experiment ≈ **33**
 experiments of that size at once; 20 layers ≈ 660. Most experiments target a surface or country,
@@ -165,10 +176,9 @@ underpowered experiment is rejected or flagged before it wastes two weeks of tra
 
 **SDK** (server and client, local evaluation):
 
-```python
-variant = experiments.get_variant("checkout_one_page_v2", unit_id=user.id, attrs=ctx)  # ~1 µs, no I/O
-if variant == "one_page":
-    render_one_page()              # SDK logs the exposure here, once per unit per day
+```cpp
+const std::string variant = experiments.get_variant("checkout_one_page_v2", user.id, ctx);  // ~1 µs, no I/O
+if (variant == "one_page") render_one_page();  // the SDK logs the exposure here, once per unit per day
 ```
 
 **Exposure event** (batched by the SDK every few seconds, at-least-once, dedupe key = `exposure_id`):
@@ -233,8 +243,8 @@ immutable versions. The SDK reads a **signed snapshot** from a CDN, so the contr
 down without affecting assignment (static stability, [`reliability`](../reliability/) section 14).
 Logs are partitioned by `unit_id` so a unit's exposures and events co-locate for the join
 ([`messaging`](../messaging/) section 5). The analysis store holds **sufficient statistics**, not
-raw rows: every estimator in section 6.4 is a function of these sums, so re-running analysis with a
-different method is instant.
+raw rows: a few running sums from which every average, variance and ratio in section 6.4 can be
+computed exactly, so re-running analysis with a different method is instant.
 
 ---
 
@@ -340,29 +350,27 @@ sequenceDiagram
 **The mechanism.** Two hashes: the layer salt picks the bucket (which experiment, if any), the
 experiment salt picks the variant:
 
-```python
-import hashlib
+```cpp
+constexpr std::uint64_t BUCKETS = 10'000;
 
-BUCKETS = 10_000
+// The first 8 bytes of SHA-256("salt:unit_id"), read as one number, modulo the number of buckets.
+// 10^4 does not divide 2^64 exactly, but the resulting bias is negligible.
+std::uint64_t bucket(const std::string& unit_id, const std::string& salt) {
+    return from_be(sha256(salt + ":" + unit_id).substr(0, 8)) % BUCKETS;
+}
 
-def bucket(unit_id: str, salt: str, n: int = BUCKETS) -> int:
-    digest = hashlib.sha256(f"{salt}:{unit_id}".encode()).digest()
-    return int.from_bytes(digest[:8], "big") % n       # 2^64 mod 10^4 bias is negligible
-
-def assign(unit_id, layer):
-    b = bucket(unit_id, layer.salt)
-    exp = layer.experiment_for_bucket(b)              # disjoint bucket ranges per experiment
-    if exp is None or not exp.targeting.matches(unit_id):
-        return None
-    v = bucket(unit_id, exp.salt)                     # independent split inside the experiment
-    return exp.variant_for(v)                         # cumulative ranges, e.g. treatment [0, 5000)
+std::optional<std::string> assign(const std::string& unit_id, const Layer& layer) {
+    const Experiment* exp = layer.experiment_for(bucket(unit_id, layer.salt));  // disjoint ranges
+    if (!exp || !exp->targeting.matches(unit_id)) return std::nullopt;
+    return exp->variant_for(bucket(unit_id, exp->salt));  // second, independent split: [0, 5000) = treatment
+}
 ```
 
 Properties that matter in an interview:
 
 - **Sticky and stateless:** same inputs, same answer, in any process, region or language. Specify
-  the hash and ship test vectors to every SDK: language built-ins (Java `hashCode`, Python's
-  randomized `hash()`) disagree across platforms or processes.
+  the hash and ship test vectors to every SDK: language built-ins (Java `hashCode`, C++ `std::hash`,
+  Python's randomized `hash()`) disagree across platforms or processes.
 - **Independence across layers:** different salts make a unit's bucket in layer A uncorrelated
   with its bucket in layer B, so experiment A's treatment group contains a 50/50 mix of B's arms.
 - **Monotone ramps:** growing an experiment from buckets [0, 2,000) to [0, 5,000) keeps existing
@@ -377,13 +385,16 @@ Properties that matter in an interview:
 
 ### 6.2 Exposure logging, triggering and sample ratio mismatch
 
-**Why trigger.** If only $q = 10\%$ of assigned users ever reach checkout, analyzing all assigned
-users dilutes a 2% effect to 0.2%; since $n \propto \sigma^2/\delta^2$, intent-to-treat needs
+**Why trigger.** If only $q$ = 10% of assigned users ever reach checkout, analyzing all assigned
+users makes the effect per user ten times smaller: 5.0% → 5.1% among checkout users (+0.1 percentage
+points, which is +2% relative) is 0.50% → 0.51% of everybody. The sample size grows as
+$\sigma^2/\delta^2$, so intent-to-treat needs up to
 **100x the analysed users** (when the untriggered users add about as much variance as the
 triggered ones). Triggered analysis needs the original $n$ triggered users, but to collect them
 you still assign $n/q$ users, so the real saving is $1/q$ = **10x the traffic or duration**, not
-100x. It is "up to" $1/q$: untriggered users who never convert add little variance, which
-shrinks the intent-to-treat penalty toward the same $n/q$. Log an
+100x. It is "up to" $1/q$: untriggered users who never convert add little variance. In this example
+the variance per user falls from 0.0475 to 0.005, so intent-to-treat needs 10.5x the analysed users,
+about the same $n/q$, and triggering saves almost nothing. Log an
 exposure where the experience diverges and analyze exposed users only.
 
 | Option | How it works | Pros | Cons | When |
@@ -401,6 +412,8 @@ with 995,000 expected in each:
 \chi^2 = \frac{(1{,}000{,}000 - 995{,}000)^2}{995{,}000} + \frac{(990{,}000 - 995{,}000)^2}{995{,}000} = 2 \times 25.1 = 50.3,\quad p \approx 10^{-12}
 ```
 
+Each term is (observed − expected)² ÷ expected. With two groups the sum is the square of a normal
+deviation, so this split is √50.3 = 7.1 standard deviations from an even one.
 A 0.5% imbalance that no human would notice is decisive at this scale. Use a strict threshold
 (p < 0.001) because the check runs on every experiment every day, and **hide the scorecard**
 behind an SRM banner when it fails: the most valuable thing the platform does is stop people from
@@ -411,10 +424,11 @@ users return less.
 
 **Exact counts, not sketches.** A HyperLogLog with 2¹⁴ registers has 0.81% standard error
 ([`probabilistic`](../probabilistic/) section 8). With 4M units (2M per arm) the binomial noise
-of one arm's count is $\sqrt{4\text{M} \times 0.25} / 2\text{M} = 0.05\%$, **16x** finer than the
-sketch's 0.81%; propagated into the treatment share, two independent 0.81% errors give
-$0.5 \times 0.5 \times \sqrt{2} \times 0.81\% \approx 0.29\%$ against the share's own standard
-deviation $\sqrt{0.25/4\text{M}} = 0.025\%$, **~11x** too coarse. Either way (11–16x) the
+of one arm's count is $\sqrt{4\text{M} \times 0.25} / 2\text{M} = 0.0005$, or 0.05%, **16x** finer than the
+sketch's 0.81%. Propagated into the treatment share $s$: a 1% error in one count moves $s$ by
+$s(1-s)$ × 1% = 0.25%, and two independent errors combine to √2 times one, so the sketch gives
+0.25 × √2 × 0.81% ≈ 0.29% against the share's own standard
+deviation $\sqrt{0.25/4\text{M}} = 0.00025$, or 0.025%: **~11x** too coarse. Either way (11–16x) the
 sketch's error swamps the imbalances SRM exists to detect. The NRT job therefore keeps exact keyed state per
 (experiment, unit): 3B pairs × 16 B ≈ 48 GB across the job's state backend.
 
@@ -429,14 +443,16 @@ sketch's error swamps the imbalances SRM exists to detect. The NRT job therefore
 
 **Order of operations in the batch job** (each step is a classic bug when skipped):
 
-1. Filter bots and internal traffic; close yesterday's partition after the watermark (late mobile
+1. Filter bots and internal traffic; close yesterday's partition after the watermark, the time up to which
+   every event has probably arrived (late mobile
    events arrive for hours: [`stream_processing`](../stream_processing/) section 9).
 2. Compute **per-user** daily values for each metric from catalog definitions.
 3. Keep only events **after the unit's first exposure**: pre-exposure activity is noise that
    dilutes the effect (and with triggered analysis, can bias it).
 4. Update the per-(experiment, unit) **cumulative** table. You cannot add daily sufficient
-   statistics: the variance of a user's total over 14 days needs $\sum_u (\sum_d y_{ud})^2$, which
-   is not $\sum_d \sum_u y_{ud}^2$.
+   statistics: with $y_{ud}$ the value of user $u$ on day $d$, the variance of a user's total over 14
+   days needs $\sum_u (\sum_d y_{ud})^2$, which is not $\sum_d \sum_u y_{ud}^2$. One user with 1 and
+   2 orders on two days: (1 + 2)² = 9, but 1² + 2² = 5.
 5. Aggregate to sufficient statistics per (experiment, variant, metric, segment).
 
 The join is 3B (experiment, unit) rows against 200M users' daily metrics, partitioned by
@@ -446,8 +462,9 @@ section 5).
 
 ### 6.4 The statistics service: variance, ratio metrics, CUPED and peeking
 
-Every estimator below is computed from the sufficient statistics, so the service runs on small
-data and the methods can evolve without re-running the pipeline. The experimentation-statistics
+Every average and ratio below is computed from the sufficient statistics, so the service runs on small
+data and the methods can evolve without re-running the pipeline (percentiles need histograms, and
+capped metrics a second pass over the per-user values). The experimentation-statistics
 section of [`observability`](../observability/) implements SRM, CUPED and a peeking simulation,
 and the ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) section 7 the
 paired and two-sample tests.
@@ -458,15 +475,21 @@ two means is itself a ratio).
 
 **Ratio metrics and the delta method.** Click-through rate = total clicks ÷ total page views, with
 users randomized. Treating page views as independent is wrong: one user's page views are
-correlated. With 20 page views per user and an intra-user correlation of 0.1, the variance is
-underestimated by a design effect of $1 + 19 \times 0.1 = 2.9$, the standard error by
-$\sqrt{2.9} = 1.7$x, and a nominal 5% test rejects at $P(|Z| > 1.96/1.7) = P(|Z| > 1.15) \approx 25\%$.
-The fix treats the metric as a ratio of two per-user means $\bar{X}/\bar{Y}$:
+correlated. In a group of $m$ values that share a correlation $\rho$, each value adds its own
+variance plus a share $\rho$ with each of the $m - 1$ others, so the true variance is $1 + (m-1)\rho$
+times the naive one (the **design effect**). With 20 page views per user and an intra-user
+correlation of 0.1 that is $1 + 19 \times 0.1 = 2.9$: the standard error is too small by a factor
+$\sqrt{2.9} = 1.7$, and a nominal 5% test rejects whenever a normal value passes 1.96 / 1.7 = 1.15,
+about 25% of the time. The fix treats the metric as a ratio of two per-user averages
+$\bar{X}/\bar{Y}$ (clicks per user ÷ page views per user):
 
 ```math
-\operatorname{Var}\!\left(\frac{\bar{X}}{\bar{Y}}\right) \approx \frac{1}{n\,\mu_Y^2}\left(\sigma_X^2 - 2R\,\sigma_{XY} + R^2\sigma_Y^2\right),\qquad R = \frac{\mu_X}{\mu_Y}
+\mathrm{Var}\!\left(\frac{\bar{X}}{\bar{Y}}\right) \approx \frac{1}{n\,\mu_Y^2}\left(\sigma_X^2 - 2R\,\sigma_{XY} + R^2\sigma_Y^2\right),\qquad R = \frac{\mu_X}{\mu_Y}
 ```
 
+Why: for small errors a curve is its tangent line. A bit more $X$ raises the ratio by $dX/\mu_Y$, a bit
+more $Y$ lowers it by $R \cdot dY/\mu_Y$, so the ratio is as noisy as $(X - RY)/\mu_Y$ averaged over
+$n$ users ($\sigma_{XY}$ is the covariance of the two).
 All of it comes from $n, \sum x, \sum y, \sum x^2, \sum y^2, \sum xy$ per variant (Deng, Knoblich and
 Lu, KDD 2018). The same machinery covers any metric whose analysis unit (page view, session) is
 finer than the randomization unit (user).
@@ -475,19 +498,25 @@ finer than the randomization unit (user).
 period already reveals. With covariate $X$ = the same metric over the two weeks before exposure:
 
 ```math
-Y^{\text{cv}} = Y - \theta\,(X - \bar{X}),\qquad \theta = \frac{\operatorname{Cov}(X, Y)}{\operatorname{Var}(X)},\qquad \operatorname{Var}(Y^{\text{cv}}) = (1 - \rho^2)\operatorname{Var}(Y)
+Y^{\text{cv}} = Y - \theta\,(X - \bar{X}),\qquad \theta = \frac{\mathrm{Cov}(X, Y)}{\mathrm{Var}(X)},\qquad \mathrm{Var}(Y^{\text{cv}}) = (1 - \rho^2)\,\mathrm{Var}(Y)
 ```
 
-At $\rho = 0.7$ variance halves, which halves the users needed (3.0M → 1.5M per arm) or shrinks
-the detectable effect by $1/\sqrt{0.51} \approx 1.4$x. Estimate $\theta$ pooled across arms (so it
-cannot absorb the treatment effect); units without a pre-period get $X = 0$ plus an indicator.
+$\theta$ is the slope of the line that best predicts $Y$ from $X$, so CUPED subtracts what the past
+already predicted and keeps the rest, a share $1 - \rho^2$ of the variance. Four users who ordered
+1, 3, 5, 7 times before and 2, 3, 6, 7 times now ($\theta = 0.9$) become 4.7, 3.9, 5.1, 4.3: the same
+average, 4.5, with far less spread. At $\rho = 0.7$ variance halves, which halves the users needed
+(3.0M → 1.5M per arm) or shrinks
+the detectable effect by a factor $1/\sqrt{0.51} \approx 1.4$. Estimate $\theta$ pooled across arms (so it
+cannot absorb the treatment effect); units without a pre-period get $X = 0$ plus a 0/1 flag that says so.
 CUPED does nothing for metrics with no pre-period signal (first-time visitors' conversion), which
 is why the scorecard reports the achieved variance reduction per metric (Deng, Xu, Kohavi and
 Walker, WSDM 2013).
 
 **Peeking.** Checking a fixed-horizon p-value daily and stopping at the first p < 0.05 inflates
 false positives: with 5 looks to ~14%, with 10 to ~19%, with 100 to ~37% (Armitage, McPherson and
-Rowe, 1969). A 14-day test checked every morning ships about one null change in five.
+Rowe, 1969). These rates count both directions. In a 14-day test checked every morning, about one
+null change in five looks significant at some point (22%): half of them as a loss, half as a win, so
+about one useless change in ten ships.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
@@ -516,7 +545,8 @@ Heavy-tailed metrics (revenue) are capped at a high percentile before analysis; 
 
 **Is 15 minutes realistic at 1% traffic?** Assume ~20M users active in a peak hour, so 200k in a
 1% treatment; baseline crash rate 0.1% per user-hour gives 200 crashes per hour, 50 per 15
-minutes. If treatment doubles it, 100 vs 50 expected: $z \approx (100 - 50)/\sqrt{50} \approx 7$.
+minutes. If treatment doubles it, 100 vs 50 expected. A random count around 50 varies by about
+√50 ≈ 7 (the Poisson rule), so this is $z \approx (100 - 50)/\sqrt{50} \approx 7$ standard deviations.
 Severe regressions are caught within one 15-minute window even at 1%; subtle ones (+5%) need the
 daily path and full ramp. Auto-stop only ever **reduces** exposure (set allocation to 0 through
 the normal config push, live in < 60 s); it never ships a winner on its own.
@@ -539,9 +569,11 @@ book faster takes drivers from control riders, so the measured difference overst
 | Budget split | Split ads budgets so each arm has its own marketplace | Removes budget cannibalization | Halves each marketplace | Ads auctions |
 
 **Switchback numbers.** 30 cities × 24 one-hour windows × 14 days = **10,080 units**, ~5,040 per
-arm. If a window's metric (say, completed trips per open request) has a coefficient of variation of
+arm. If a window's metric (say, completed trips per open request) has a coefficient of variation
+(standard deviation ÷ mean) of
 20% after city and hour-of-week fixed effects, the standard error of each arm's mean is
-$0.2/\sqrt{5{,}040} \approx 0.28\%$, of the difference ~0.4%, so the MDE is ~2.8 × 0.4% ≈ **1.1%**:
+$0.2/\sqrt{5{,}040} \approx 0.0028$, or 0.28%, and of the difference √2 times that, ~0.4%, so the MDE
+is ~2.8 × 0.4% ≈ **1.1%** (2.8 = 1.96 + 0.84, as in section 2):
 coarser than a user-level test but unbiased. Discard the first 10–15 minutes of each window as a
 burn-in for carryover, analyze at the window level with cluster-robust standard errors, and design
 windows longer than the effect's memory (a driver's repositioning, a surge decay). The ride-hailing
@@ -611,7 +643,7 @@ shown that it works.
 | Exposure delivery | > 99.9% within 1 h; loss rate equal across arms (SRM pass rate) |
 | Scorecard freshness | 99% of experiments updated by 09:00 |
 | Guardrail detection | Synthetic "bad treatment" detected and stopped within 15 min |
-| A/A calibration | Share of A/A tests with p < 0.05 within [3%, 7%] |
+| A/A calibration | Share of A/A tests with p < 0.05 within [3%, 7%] over ~450 tests (5% ± 1.96 × √(0.05 × 0.95 / 450)) |
 | SRM rate | Tracked per SDK/platform; a rise points at a logging bug |
 
 Dashboards: exposure volume by SDK version (a new client release that stops logging shows as SRM in
@@ -630,7 +662,7 @@ storage \$0.02/GB-month; batch compute \$0.04/core-hour; CDN egress \$0.01/GB.
 |---|---|---|
 | Kafka for exposures and events (shared with analytics) | ~20 brokers × \$1,000 | 20,000 |
 | NRT stream jobs (dedupe state, guardrails) | 40 boxes × \$500 | 20,000 |
-| Lakehouse storage, 400 days | (2.4 + 0.36) TB/day × 400 = 1.1 PB × 1,000 GB × \$0.02 | 22,000 |
+| Lakehouse storage, 400 days | (2.4 + 0.36) TB/day × 400 = 1.1 PB × 10⁶ GB/PB × \$0.02 | 22,000 |
 | Daily batch (metrics, joins, segments, backfills) | ~2,000 core-hours/day × 30 × \$0.04 | 2,400 |
 | Ad-hoc deep-dive queries | assumed | 20,000 |
 | Config CDN | 200M × 2 × 75 KB × 30 = 900 TB × \$0.01/GB, mostly saved by ETags | ≤ 9,000 |
@@ -644,7 +676,8 @@ storage \$0.02/GB-month; batch compute \$0.04/core-hour; CDN egress \$0.01/GB.
   \$10B × 14/365 × 0.5 × 1% ≈ **\$1.9M**, about 19 months of this platform's infrastructure.
   Guardrails and correct statistics pay for the platform many times over.
 - **Traffic.** Users per experiment are finite: CUPED (half the users) and triggering (up to
-  $1/q$ less traffic, 10x when 10% of users trigger) double or multiply experiment capacity at no infrastructure cost.
+  10x less traffic when 10% of users trigger, section 6.2) double or multiply experiment capacity at
+  no infrastructure cost.
 - **Wrong decisions.** A peeked, unpowered or SRM-broken "win" ships a null or negative change and
   teaches the organization to distrust experiments. That cost compounds.
 
@@ -750,7 +783,8 @@ storage \$0.02/GB-month; batch compute \$0.04/core-hour; CDN egress \$0.01/GB.
 6. The PM wants to check daily and stop when significant. What do you offer?
    <details><summary>Answer</summary>
 
-   Explain the inflation (about 1 in 5 null changes "win" with 14 daily looks), then offer what
+   Explain the inflation (with 14 daily looks about 1 in 5 null changes looks significant at some
+   point, and about 1 in 10 looks like a win and ships), then offer what
    they actually need: always-valid intervals (mSPRT) that allow continuous monitoring, or a group
    sequential plan with 2–3 planned looks and alpha spending, plus automatic guardrail stops for
    harm. Keep the minimum of one full week for seasonality.
@@ -833,7 +867,9 @@ storage \$0.02/GB-month; batch compute \$0.04/core-hour; CDN egress \$0.01/GB.
    move between config versions: each version sets arm $k$'s share to the posterior probability
    that it is best (draw from each arm's Beta(successes + 1, failures + 1) many times and count
    wins; Russo et al., *A Tutorial on Thompson Sampling*, 2018), and the logged share is the
-   propensity. The same bandit-plus-propensity pattern drives new-item exploration in
+   propensity. The Beta distribution says how plausible each success rate is: after 3 successes in 4
+   trials it is 0.67 ± 0.18, after 30 in 40 it is 0.74 ± 0.07, so an arm with little data still wins some
+   draws. The same bandit-plus-propensity pattern drives new-item exploration in
    [`29-recommendation-system.md`](29-recommendation-system.md) section 6.4.
 
    </details>

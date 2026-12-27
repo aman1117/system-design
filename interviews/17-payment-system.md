@@ -2,7 +2,7 @@
 
 > **Asked at:** payment companies (Stripe, Adyen, PayPal, Block), marketplaces (Uber, Airbnb, DoorDash), e-commerce (Amazon, Shopify), fintechs · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`api_design`](../api_design/) (idempotency, webhooks), [`databases`](../databases/) (transactions, lost updates), [`architecture`](../architecture/) (sagas, event sourcing), [`messaging`](../messaging/) (outbox, inbox), [`reliability`](../reliability/) (timeouts, retries, breakers), [`partitioning`](../partitioning/), [`principal`](../principal/) (decision matrix)
-> **Prerequisite reading:** [`api_design/idempotency.py`](../api_design/idempotency.py) and [`api_design/webhooks.py`](../api_design/webhooks.py), [`architecture/saga.py`](../architecture/saga.py), [`messaging/outbox.py`](../messaging/outbox.py)
+> **Prerequisite reading:** [`api_design/idempotency.hpp`](../api_design/idempotency.hpp) and [`api_design/webhooks.hpp`](../api_design/webhooks.hpp), [`architecture/saga.hpp`](../architecture/saga.hpp), [`messaging/outbox.hpp`](../messaging/outbox.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -49,6 +49,9 @@ payouts to sellers; **reconciliation** against PSP settlement reports and bank s
 | Consistency | Linearizable per payment; read-your-writes in the API; reporting may lag |
 | Retention | Financial records for years (assume 7; varies by jurisdiction) |
 
+**Reading the targets:** p99 < 300 ms means that 99 of every 100 requests need less than 300 ms of
+our own time.
+
 **Out of scope:** card network internals, the fraud model itself, KYC, tax, dashboards.
 
 ## 2. Back-of-the-envelope estimates
@@ -71,16 +74,20 @@ attempts per success; peak = 3x (peak hour) x 2 (Black Friday) = **6x average**.
 | Money moved | 50 M x \$60 | **\$3 B/day, about \$1.1 T/year** |
 | 7-year retention | (41 + 36.5) TB x 7 | **about 540 TB** before replicas |
 
-**Machines.** API: 20,800 / ~1,000 req/s per 4-vCPU instance (I/O-bound; replace with a load
-test) = 21, plus 50% headroom and N+2 per zone ≈ **36**. Databases: budget ~1,500–2,500 write
-transactions/s per relational primary at < 50% CPU (assumption): 10,400 / 2,000 ≈ 5.2, so
-**8 shards** each for payments and ledger, each with a synchronous standby.
+**Machines.** API: 20,800 / ~1,000 req/s per 4-vCPU instance (I/O-bound; replace with a load test) =
+21; times 1.5 for headroom = 32; plus 2 spares in each of the 3 zones (N+2) = **38**. Databases:
+budget ~1,500–2,500 write transactions/s per relational primary at < 50% CPU (assumption): 10,400 /
+2,000 ≈ 5.2, so **8 shards** each for payments and ledger, each with a synchronous standby.
 
 **So what.**
 1. **About 10k writes/s fits sharded Postgres/MySQL.** Choose the store for multi-row ACID, not
-   throughput. [`principal/tradeoff_matrix.py`](../principal/tradeoff_matrix.py) scores this exact
+   throughput. [`principal/tradeoff_matrix.hpp`](../principal/tradeoff_matrix.hpp) scores this exact
    decision: Postgres 4.11, Spanner-style NewSQL 3.68, DynamoDB-style 3.32; it flips to NewSQL only
-   if five-year scale is weighted above 5.67 (vs 3) or multi-region above 4.67 (vs 2).
+   if five-year scale is weighted above 5.67 (vs 3), multi-region above 4.67 (vs 2), team
+   familiarity below 1.33 (vs 4) or cost below 0.33 (vs 3). Where 5.67 comes from: a score is the
+   sum of weight × points, divided by the sum of the weights. Without the scale row Postgres leads
+   by 72 − 55 = 17. On scale NewSQL has 5 points and Postgres 2, so each unit of weight wins back 3,
+   and 17/3 = 5.67.
 2. **Errors cost more than servers.** At \$3 B/day, a 0.01% duplicate rate is 5,000 double charges,
    about \$300k a day. Every mechanism below exists to make that zero.
 3. **Latency belongs to the PSP.** Outcomes must be allowed to resolve asynchronously
@@ -115,7 +122,7 @@ Idempotency-Key: 6f1c2a9e-4b7d-4f61-9a55-0f3e2d1c8b7a
 `.../capture` (optional `amount_to_capture`; only from `requires_capture`), `.../cancel` (void an
 uncaptured authorization; 409 after capture, use a refund), `POST /v1/refunds`, `GET /v1/payment_intents/{id}`
 (primary or LSN token for read-your-writes) and `GET /v1/balance_transactions?limit=100&starting_after=...`
-(keyset cursor, [`api_design/pagination.py`](../api_design/pagination.py)).
+(keyset cursor, [`api_design/pagination.hpp`](../api_design/pagination.hpp)).
 
 **Internal ledger RPC**, idempotent on `journal_id`:
 
@@ -134,7 +141,7 @@ message Entry {
 }
 ```
 
-**Merchant webhooks** are signed like [`api_design/webhooks.py`](../api_design/webhooks.py)
+**Merchant webhooks** are signed like [`api_design/webhooks.hpp`](../api_design/webhooks.hpp)
 (`Signature: t=...,v1=HMAC-SHA256(t.body)`), retried with capped backoff and jitter for up to
 3 days, each with a stable event `id`.
 
@@ -182,8 +189,8 @@ CREATE TABLE balances (account_id text PRIMARY KEY, balance_minor bigint,
   allow_negative boolean, version bigint);
 ```
 
-Invariant: in every journal, per currency, $\sum \text{debits} = \sum \text{credits}$; so the
-whole ledger sums to zero.
+Invariant: in every journal, per currency, $\sum \text{debits} = \sum \text{credits}$. Count a debit
+as + and a credit as −: every journal then adds up to 0, so the whole ledger sums to zero.
 
 **A marketplace payment in double entry.** Buyer pays \$100.00; platform keeps 10%; the PSP
 charges \$3.20 and settles \$96.80 two days later; the seller is paid \$90.00.
@@ -245,7 +252,7 @@ flowchart LR
   deadline, and writes every state change plus an **outbox** row in one transaction.
 - **Card vault** is the only component that sees card numbers. **PSP router** picks a processor
   (currency, cost, health) behind one circuit breaker per PSP
-  ([`reliability/resilience.py`](../reliability/resilience.py)).
+  ([`reliability/resilience.hpp`](../reliability/resilience.hpp)).
 - **Webhook ingress** verifies, dedupes in an inbox, then **re-reads status from the PSP** before
   transitioning. **Recovery workers** resolve `unknown` attempts by querying the PSP.
 - **Ledger service** posts balanced journals idempotently and owns balances. **Reconciliation**
@@ -330,16 +337,16 @@ Nothing ever calls the PSP for this payment with a new key until a definitive de
 ### 6.1 Idempotency end to end: one key per hop
 
 An edge `Idempotency-Key` protects one hop; money is duplicated at *any* hop that retries. In
-[`api_design/idempotency.py`](../api_design/idempotency.py), 5% crashes after the charge
+[`api_design/idempotency.hpp`](../api_design/idempotency.hpp), 5% crashes after the charge
 double-charged **101 of 2,000** customers when the key was not passed to the processor, **0**
 when it was; check-then-act key storage double-charged in **114 of 150** races.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
-| No keys | Retry blindly | Simple | $E[\text{charges}] = 1/(1-p)$: 1.25 at 20% loss | Never |
+| No keys | Retry blindly | Simple | An answer is lost with chance $p$: a second charge. Two are lost with chance $p^2$: a third. On average $1 + p + p^2 + \cdots = 1/(1-p)$ charges, 1.25 at 20% loss | Never |
 | Edge key only | Key stored at the API | Fixes client retries | A crash after the PSP call re-runs the charge | Internal-only effects |
 | **Derived key per hop** | Edge key → attempt id → PSP key; journal id = attempt id + type; inbox tables | Each hop dedupes with a local unique constraint | More tables; keys must be deterministic | **Default** |
-| 2PC across hops | Prepare/commit | Atomic | PSPs and banks don't participate; blocks ([`consensus/two_pc.py`](../consensus/two_pc.py)) | One database only |
+| 2PC across hops | Prepare/commit | Atomic | PSPs and banks don't participate; blocks ([`consensus/two_pc.hpp`](../consensus/two_pc.hpp)) | One database only |
 
 **The chain.** (1) Merchant → API: atomic `INSERT ... ON CONFLICT DO NOTHING` of
 `(merchant_id, key)` in the same transaction as the attempt; fingerprint → 422; in flight → 409;
@@ -348,7 +355,7 @@ commit `key + attempt(pending)`, call the PSP **outside** any transaction, commi
 crash resumes from `recovery_point`. (3) API → PSP: the attempt id is the PSP key; a new attempt
 id only after a *definitive* decline. (4) PSP → us: inbox on the PSP event id. (5) Bus → ledger:
 `journal_id` is a primary key, so redelivery inserts nothing (the `InboxConsumer` of
-[`messaging/outbox.py`](../messaging/outbox.py); without it, 28 wrong effects in 175 orders).
+[`messaging/outbox.hpp`](../messaging/outbox.hpp); without it, 28 wrong effects in 175 orders).
 (6) Us → merchant: stable event ids; receivers dedupe and drop stale versions (`SafeReceiver`).
 
 **Choice:** derived keys, because at-least-once delivery plus an idempotent effect at every hop
@@ -362,7 +369,7 @@ guarantee; a PSP without keys is handled in 6.3.
 | Mutable balance | `UPDATE accounts SET balance` | Trivial | No history; lost updates under READ COMMITTED (Flexcoin) | Never |
 | Single-entry log | Signed amounts per account | History | Nothing forces the other side; money from nowhere | Toys |
 | **Journal + materialized balances** | Balanced journals, balances updated in the same transaction | Invariant checkable; audit trail; fast reads | Hot rows; corrections are new entries | **Default** |
-| Event-sourced ledger | Journals are events, balances projections ([`architecture/event_sourcing.py`](../architecture/event_sourcing.py)) | Rebuildable read models | Aggregate loading, more machinery | Many read models |
+| Event-sourced ledger | Journals are events, balances projections ([`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp)) | Rebuildable read models | Aggregate loading, more machinery | Many read models |
 
 Each posting is one single-shard transaction: insert the journal (unique id), insert entries,
 check sums, then update balances with a guard:
@@ -409,16 +416,19 @@ A timeout means the charge **may** have happened.
 
 **Choice:** same-key retry within the deadline, then `unknown` + 202; recovery workers query with
 backoff and full jitter; webhooks are **hints** that trigger a re-read; reconciliation is the
-backstop. Route to PSP B only *before* sending to A (A's breaker open) or after a definitive
-decline, so a payment never has two possibly-successful attempts. If a PSP has no keys: record the
-attempt first, pass our reference as its order id, and query before any retry; if it has no query
-API, don't retry at all and let reconciliation adopt or refund.
+backstop. (Full jitter: before retry $k$ = 0, 1, 2, ..., wait a random time between 0 and the
+smaller of a cap and $\text{base} \times 2^k$.) Route to PSP B only *before* sending to A (A's
+breaker open) or after a definitive decline, so a payment never has two possibly-successful
+attempts. If a PSP has no keys: record the attempt first, pass our reference as its order id, and
+query before any retry; if it has no query API, don't retry at all and let reconciliation adopt or
+refund.
 
-**Ingress rules** ([`api_design/webhooks.py`](../api_design/webhooks.py)): HMAC over the raw
-body, constant-time compare, 300 s timestamp tolerance; durable inbox insert, then 200 within
-seconds; forward-only transitions; "succeeded" for an attempt you marked failed is a break, not an
-overwrite. Deadlines come from the PSP's p99.9 latency; a 10% per-PSP `RetryBudget` stops a
-brownout from becoming a retry storm.
+**Ingress rules** ([`api_design/webhooks.hpp`](../api_design/webhooks.hpp)): HMAC over the raw body,
+constant-time compare, 300 s timestamp tolerance; durable inbox insert, then 200 within seconds;
+forward-only transitions; "succeeded" for an attempt you marked failed is a break, not an overwrite.
+Deadlines come from the PSP's p99.9 latency; a 10% per-PSP `RetryBudget` stops a brownout from
+becoming a retry storm: each request earns 0.1 of a retry, so retries add at most 10% load. Without
+it, 3 retries after every failure make 4x load when every call fails.
 
 ### 6.4 Reconciliation: proving the money moved
 
@@ -432,24 +442,24 @@ with no record, a capture never settled, a wrong fee, a deposit that never arriv
 | Near-real-time match | PSP events vs journals as they arrive | Breaks in minutes | Intraday data incomplete | High-value flows, on top of daily |
 
 The match is a join: 50 M lines/day x 300 B = 15 GB, a reduce-side join
-([`stream_processing/mapreduce.py`](../stream_processing/mapreduce.py)) of minutes. Break classes:
+([`stream_processing/mapreduce.hpp`](../stream_processing/mapreduce.hpp)) of minutes. Break classes:
 **in PSP, not in ledger** (unresolved unknown) → adopt if the intent exists, else refund;
 **in ledger, not in PSP** → wait for the window, then re-capture or reverse; **amount/fee
 mismatch** → adjustment journal to a variance account, alert above a threshold; **clearing not
 zero after window** → aging dashboard per PSP and currency.
 
-**Automation is mandatory.** At an assumed 0.05% break rate: 50 M x 0.0005 = 25,000 breaks/day;
-at 2 minutes each, 833 hours/day, about 100 people. Auto-resolve > 99% of known classes; the
+**Automation is mandatory.** At an assumed 0.05% break rate: 50 M x 0.0005 = 25,000 breaks/day; at 2
+minutes each, 833 hours/day, which is 833 / 8 ≈ 104 people. Auto-resolve > 99% of known classes; the
 residue goes to an owned queue with SLAs.
 
 ### 6.5 Exactly-once money movement across services
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
-| Dual write | Save, then publish | Easy | 23 of 200 events lost at 10% crashes ([`messaging/outbox.py`](../messaging/outbox.py)) | Never |
+| Dual write | Save, then publish | Easy | 23 of 200 events lost at 10% crashes ([`messaging/outbox.hpp`](../messaging/outbox.hpp)) | Never |
 | **Outbox + idempotent consumers** | State + outbox row in one transaction; CDC; inbox | 0 wrong effects in the module | Duplicates to absorb, lag | **Every state change** |
-| **Orchestrated saga** | Durable log, idempotent steps, compensations ([`architecture/saga.py`](../architecture/saga.py)) | Resumable; money conserved over 1,000 fault-injected sagas | Compensations are business logic | **Multi-step flows** |
-| Kafka transactions | Atomic read-process-write ([`messaging/transactions.py`](../messaging/transactions.py)) | Exactly-once inside Kafka | External effects still at-least-once | Internal stream jobs |
+| **Orchestrated saga** | Durable log, idempotent steps, compensations ([`architecture/saga.hpp`](../architecture/saga.hpp)) | Resumable; money conserved over 1,000 fault-injected sagas | Compensations are business logic | **Multi-step flows** |
+| Kafka transactions | Atomic read-process-write ([`messaging/transactions.hpp`](../messaging/transactions.hpp)) | Exactly-once inside Kafka | External effects still at-least-once | Internal stream jobs |
 
 **Choice:** outbox everywhere plus an orchestrated saga for marketplace orders and payouts, ordered
 for the pessimistic view: risk check and authorization hold (compensatable: void) **before** the
@@ -461,7 +471,7 @@ window so refunds and chargebacks come out of the seller's balance, not the plat
 | Scale | What breaks | Fix |
 |---|---|---|
 | Today | Hot platform accounts | Split or unmaterialized system accounts |
-| **10x** (35k payments/s, 104k journals/s) | 8 shards; one CDC pipeline; daily recon window | 64 shards by moving merchant ranges with CDC backfill + verify ([`architecture/migration.py`](../architecture/migration.py)); partitioned event log; recon parallel per PSP and day |
+| **10x** (35k payments/s, 104k journals/s) | 8 shards; one CDC pipeline; daily recon window | 64 shards by moving merchant ranges with CDC backfill + verify ([`architecture/migration.hpp`](../architecture/migration.hpp)); partitioned event log; recon parallel per PSP and day |
 | 10x | Whale merchants | Dedicated cells, per-merchant limits; a merchant above one primary's write capacity is sub-sharded by `hash(merchant_id, idempotency_key)`, and the intent id embeds that sub-shard so retries and reads land on the same primary |
 | **100x** | Cross-shard journals common | Re-run the decision matrix: NewSQL when scale/multi-region dominate, or sagas over suspense accounts |
 | Multi-region | Region loss, residency | **Home region per merchant**; active-active across merchants, never for one payment; synchronous cross-zone replication for RPO = 0 |
@@ -477,11 +487,11 @@ regional DR failover reconciles the last seconds against PSPs before taking writ
 | PSP brownout | Error rate, breaker | New payments to PSP B; `unknown` ones stay on A | Some lower auth rate |
 | Duplicate/out-of-order webhooks | Inbox hit, illegal transition | Drop, re-read status | None |
 | API crash mid-request | Key `in_flight` past lock timeout | Resume from recovery point; PSP dedupes | 409 then real result |
-| DB primary loss | Health check | Fail over to **synchronous** standby (async failover loses acked writes: [`replication/leader_follower.py`](../replication/leader_follower.py)) | Seconds of errors |
+| DB primary loss | Health check | Fail over to **synchronous** standby (async failover loses acked writes: [`replication/leader_follower.hpp`](../replication/leader_follower.hpp)) | Seconds of errors |
 | Event bus down | Producer errors | Outbox accumulates; CDC catches up | Ledger, webhooks late |
 | Ledger bug | Invariant checks | Stop poster, reversing journals, replay | Delayed balances, payouts |
 | Settlement file late | Expected-file SLA | Hold the close, re-fetch | Payouts may slip a day |
-| Bad deploy | Decline/error anomaly per cell | Cell-by-cell rollout ([`architecture/cells.py`](../architecture/cells.py)) | One cell |
+| Bad deploy | Decline/error anomaly per cell | Cell-by-cell rollout ([`architecture/cells.hpp`](../architecture/cells.hpp)) | One cell |
 
 ## 9. Security, privacy and abuse
 
@@ -495,13 +505,13 @@ regional DR failover reconciles the last seconds against PSPs before taking writ
   updates make the database the referee (ACIDRain, [`databases`](../databases/)).
 - **Insiders:** manual adjustments are journals with reason codes and two-person approval.
 - **Privacy vs retention:** keep PII out of the ledger, reference a deletable store or crypto-shred
-  (`KeyVault` in [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)).
+  (`KeyVault` in [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp)).
 
 ## 10. Observability and SLOs
 
 | SLI | SLO | Alert |
 |---|---|---|
-| Confirm availability (non-5xx, declines excluded) | 99.99% / 30 d | Burn rate 14.4x/1 h, 6x/6 h ([`observability`](../observability/)) |
+| Confirm availability (non-5xx, declines excluded) | 99.99% / 30 d | Burn rate (error rate ÷ allowed error rate) 14.4x/1 h, 6x/6 h ([`observability`](../observability/)) |
 | Added latency p99 (PSP time excluded) | < 300 ms | 5-min p99 breach |
 | Authorization rate per PSP, brand, country | Within 2 points of 7-day baseline | Anomaly: a PSP silently declining is an outage that returns 200 |
 | `unknown` attempts older than 10 min | 0 | Any for 15 min |
@@ -517,7 +527,7 @@ Approximate on-demand list prices; use them for ratios.
 
 | Item | Arithmetic | Monthly |
 |---|---|---|
-| Compute | 60 instances x ~\$0.20/h x 730 h | ~\$8.8k |
+| Compute | 60 instances (38 API, 22 for PSP router, ledger, webhooks and workers) x ~\$0.20/h x 730 h | ~\$8.8k |
 | Payments DB | 8 shards x 3 instances x ~\$2/h x 730 h | ~\$35k |
 | Ledger DB | same | ~\$35k |
 | Hot storage | 90 d x 212 GB/day = 19 TB x 3 copies x ~\$0.10/GB | ~\$5.7k |
@@ -605,7 +615,7 @@ reserved database instances and archiving old partitions are the levers.
 
    Opening-balance journals at a known LSN, CDC from that LSN posted as journals, continuous
    verification that ledger balances equal legacy balances, shadow reads, then flip writes per
-   merchant cohort with reverse CDC for rollback ([`architecture/migration.py`](../architecture/migration.py)).
+   merchant cohort with reverse CDC for rollback ([`architecture/migration.hpp`](../architecture/migration.hpp)).
    No application dual writes.
 
    </details>
@@ -621,7 +631,7 @@ reserved database instances and archiving old partitions are the levers.
    <details><summary>Answer</summary>
 
    Kafka transactions are atomic only inside Kafka. A PSP charge, bank transfer or DB write in the
-   loop remains at-least-once ([`messaging/transactions.py`](../messaging/transactions.py)), so you
+   loop remains at-least-once ([`messaging/transactions.hpp`](../messaging/transactions.hpp)), so you
    still need keys at external effects and inboxes at sinks.
 
    </details>

@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     arrow(SERVER, CLIENT, summary(r), true);
     print("  client: no answer after 10 s. The charge DID happen, but the client cannot know.");
     state(server);
-    pause();
+    lab::pause();
 
     title("2. Retry with the same key: replay, no second charge");
     now = 12;
@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
     arrow(SERVER, CLIENT, summary(r));
     print("  The client gets the original 201 byte for byte. Ledger: still one charge.");
     state(server);
-    pause();
+    lab::pause();
 
     title("3. Double-click: two copies of one request race");
     now = 20;
@@ -138,14 +138,14 @@ int main(int argc, char** argv) {
     now = 23;
     arrow(SERVER, CLIENT, f("copy 2 retried: {}  (replay)", summary(server.handle(twice).run())));
     state(server);
-    pause();
+    lab::pause();
 
     title("4. Client bug: same key, different request");
     arrow(CLIENT, SERVER, "POST key-A1 amount=900  (key reused for a new payment!)");
     arrow(SERVER, CLIENT, summary(server.handle(payment(900, "cus_ada", "key-A1")).run()));
     print("  The fingerprint (hash of method, path, body) differs: refuse loudly instead of");
     print("  replaying a response that belongs to another request.");
-    pause();
+    lab::pause();
 
     title("5. The server crashes between the charge and saving the response");
     now = 40;
@@ -160,7 +160,7 @@ int main(int argc, char** argv) {
     }
     server.options.crash_rate = 0;
     state(server);
-    pause();
+    lab::pause();
     now = 50;
     arrow(CLIENT, SERVER, "retry at t=50: POST key-C3");
     arrow(SERVER, CLIENT, summary(server.handle(unlucky).run()) + "  (lock held until t=70)");
@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
     arrow(SERVER, CLIENT, summary(r));
     print("  The handler ran twice, the card was charged once: the key went END TO END.");
     state(server);
-    pause();
+    lab::pause();
 
     title("6. Contrast: the same lost response, no idempotency key");
     PaymentServer naive({.use_keys = false});

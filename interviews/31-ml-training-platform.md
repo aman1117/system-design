@@ -91,18 +91,21 @@ debugging, notebooks) on ~3,000; ~3,500 GPUs (~10%) are spares, burn-in and repa
 ~20,000 jobs/day = 0.23/s. **The control plane is not a throughput problem**; placement quality
 and failure handling are.
 
-**The flagship run: compute.** A 405B-parameter dense model on 15T tokens:
+**The flagship run: compute.** A 405B-parameter dense model on 15T tokens. For each token, a weight
+costs one multiplication and one addition in the forward pass (2 FLOPs) and about twice that in the
+backward pass (4), so with $N$ parameters and $D$ tokens:
 
 ```math
 \text{FLOPs} \approx 6 \cdot N \cdot D = 6 \times 4.05 \times 10^{11} \times 1.5 \times 10^{13} = 3.6 \times 10^{25}
 ```
 
+FLOPs are an amount of work and FLOP/s is a speed, so work ÷ speed = time.
 At 40% MFU: 16,384 × 989 × 10¹² × 0.40 = 6.5 × 10¹⁸ FLOP/s → 3.6 × 10²⁵ ÷ 6.5 × 10¹⁸ =
 5.6 × 10⁶ s = **65 days of pure compute**; at 90% goodput, **72 days** and 16,384 × 72.3 × 24 =
 **28.4M GPU-hours** (Llama 3 405B: 3.8 × 10²⁵ FLOPs in the paper and 30.84M H100-hours on the
 Llama 3.1 model card: same order).
-The 6N rule ignores attention's $12 \cdot L \cdot s \cdot d$ FLOPs per token, +8% at 8k context; it
-is folded into the 40%.
+The 6N rule ignores attention's $12 \cdot L \cdot s \cdot d$ FLOPs per token ($L$ = 126 layers, $s$ =
+8,192 tokens of context, $d$ = 16,384 numbers per token), +8% here; it is folded into the 40%.
 
 **Step.** Global batch 2,048 sequences × 8,192 tokens = 16.8M tokens. FLOPs per step = 6 × 4.05 ×
 10¹¹ × 1.68 × 10⁷ = 4.1 × 10¹⁹ → **6.3 s per step**, 2.67M tokens/s for the job.
@@ -113,13 +116,15 @@ published layout): one model replica = 8 × 16 = **128 GPUs = 16 nodes**. With Z
 4 bytes × 405B ÷ 128 + 12 bytes × 405B ÷ 16,384 = 12.7 GB + 0.3 GB ≈ **13 GB** of states per GPU,
 leaving room for activations.
 
-**Network bytes per step: why placement matters** (ML repo section 7: a ring all-reduce sends
-$\frac{2(W-1)}{W} \times$ bytes per GPU).
+**Network bytes per step: why placement matters** (ML repo section 7: a ring all-reduce over $W$ GPUs
+sends $\frac{2(W-1)}{W} \times$ bytes per GPU. Each GPU cuts its data into $W$ pieces; $W-1$ steps
+around the ring add them up, $W-1$ more hand out the result, and every step moves one piece).
 
 - **TP (inside the node).** Megatron TP does 2 all-reduces per layer forward and 2 backward of the
   activation $s \times h \times 2$ B = 8,192 × 16,384 × 2 = 268 MB. Per layer: 4 × 268 MB × 2 × 7/8 =
-  1.88 GB sent per GPU. Each pipeline stage holds 126 ÷ 16 ≈ 8 layers and runs 16 micro-batches per
-  step: 16 × 8 × 1.88 ≈ **237 GB per GPU per step**. Over NVLink (450 GB/s): **0.53 s** (8% of the
+  1.88 GB sent per GPU. Each pipeline stage holds 126 ÷ 16 = 7.875 layers on average and runs 16
+  micro-batches per
+  step: 16 × 7.875 × 1.88 ≈ **237 GB per GPU per step**. Over NVLink (450 GB/s): **0.53 s** (8% of the
   step). Over the 50 GB/s NIC: **4.7 s** (75% of the step), on the critical path. TP must never
   leave the NVLink domain.
 - **DP (across nodes and pods).** Gradients of one (TP, PP) shard: 405B ÷ 128 × 2 B = 6.3 GB.
@@ -132,7 +137,8 @@ $\frac{2(W-1)}{W} \times$ bytes per GPU).
 
 **Failure rate.** Llama 3 saw 419 unexpected interruptions in 54 days on 16,384 GPUs: 7.8 per day,
 **MTBF ≈ 3.1 hours** for the job, equivalent to one interruption per ~50,700 GPU-hours (5.8 years
-per GPU). The job's MTBF scales as $1/N$: 32k GPUs → 1.5 h; 100k GPUs → 30 min. Fleet-wide at
+per GPU). The job's MTBF scales as $1/N$ because failure rates add up (two machines that each fail
+once in 10 days give a failure every 5 days): 32k GPUs → 1.5 h; 100k GPUs → 30 min. Fleet-wide at
 36,864 GPUs: **~17 interruptions per day**, ~17 nodes into repair daily.
 
 **Checkpoint size.** fp32 master + Adam $m$ + $v$ = 12 bytes per parameter (bf16 weights are
@@ -147,8 +153,9 @@ change that: 1M images/s × 150 KB = 150 GB/s of reads plus a million JPEG decod
 
 **So what**
 
-1. **Topology is the first-order performance variable**: TP traffic is 237 GB per GPU per step, 9x
-   too much for the NIC. The scheduler's placement unit is the **128-GPU replica block** inside one
+1. **Topology is the first-order performance variable**: TP traffic is 237 GB per GPU per step, 0.5 s
+   over NVLink but 4.7 s of a 6.3 s step over the 9x slower NIC. The scheduler's placement unit is the
+   **128-GPU replica block** inside one
    pod, with TP inside one node; only DP crosses pods.
 2. **Failures are routine, not exceptional**: one every ~3 hours for the flagship, and the rate
    grows with N. Checkpoint cost, detection time and restart time are the goodput budget (6.3, 6.4).
@@ -170,7 +177,7 @@ Idempotency-Key: 2b7e9c1a-...
   "name": "flagship-405b-pretrain",
   "project": "frontier", "queue": "pretrain", "priority": "production",
   "image": "registry/train:2026.11.03@sha256:9f1c...",
-  "command": ["python", "train.py", "--config", "405b.yaml"],
+  "command": ["./train", "--config", "405b.yaml"],
   "resources": {
     "gpu_type": "H100-80GB", "gpus": 16384,
     "topology": {"block_gpus": 128, "block_scope": "pod", "node_gpus": 8,
@@ -236,7 +243,7 @@ transactions (an allocation must not double-book a node) more than scale. The **
 single active leader** elected through a lease in etcd ([`consensus`](../consensus/) section 12);
 every allocation carries the leader's term as a **fencing token**, and node agents refuse an
 allocation with a term lower than the last they accepted ([`consensus`](../consensus/) section 13,
-[`consensus/lock.py`](../consensus/lock.py)). A paused ex-leader therefore cannot double-book GPUs.
+[`consensus/lock.hpp`](../consensus/lock.hpp)). A paused ex-leader therefore cannot double-book GPUs.
 
 ---
 
@@ -385,8 +392,9 @@ roughly (2 s checkpoint + 5 min restart later) × 1,024 GPUs ≈ 86 GPU-hours �
 cheap enough to do hourly, which is what makes borrowing safe.
 
 **Fair share math.** Team weights 3:1, recent usage 6,000 vs 1,000 GPU-days: shares 3/6,000 = 0.0005
-vs 1/1,000 = 0.001, so the second team's next job goes first despite its lower weight. A half-life of
-~7 days forgives a big run after a couple of weeks.
+vs 1/1,000 = 0.001, so the second team's next job goes first despite its lower weight. With a half-life
+of ~7 days, usage from $t$ days ago counts $2^{-t/7}$ of its size: a quarter after two weeks, so a big
+run is soon forgiven.
 
 **Rate-limit the scheduler itself.** A burst of 1,000 preemptions and re-placements thrashes the
 storage tier (1,000 checkpoint uploads) and the image registry; cap preemptions per minute and
@@ -403,8 +411,12 @@ interval $\tau$ that minimizes lost time is
 ```
 
 where $C/\tau$ is time spent checkpointing, $\tau/2M$ the expected recomputation after a failure
-(half an interval), and $(R + D)/M$ the restart and detection time per failure. At the optimum the
-first two terms are equal and sum to $\sqrt{2C/M}$. Daly's higher-order correction subtracts $C$
+(half an interval on average: a failure is equally likely at any moment between two saves), and
+$(R + D)/M$ the restart and detection time per failure. Adding the three shares is an approximation,
+good while the total is small. Try it with $M$ = 100 min and $C$ = 2 min: an interval of 10 min wastes
+20% + 5%, one of 40 min 5% + 20%, and one of 20 min 10% + 10%, the least. The best interval makes the
+first two terms equal: $C/\tau = \tau/2M$ gives $\tau = \sqrt{2MC}$, and together they cost
+$\sqrt{2C/M}$. Daly's higher-order correction subtracts $C$
 from $\tau$ (negligible here).
 
 With $M$ = 3.1 h = 11,135 s:
@@ -437,7 +449,7 @@ measure) and replicates it to a peer node in a different rack. **Persistent**: e
 30 min, the agents upload from host RAM to object storage (4.9 TB at ~50 GB/s ≈ 100 s, in the
 background), keys spread over prefixes by rank hash, multipart parts with checksums, manifest
 written last with `If-None-Match` ([`blob_storage`](../blob_storage/) sections 10–11, `put_object`
-and `complete_multipart_upload` in [`blob_storage/object_store.py`](../blob_storage/object_store.py)).
+and `complete_multipart_upload` in [`blob_storage/object_store.hpp`](../blob_storage/object_store.hpp)).
 Retention: last 3 persistent, one every 6 hours for the run (288 × 4.9 TB = 1.4 PB), milestone
 weights forever.
 
@@ -481,9 +493,11 @@ Failures in synchronous training come in four shapes, and only the first one is 
   under ZeRO-1 its local gradient enters the reduce-scatter **sum**, every rank receives the same
   corrupted shard, each shard's single owner applies the update, and the all-gather hands every
   replica identical, identically wrong weights. Catch compute SDC **before the reduce**:
-  - **Per-rank pre-reduction gradient norms:** each rank logs $\lVert g_r \rVert$ of its local
-    gradient every step (one scalar; ranks see different micro-batches, so norms differ but
-    cluster). A rank that is a repeated outlier (|z| > 6 across the 128 DP ranks of its shard) or
+  - **Per-rank pre-reduction gradient norms:** each rank logs the norm $\lVert g_r \rVert$ of its local
+    gradient every step (the length of the vector, √ of the sum of squares: one number; ranks see
+    different micro-batches, so norms differ but
+    cluster). A rank that is a repeated outlier (more than 6 standard deviations from the mean of the
+    128 DP ranks of its shard) or
     emits NaN/Inf is a suspect, and the step can be skipped before the sum is applied.
   - **Redundant computation on two replicas:** each step, one pair of DP replicas is fed the same
     micro-batches with deterministic kernels and compares its local gradients rank by rank, bitwise, before
@@ -505,13 +519,15 @@ Failures in synchronous training come in four shapes, and only the first one is 
 **Automatic restart is a state machine in the job controller:** abort all ranks of the current
 epoch → cordon suspects → swap in hot spares (same pod, same rail group) → bump the epoch → relaunch
 from the newest checkpoint present in RAM or storage. Budget: detection ≤ 1 min, teardown 15 s,
-relaunch with pre-pulled images and pre-warmed Python environments 30 s, NCCL init and rendezvous on
+relaunch with pre-pulled images and pre-warmed environments 30 s, NCCL init and rendezvous on
 16k ranks 30–60 s, restore from RAM 15 s: **~3 min**. A circuit breaker stops the loop: more than
 6 restarts per hour, or the same failure on fresh nodes, means a software bug, and paging a human
 beats burning 16k GPUs in a crash loop ([`reliability`](../reliability/) section 4).
 
 **Hot spares.** The flagship sees ~7.8 interruptions per day; if a node's diagnosis-and-repair takes
-a day on average, ~8 nodes are always in repair. Keep **32 hot spare nodes** (256 GPUs, 1.6%) inside
+a day on average, ~8 nodes are always in repair (Little's law: rate × time). Failures are random, so
+that number swings by about √8 ≈ 3 in quiet times and jumps when a switch or a driver takes many nodes
+at once. Keep **32 hot spare nodes** (256 GPUs, 1.6%) inside
 the job's pods, running burn-in or preemptible work, so a replacement is a placement, not a
 procurement. Without spares, the job must shrink (elastic DP) or wait.
 
@@ -575,7 +591,7 @@ global quota service (eventually consistent is fine: quotas change daily, not pe
 | Straggler | Per-rank compute vs wait outliers | Evict at next fast checkpoint if slowdown × remaining time > restart cost | 2–10% slower until evicted |
 | Silent data corruption | Per-rank pre-reduction gradient-norm outlier, paired-replica gradient mismatch, known-answer test failure, loss spikes (DP-replica checksums catch only post-reduction corruption) | Quarantine node; roll back to a checkpoint before the anomaly | Lost hours if detected late |
 | Loss spike / NaN (not hardware) | Loss and grad-norm monitors | Roll back ~100 steps, skip the offending data batches (PaLM's recipe) | Human decision, hours |
-| Rack power or ToR switch failure | 32 nodes vanish together | Peer RAM copies in a different rack; fall back to persistent tier if needed | ≤ 30 min recompute |
+| Rack power or ToR switch failure | 2 nodes (16 GPUs) vanish together | Peer RAM copies in a different rack; fall back to persistent tier if needed | ≤ 4 min recompute from RAM, ≤ 30 min from the persistent tier |
 | Object store slowdown | Upload latency, backlog in host RAM | Fast tier keeps working; stretch persistent interval; alert | None unless prolonged |
 | Scheduler leader dies | Lease expiry in etcd | New leader with higher term; fenced allocations | New placements wait ~10 s |
 | Control DB down | API errors | Running jobs unaffected; restarts use controller's cached allocation and spares | New jobs wait |
@@ -633,9 +649,9 @@ FLOPs you pay for.
   repair, spares available, allocation by team and class, reservation idle time.
 - **Per-rank telemetry at scale:** 36,864 GPUs × 20 series every 10 s = 74k samples/s, comfortably a
   TSDB workload ([`observability`](../observability/) sections 5–7); keep per-rank step-time
-  histograms as mergeable sketches ([`observability/sketches.py`](../observability/sketches.py)).
+  histograms as mergeable sketches ([`observability/sketches.hpp`](../observability/sketches.hpp)).
 - **Alerts:** burn-rate alerts on the goodput SLO ([`observability`](../observability/) section 12,
-  [`observability/slo.py`](../observability/slo.py)), not on individual node failures, which are
+  [`observability/slo.hpp`](../observability/slo.hpp)), not on individual node failures, which are
   routine and handled automatically; page on a crash loop, a straggler that automation could not
   evict, or a checkpoint that failed to commit.
 
@@ -660,13 +676,15 @@ Storage and control plane are rounding errors; **the bill is GPU-hours, and the 
 fraction that becomes model progress**:
 
 1. **Goodput.** 79% → 96% on the flagship is ~\$14M per run (6.3). Each point is ~\$0.7M.
-2. **MFU.** 40% → 44% is a 10% shorter run, ~\$7M: overlap communication, topology-aligned
+2. **MFU.** 40% → 44% is 10% more speed but a 9% shorter run (time is 1 ÷ speed: 40 ÷ 44 = 0.91),
+   ~\$6.5M: overlap communication, topology-aligned
    placement (6.1), fewer pipeline bubbles, kernel work.
 3. **Allocation.** Idle GPUs from reservations and fragmentation (5% ≈ \$3.4M/month): fill with
    preemptible work, which needs cheap checkpoints.
 4. **Stragglers.** A 10% straggler left for a day on the flagship costs ~\$98k.
 5. **Owning vs renting.** An 8-GPU H100 server costs on the order of \$250–300k; with network,
-   storage and facility (~30% more) and 4-year depreciation, 4,608 nodes come to roughly \$35M/month
+   storage and facility (~30% more) and 4-year depreciation, 4,608 nodes × \$275k × 1.3 ÷ 48 months ≈
+   \$34M/month
    plus \$3.3M power: ~40% below the rented price at high utilization, but you carry the risk of a
    generation change and of utilization falling.
 
@@ -954,8 +972,9 @@ fraction that becomes model progress**:
   Recommendation Model Training* (Meta DSI), ISCA 2022; Audibert et al., *tf.data service: A Case for
   Disaggregating ML Input Data Processing*, SoCC 2023.
 - **Companion code:** the ML repo's [distributed module](https://github.com/aman1117/ml/tree/main/distributed):
-  memory math (`memory.py`), the ring all-reduce simulation (`parallel_numpy.py`,
-  `allreduce_visual.py`), ZeRO, tensor and pipeline parallelism, MFU measurement, each with checks.
+  memory math ([`memory.hpp`](https://github.com/aman1117/ml/blob/main/distributed/memory.hpp)), the
+  ring all-reduce simulation ([`collectives.hpp`](https://github.com/aman1117/ml/blob/main/distributed/collectives.hpp),
+  [`allreduce_visual`](https://github.com/aman1117/ml/blob/main/distributed/allreduce_visual.cpp)), ZeRO, tensor and pipeline parallelism, MFU measurement, each with checks.
 
 Related designs: [`24-llm-serving-platform.md`](24-llm-serving-platform.md) (where the trained model
 goes), [`19-job-scheduler.md`](19-job-scheduler.md) (leases, fencing and fairness for ordinary jobs),

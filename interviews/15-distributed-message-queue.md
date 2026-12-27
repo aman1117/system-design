@@ -9,11 +9,11 @@
 Two traps: designing "a queue" with per-message state and discovering at minute 30 that it cannot
 do 3 GB/s, replay or seven days of retention; or reciting Kafka configs without knowing why
 `acks=all` alone is not enough. You built the pieces: the replicated partitioned log in
-[`messaging/log_broker.py`](../messaging/log_broker.py), consumer groups in
-[`messaging/consumer_group.py`](../messaging/consumer_group.py), transactions in
-[`messaging/transactions.py`](../messaging/transactions.py), an SQS-like queue in
-[`messaging/work_queue.py`](../messaging/work_queue.py), sizing in
-[`messaging/sizing.py`](../messaging/sizing.py), and Raft in [`consensus/raft.py`](../consensus/raft.py).
+[`messaging/log_broker.hpp`](../messaging/log_broker.hpp), consumer groups in
+[`messaging/consumer_group.hpp`](../messaging/consumer_group.hpp), transactions in
+[`messaging/transactions.hpp`](../messaging/transactions.hpp), an SQS-like queue in
+[`messaging/work_queue.hpp`](../messaging/work_queue.hpp), sizing in
+[`messaging/sizing.hpp`](../messaging/sizing.hpp), and Raft in [`consensus/raft.hpp`](../consensus/raft.hpp).
 
 ---
 
@@ -56,6 +56,9 @@ retry, DLQ) for work topics.
 | Throughput | 1 GB/s average, 3 GB/s peak ingress (compressed) |
 | Retention / fan-out | 7 days default; 3 consumer groups per byte on average |
 
+**Reading the targets:** p99 < 20 ms means that 99 of every 100 requests take less than 20 ms.
+99.99% availability allows 0.01% of failure, about 4.3 minutes in 30 days.
+
 **Out of scope:** stream-processing semantics ([`stream_processing`](../stream_processing/)),
 schema registry internals, cross-partition ordering.
 
@@ -93,16 +96,17 @@ writes to a database), peak needs $3\ \text{GB/s} / 5\ \text{MB/s} = 600$ partit
 topics with growth headroom, ~24,000 partitions, 72,000 replicas: **2,000 replicas and ~667
 leaderships per broker**.
 
-**Page cache:** caught-up consumers read the last seconds, and every replica (leader and both
-followers) writes those seconds through its own page cache:
-$3\ \text{GB/s} \times 3 \times 30\ \text{s} = 270$ GB cluster-wide, **~7.5 GB per broker** of hot
-tail (it must stay resident, so
-size broker RAM for it plus headroom). **So what #2:** a consumer replaying yesterday must not evict
-that tail; serve it from object storage.
+**Page cache:** caught-up consumers read the last seconds (assume they are at most 30 s behind), and
+every replica (leader and both followers) writes those seconds through its own page cache. Rate ×
+time is the data that must stay there: $3\ \text{GB/s} \times 3 \times 30\ \text{s} = 270$ GB
+cluster-wide, **~7.5 GB per broker** of hot tail (it must stay resident, so size broker RAM for it
+plus headroom). **So what #2:** a consumer replaying yesterday must not evict that tail; serve it
+from object storage.
 
-**Cross-AZ (average):** replication $2 \times 1 = 2$ GB/s; producers hit a leader in another AZ 2/3
-of the time: 0.67 GB/s; consumers $3 \times 2/3 = 2$ GB/s unless they fetch from a same-AZ follower.
-**So what #3:** ~4.7 GB/s crosses AZs, which costs more than the brokers (section 11).
+**Cross-AZ (average):** replication $2 \times 1 = 2$ GB/s. Leaders are spread evenly over the 3 AZs,
+so 1 produce in 3 stays in its AZ and $1 - 1/3 = 2/3$ of them cross: 0.67 GB/s. Consumers cross as
+often: $3 \times 2/3 = 2$ GB/s unless they fetch from a same-AZ follower. **So what #3:** ~4.7 GB/s
+crosses AZs, which costs more than the brokers (section 11).
 
 ---
 
@@ -165,7 +169,7 @@ Per partition, a directory of segments named by base offset:
 | `leader-epoch-checkpoint` | (epoch, start offset) pairs | Correct truncation after failover |
 | `.snapshot` | producer id → recent sequences | Idempotence survives restarts |
 
-`PartitionLog` in [`messaging/log_broker.py`](../messaging/log_broker.py) implements segments,
+`PartitionLog` in [`messaging/log_broker.hpp`](../messaging/log_broker.hpp) implements segments,
 offset index, retention, compaction and the leader-epoch cache.
 
 **Why a log, not a B-tree or LSM:** records are immutable and read in order; the only lookup is
@@ -271,7 +275,7 @@ catch-up reads served remotely so the tail stays in page cache.
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | ISR leader-follower | Wait for all *in-sync* replicas; drop laggards from the ISR | RF copies tolerate RF−1 losses; stragglers do not stall writes | Safe only with min ISR and clean elections | Kafka |
-| Raft per partition | Commit on fsynced majority | Formal safety, no external controller | 2f+1 copies for f failures; many Raft groups | Redpanda |
+| Raft per partition | Commit on fsynced majority | Formal safety, no external controller | 2f+1 copies for f failures (the f+1 that are left are still a majority); many Raft groups | Redpanda |
 | Quorum to storage nodes | Write to E, wait for Q acks | Storage scales separately | Separate system | Pulsar |
 
 **Rules** ([`messaging`](../messaging/) section 9, `ReplicatedPartition`): a follower is in the ISR
@@ -281,8 +285,9 @@ refuses writes when the ISR shrinks below 2; **unclean election** off; **leader 
 make a restarted follower truncate where its epoch history diverges, not at its stale HW.
 
 **Numbers** (module simulation): acks=0 loses 1,264 acknowledged writes per 100,000, acks=1 570,
-**acks=all 0**; unclean election brings losses back (767 and 231). Min ISR 2 refuses 5.2% of
-produce attempts while the ISR is short vs 0.7% with 1: the price of surviving a lost disk.
+**acks=all 0**; unclean election brings losses back (767 with min ISR 1, 231 with min ISR 2). Min
+ISR 2 refuses 5.2% of produce attempts while the ISR is short vs 0.7% with 1: the price of surviving
+a lost disk.
 
 **Choice:** RF 3 across AZs, acks=all, min ISR 2, unclean election off. One broker or AZ can be
 lost with no acknowledged loss and no produce outage; losing two AZs stops produce, by design.
@@ -313,7 +318,7 @@ commit markers into every touched partition; the **last stable offset** holds `r
 consumers before the first open transaction. A restarted producer with the same
 `transactional_id` bumps the epoch and fences its zombie (`zombie_scenario()`). For side effects
 outside the log, use an outbox to produce and an inbox to consume
-([`messaging/outbox.py`](../messaging/outbox.py)).
+([`messaging/outbox.hpp`](../messaging/outbox.hpp)).
 
 **Choice:** idempotence everywhere; at-least-once plus idempotent sinks as the default contract;
 transactions for topic-to-topic pipelines.
@@ -330,7 +335,7 @@ transactions for topic-to-topic pipelines.
 
 **Partition count is the parallelism ceiling** and changing it remaps keys
 (`murmur2(key) mod n`), breaking per-key order: size for 2–3 years (`partitions_needed()` in
-[`messaging/sizing.py`](../messaging/sizing.py)).
+[`messaging/sizing.hpp`](../messaging/sizing.hpp)).
 
 **Poison messages** block an ordered partition forever. After N in-place retries, publish to retry
 topics with delay tiers (1 min, 10 min, 1 h), then a DLQ, commit, move on
@@ -340,7 +345,7 @@ key: later records of it follow the same path.
 **Queue semantics on a log:** a layer consumes partitions, leases individual records with a
 visibility timeout, and tracks acked ranges above the committed offset, which advances to the
 lowest unacked record: `OffsetTracker.ack()` in
-[`messaging/work_queue.py`](../messaging/work_queue.py) (the leases and DLQ are its `WorkQueue`;
+[`messaging/work_queue.hpp`](../messaging/work_queue.hpp) (the leases and DLQ are its `WorkQueue`;
 [`messaging`](../messaging/) section 13). `simulate_parallel_partition()` there shows the cost of
 getting it wrong: committing the highest finished offset instead loses records after a crash, and
 the replay after a crash is bounded by the fetch window. Kafka's own version is share groups
@@ -426,7 +431,8 @@ storage, a throttled automatic balancer.
 Dashboards: bytes in/out per broker and tenant; produce latency split into queue, local, remote
 (waiting for followers) and response; ISR shrink/expand rate; offline partitions; disk reads per
 broker (page cache misses); tiered upload lag; rebalance rate; DLQ inflow. Page on offline
-partitions and produce burn rate; alert on lag in seconds, not records.
+partitions and produce burn rate (error rate ÷ the error rate the SLO allows); alert on lag in
+seconds, not records.
 
 ---
 
@@ -581,8 +587,10 @@ logs (no inter-AZ replication); then commitments on brokers.
 
    <details><summary>Answer</summary>
 
-   $\max(T/p, T/c)$ with producers at 10 MB/s and consumers at 5 MB/s per partition is 20; plan 3x
-   growth: 60. Check per-broker replica counts, and partition by the key whose order matters.
+   Let $T$ be the 100 MB/s of the topic, $p$ the 10 MB/s that producers can write into one partition
+   and $c$ the 5 MB/s that one consumer can read from it. There must be enough partitions for both
+   sides: $\max(T/p, T/c) = \max(10, 20) = 20$; plan 3x growth: 60. Check per-broker replica counts,
+   and partition by the key whose order matters.
 
    </details>
 
@@ -609,9 +617,10 @@ logs (no inter-AZ replication); then commitments on brokers.
    quorum per partition (section 6.2) acks on the nearest other region and hides the slowest. The
    controller quorum must span three regions as well, because two regions cannot keep a majority
    after losing one ([`consensus`](../consensus/) section 10). Per-partition throughput is now
-   bounded by in-flight batches per RTT (5 in flight with idempotence: 5 × 1 MB / 70 ms ≈ 70 MB/s),
-   so producers raise linger and batch size, and inter-region transfer replaces the cross-AZ lines
-   of section 11 ([`replication`](../replication/)).
+   bounded by in-flight batches per RTT: with idempotence, at most 5 batches of 1 MB can leave
+   before the first answer comes back 70 ms later, and 5 MB / 70 ms ≈ 70 MB/s. So producers raise
+   linger and batch size, and inter-region transfer replaces the cross-AZ lines of section 11
+   ([`replication`](../replication/)).
 
    </details>
 
@@ -640,14 +649,14 @@ logs (no inter-AZ replication); then commitments on brokers.
    consumer at 50 ms per record drains 20 records/s, so the topic would need 2,500 partitions and
    2,500 consumers, and a per-key order guarantee forbids simply leasing records out of order as the
    queue layer of 6.4 does. The parallelism unit flips from the partition to the key. By Little's
-   law you need $50{,}000 \times 0.05 = 2{,}500$ records in flight: each consumer dispatches records
-   to a worker pool with at most one in flight per key and commits the lowest incomplete offset,
-   exactly `OffsetTracker.ack()` and `simulate_parallel_partition()` in
-   [`messaging/work_queue.py`](../messaging/work_queue.py) ([`messaging`](../messaging/) section 13,
+   law, the number in progress is the arrivals per second times the seconds each one takes:
+   $50{,}000 \times 0.05 = 2{,}500$ records in flight. So each consumer dispatches records to a
+   worker pool with at most one in flight per key and commits the lowest incomplete offset, exactly
+   `OffsetTracker.ack()` and `simulate_parallel_partition()` in
+   [`messaging/work_queue.hpp`](../messaging/work_queue.hpp) ([`messaging`](../messaging/) section 13,
    whose check also shows that committing the highest acked offset loses records). A crash replays
-   the uncommitted window, so the sink
-   must be idempotent, and one hot customer is still capped at 20 records/s, which you surface as a
-   per-key lag metric rather than hide.
+   the uncommitted window, so the sink must be idempotent, and one hot customer is still capped at
+   20 records/s, which you surface as a per-key lag metric rather than hide.
 
    </details>
 
@@ -691,5 +700,5 @@ logs (no inter-AZ replication); then commitments on brokers.
   outage.
 - **Segment:** "Delivering billions of messages exactly once", 2017: dedupe over at-least-once.
 - **AWS Builders' Library:** "Avoiding insurmountable queue backlogs" (SQS-style visibility
-  timeouts and DLQs are modelled in [`messaging/work_queue.py`](../messaging/work_queue.py)).
+  timeouts and DLQs are modelled in [`messaging/work_queue.hpp`](../messaging/work_queue.hpp)).
 - **LinkedIn Cruise Control** (open-sourced 2017): automated Kafka rebalancing.

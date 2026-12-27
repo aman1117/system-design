@@ -54,22 +54,31 @@ tier; hot-key protection built into the client.
 | Consistency | Bounded staleness: a committed database write is reflected in-region within CDC lag + client L1 TTL (p99 ~1 s + 1 s ≈ 2 s), plus the gutter TTL (~10 s) for keys of a failed node; a stale value never outlives its TTL; no stale-set race |
 | Durability | None promised. Warm restarts are an optimization, not a contract |
 
+**Reading the targets:** p50 < 300 µs, p99 < 1 ms means that half of the reads take less than 300 µs
+and 99 of every 100 less than 1 ms. 99.99% availability allows about 4.3 minutes of failure in 30
+days.
+
 **Out of scope:** using the cache as a primary store, cross-region strong consistency, a query
 language.
 
 ## 2. Back-of-the-envelope estimates
 
-Assumptions: **10 B items**, key ~50 B, value ~1 KB average, ~50 B per-item metadata; **10 M
-ops/s at peak** (9 M gets, 0.5 M sets, 0.5 M deletes), 5 M ops/s average; 10,000 client
+Assumptions: **10 billion items**, key ~50 bytes, value ~1 KB average, ~50 bytes per-item metadata;
+**10 M ops/s at peak** (9 M gets, 0.5 M sets, 0.5 M deletes), 5 M ops/s average; 10,000 client
 processes; 3 availability zones.
 
 - **Memory:** $10^{10} \times (50 + 1{,}024 + 50)\ \text{B} \approx 11$ TB.
-- **Nodes for memory:** 128 GiB instances with ~100 GB usable for items (OS, connection buffers and slab fragmentation take the rest): $11{,}000 / 100 = $ **110 nodes**.
+- **Nodes for memory:** 128 GiB (137 GB) instances with ~100 GB usable for items (OS, connection
+  buffers and slab fragmentation take the rest): $11{,}000 / 100 = 110$, so **110 nodes**.
 - **Nodes for throughput:** assume ~300,000 ops/s per 16-vCPU multi-threaded node at 1 KB, 70% target: $10^7 / 210{,}000 = 48$ nodes. **Memory-bound by 2.3x**, so CPU headroom absorbs skew.
 - **Network:** $10^7 \times 1.1\ \text{KB} = 11$ GB/s $= 88$ Gb/s aggregate; per node $0.1$ GB/s $= 0.8$ Gb/s. But one hot key at 1 M gets/s x 1 KB = **8 Gb/s on one node**: most of a 10 Gb/s NIC.
 - **Database miss load:** at 95% hits, $0.05 \times 9 \times 10^6 = 450{,}000$ reads/s reach the databases.
-  - Lose one node (1/110 of keys): $+9 \times 10^6 / 110 = +82{,}000$/s, **+18%**.
-  - Lose one AZ with keys spread across AZs and no replicas: $+3 \times 10^6$/s, i.e. 3.45 M/s, **7.7x normal**. No database fleet is sized for that.
+  - A lost part of the cache adds only the reads that used to hit (95% of them); the others missed
+    already.
+  - Lose one node (1/110 of keys): $+0.95 \times 9 \times 10^6 / 110 = +78{,}000$/s, **+17%**.
+  - Lose one AZ with keys spread across AZs and no replicas:
+    $+0.95 \times 3 \times 10^6 = +2.85 \times 10^6$/s, i.e. 3.3 M/s in total, **7.3x normal**. No
+    database fleet is sized for that.
 - **Connections:** every client to every node: $10{,}000 \times 110 = 1.1$ M connections, 10,000 per node (tens of KB of buffers each: hundreds of MB per node).
 - **Latency budget:** in-AZ RTT 100–500 µs, server work ~10 µs; a cross-AZ hop adds ~0.5–1 ms ([`estimation/`](../estimation/) section 2).
 - **Monthly traffic (average load):** reads $4.5 \times 10^6/\text{s} \times 1.1\ \text{KB} = 4.95$ GB/s $\times 2.59 \times 10^6$ s = **12.8 PB/month**; writes ~0.3 GB/s = 0.78 PB/month.
@@ -102,7 +111,7 @@ incr(key, delta, initial, ttl)   -> new value
   At most one lease per key per 10 s, as in Facebook's design.
 - **Versions:** writers that know the row version (or commit LSN) use `set_if_newer`/`delete` with
   versions; the tombstone makes a late, older fill lose. Both mechanisms are proven race-free on
-  every interleaving by [`caching/races.py`](../caching/races.py).
+  every interleaving by [`caching/races.hpp`](../caching/races.hpp).
 - **Errors:** `SERVER_ERROR out of memory` never happens to clients (eviction instead);
   `TIMEOUT` after the client deadline (default 5 ms) is treated as a miss, never retried in a loop.
 
@@ -146,12 +155,14 @@ read) plus a background crawler that reclaims expired items.
 | Read slot map | on change + every 30 s | etcd watch | Epoch in every request; `MOVED` on mismatch |
 | Hot-key detection | continuous | top-k sketch in each client | [`probabilistic/`](../probabilistic/) Space-Saving |
 
-**Why slots rather than a raw ring.** Hash keys to a fixed 16,384 slots (Redis Cluster's
-choice) and assign slots to nodes. The map is small (16,384 entries), balancing is exact
-(move whole slots), and resharding means "move slot 7,301 from A to B", which is easy to
-reason about, throttle and resume. A ring with virtual nodes gives the same minimal movement
-but statistical balance: std/mean ≈ $1/\sqrt{v}$, 1.10x max/mean at 256 vnodes per node
-([`partitioning/hashing.py`](../partitioning/hashing.py), section 4).
+**Why slots rather than a raw ring.** Hash keys to a fixed 16,384 slots (Redis Cluster's choice) and
+assign slots to nodes. The map is small (16,384 entries), balancing is exact (move whole slots), and
+resharding means "move slot 7,301 from A to B", which is easy to reason about, throttle and resume.
+A ring with virtual nodes gives the same minimal movement but statistical balance. A node's share is
+the sum of $v$ random pieces: the sum grows like $v$, its random error only like $\sqrt{v}$, so
+std/mean ≈ $1/\sqrt{v}$, 6% at 256 vnodes per node. The largest share is 1.10x the mean with 10
+nodes ([`partitioning/hashing.hpp`](../partitioning/hashing.hpp), section 4) and about 1.17x with our
+110, because the largest of more random shares is larger.
 
 ## 5. High-level design
 
@@ -213,9 +224,11 @@ sequenceDiagram
     A->>A: return row to caller, do not cache
 ```
 
-The same race without leases is 1 bad schedule out of 10 for one reader and one writer, and
-3,964 of 25,200 for two of each ([`caching/races.py`](../caching/races.py)); with leases or
-versioned tombstones it is 0 in every interleaving.
+The same race without leases is 1 bad schedule out of 10 for one reader and one writer, and 3,964 of
+25,200 for two of each ([`caching/races.hpp`](../caching/races.hpp)); with leases or versioned
+tombstones it is 0 in every interleaving. The totals are counted: 3 reader steps and 2 writer steps
+mix in $5!/(3! \times 2!) = 10$ orders, two of each in
+$10!/(3! \times 3! \times 2! \times 2!) = 25{,}200$.
 
 ## 6. Deep dives
 
@@ -223,36 +236,36 @@ versioned tombstones it is 0 in every interleaving.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| `hash mod N` | Node = hash % N | Trivial | Adding one node to 10 moves 91% of keys: a fleet-wide cold start | Never for a cache that scales |
-| Ring + vnodes | Tokens on a ring, client walks clockwise | Minimal movement ($\approx 1/(N+1)$) | Statistical balance; harder to reason about ranges | Memcached clients (ketama) |
+| `hash mod N` | Node = hash % N | Trivial | Adding one node to 10 moves 91% of keys (a key stays only if hash mod 10 = hash mod 11, 1 time in 11): a fleet-wide cold start | Never for a cache that scales |
+| Ring + vnodes | Tokens on a ring, client walks clockwise | Minimal movement: about $1/(N+1)$ of the keys | Statistical balance; harder to reason about ranges | Memcached clients (ketama) |
 | **Fixed slots** | 16,384 slots, explicit slot → node map | Exact balance by moving slots; resumable migrations; small map | A map to distribute and version | **Our choice** (Redis Cluster model) |
 | Rendezvous / jump hash | Highest-weight node per key / jump function | No tokens to store | Jump needs numbered nodes; both rehash on removal | Static sets, replica selection |
 
 **Routing.** Smart clients talk to owners directly (no extra hop) and handle `MOVED`/`ASK`
 redirects when their map is stale, exactly the epoch-checked routing in
-[`partitioning/rebalance.py`](../partitioning/rebalance.py) (`Cluster` answers `MOVED`, `Client`
+[`partitioning/rebalance.hpp`](../partitioning/rebalance.hpp) (`Cluster` answers `MOVED`, `Client`
 fixes its map; the check moves 50 partitions under 3,000 reads with 0 wrong answers). Proxies
 (mcrouter, Twemproxy, Envoy) cut connections from $10{,}000 \times 110 = 1.1$ M to roughly
 $10{,}000 \times 2 + 200 \times 110 = 42{,}000$ (each client to two proxies, 200 proxies to every
 node) for one more hop: offer both, default to the library.
 
 **Resharding without a cold start.** Adding nodes moves slots, and in a pure cache a moved slot
-arrives empty: moving 10% of slots at once is a 10% hit-ratio drop, i.e. +900,000 database reads/s.
-Instead: (1) move a few slots at a time (rate-limited by the database's spare capacity); (2) during
-a move, the new owner fills misses by reading the **old owner** first ("warm migration"), and
-deletes go to both; (3) cut over when the copy is done (Redis Cluster's `MIGRATING`/`IMPORTING`
-states with `ASK` redirects serve the same purpose). The rebalancer's speed limit is a function of
-database headroom, not of network bandwidth.
+arrives empty. Moving 10% of slots at once turns 10% of the hits into misses, so the hit ratio falls
+by 9.5 points: +855,000 database reads/s. Instead: (1) move a few slots at a time (rate-limited by
+the database's spare capacity); (2) during a move, the new owner fills misses by reading the **old
+owner** first ("warm migration"), and deletes go to both; (3) cut over when the copy is done (Redis
+Cluster's `MIGRATING`/`IMPORTING` states with `ASK` redirects serve the same purpose). The
+rebalancer's speed limit is a function of database headroom, not of network bandwidth.
 
 ### 6.2 Failure domains: replicas, gutters and the AZ-aware topology
 
 A cache that the databases are sized behind is a **capacity component**: losing it is a database
-outage. Section 2 showed the stakes: a node loss is +18% database load, an unreplicated AZ loss
-is 7.7x.
+outage. Section 2 showed the stakes: a node loss is +17% database load, an unreplicated AZ loss is
+7.3x.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| No redundancy | Lost keys miss until refilled | Cheapest | AZ loss = 7.7x DB load | Small, non-critical tenants |
+| No redundancy | Lost keys miss until refilled | Cheapest | AZ loss = 7.3x DB load | Small, non-critical tenants |
 | Rehash to survivors | Ring successors take the failed node's keys | Automatic | Hot keys land on one neighbour (cascades); a node that returns serves **stale** data it missed deletes for | Avoid |
 | **Gutter pool** | Failed node's keys go to spare nodes, short TTL (seconds) | Failures don't reach the DB; no stale return | Spare capacity; gutter itself can get hot | **Always**, for node failures |
 | Primary + replica per shard | Async replica promoted on failure (Redis) | Fast failover, warm | 2x memory; async = lost recent writes, fine for a cache | Structured data (counters, sorted sets) |
@@ -270,11 +283,13 @@ churn the pool. Fills are `set_if_newer` with the owner's version, and CDC delet
 **and** all three near pools, so the stale-set protection of 6.3 covers every copy.
 
 **Sizing the near pool from the hit-ratio curve.** Each near pool caches only keys owned in the
-other two AZs, 2/3 of the 11 TB. Give it 20% of that: $0.2 \times 7.3 \approx 1.5$ TB = 15 nodes
-per AZ. Popularity is independent of which AZ owns a key, so the Che curve for Zipf
-$\alpha \approx 0.9$ in [`caching/`](../caching/) section 12 applies: a cache holding 20% of the
-catalogue hits **76.7%** with LRU (frequency-aware admission adds a few points; plan on 77%). Reads
-that cross a zone: $2/3 \times (1 - 0.767) \approx 15.5\%$; local: ~84.5%.
+other two AZs, 2/3 of the 11 TB. Give it 20% of that: $0.2 \times 7.3 \approx 1.5$ TB = 15 nodes per
+AZ. Popularity is independent of which AZ owns a key, so the Che curve for Zipf $\alpha \approx 0.9$
+in [`caching/`](../caching/) section 12 applies: a cache holding 20% of the catalogue hits **76.7%**
+with LRU (frequency-aware admission adds a few points; plan on 77%). Zipf means that the $i$-th most
+popular key gets a share of the reads proportional to $1/i^{\alpha}$; Che's formula turns such
+shares into the hit ratio of an LRU cache. Reads that cross a zone:
+$2/3 \times (1 - 0.767) \approx 0.155$, or 15.5%; local: ~84.5%.
 
 **The cost of each topology** (approximate list prices: a 128 GiB memory-optimized node ~\$580/month;
  cross-AZ transfer ~\$0.01/GB each direction, so \$0.02 per GB crossing; traffic from
@@ -282,17 +297,17 @@ section 2; deletes are ~100 B, sets carry the 1.1 KB value):
 
 | Topology | Nodes | RAM \$/month | Cross-AZ reads | Cross-AZ writes | Total \$/month | DB load on AZ loss |
 |---|---|---|---|---|---|---|
-| A. One copy, AZ-unaware | 110 | 63,800 | 2/3 x 12.8 PB x \$0.02 = 171,000 | 2/3 x 0.78 PB x \$0.02 = 10,400 | **~245,000** | 7.7x |
+| A. One copy, AZ-unaware | 110 | 63,800 | 2/3 x 12.8 PB x \$0.02 = 171,000 | 2/3 x 0.78 PB x \$0.02 = 10,400 | **~245,000** | 7.3x |
 | B. Full copy per AZ | 330 | 191,400 | 0 | 2 x 0.78 PB x \$0.02 = 31,200 | **~223,000** | ~1x |
-| C. Owners once + near pool per AZ | 110 + 3 x 15 = 155 | 89,900 | 0.155 x 12.8 PB x \$0.02 = 39,800 | sets to owner 10,400 + deletes to owner and 3 near pools ($\approx 2.7 \times$ 25 MB/s) 3,500 = 13,900 | **~144,000** | ~2.2x |
+| C. Owners once + near pool per AZ | 110 + 3 x 15 = 155 | 89,900 | 0.155 x 12.8 PB x \$0.02 = 39,800 | sets and deletes to the owner 10,400 + deletes to the 2 near pools in other AZs ($2 \times 25$ MB/s) 2,600 = 13,000 | **~143,000** | ~2.2x |
 
-The surprise is column four: in topology A, **cross-zone bandwidth costs 2.7x the RAM**. C is
-41% cheaper than A and keeps ~85% of reads local (lower latency too). Its AZ-loss impact: the
-keys owned in the lost AZ get 3 M reads/s, and the survivors' near pools already hold the hottest
-of them, so only their 23.3% misses reach the databases:
-$0.30 + 0.233 \times 3 \approx 1.0$ M database reads/s (2.2x; 0.30 M/s is the normal 5% miss rate
-on the surviving AZs' keys). The gutter pool absorbs repeats within its TTL and database headroom
-is planned for the rest. Choose B for tenants whose databases cannot take 2.2x.
+The surprise is column four: in topology A, **cross-zone bandwidth costs 2.7x the RAM**. C is 42%
+cheaper than A and keeps ~85% of reads local (lower latency too). Its AZ-loss impact: the keys owned
+in the lost AZ get 3 M reads/s, and the survivors' near pools already hold the hottest of them, so
+only their 23.3% misses reach the databases: $0.30 + 0.233 \times 3 \approx 1.0$ M database reads/s
+(2.2x; 0.30 M/s is the normal 5% miss rate on the surviving AZs' keys). The gutter pool absorbs
+repeats within its TTL and database headroom is planned for the rest. Choose B for tenants whose
+databases cannot take 2.2x.
 
 **Never let a failed node come back with its old data.** While node X was out, deletes for its
 keys went to the gutter or nowhere; if X rejoins with its memory intact, it serves values that
@@ -308,7 +323,7 @@ the default.
 
 | Mechanism | What it fixes | Cost |
 |---|---|---|
-| TTL on every item (platform-enforced `max_ttl`) | Bounds staleness when everything else fails | Misses on expiry; jitter ±20% to avoid avalanches ([`caching/stampede.py`](../caching/stampede.py): 24x lower peak) |
+| TTL on every item (platform-enforced `max_ttl`) | Bounds staleness when everything else fails | Misses on expiry; jitter ±20% to avoid avalanches ([`caching/stampede.hpp`](../caching/stampede.hpp): 24x lower peak) |
 | Delete, never update, on write | Two concurrent "update cache" writers ordering wrongly | One miss per write |
 | **CDC-driven deletes** | Writers that crash between the DB commit and the delete | An invalidation pipeline (Facebook's mcsqueal pattern) |
 | **Leases** | The stale-set race (a slow reader fills an old value after the delete) | A token round trip on misses |
@@ -331,7 +346,7 @@ route that user's reads to A briefly or mark the key (Facebook's "remote markers
 
 ### 6.4 Hot keys and stampedes
 
-Consistent hashing balances **keys**, not **load**. [`caching/hot_keys.py`](../caching/hot_keys.py)
+Consistent hashing balances **keys**, not **load**. [`caching/hot_keys.hpp`](../caching/hot_keys.hpp)
 (16 shards, Zipf 1.1, 100,000 req/s) measures the hottest shard at **3.03x** mean load; the single
 top key is ~14% of all requests and adding shards does not help.
 
@@ -343,29 +358,31 @@ top key is ~14% of all requests and adding shards does not help.
 | Split the value | Shard a huge value (a big list) across keys | Spreads bytes and CPU | Reassembly logic | Large hot values |
 
 **Stampedes.** A hot key expiring at $\lambda$ req/s with recompute time $\delta$ triggers
-$1 + \lambda\delta$ database queries: 401 at 2,000 req/s and 200 ms
-([`caching/stampede.py`](../caching/stampede.py)). The platform's defences, layered: singleflight
-in each client (one query per process), leases in the server (one query fleet-wide), and
-optionally stale-while-revalidate for tenants that accept a few hundred ms of extra staleness
-(zero waiting clients in the module's simulation), plus XFetch-style early refresh for hot keys.
-TTL jitter prevents synchronized expiry of many keys at once.
+$1 + \lambda\delta$ database queries: the first miss, plus everyone who arrives while the value is
+recomputed. At 2,000 req/s and 200 ms that is $1 + 2{,}000 \times 0.2 = 401$
+([`caching/stampede.hpp`](../caching/stampede.hpp)). The platform's defences, layered: singleflight in
+each client (one query per process), leases in the server (one query fleet-wide), and optionally
+stale-while-revalidate for tenants that accept a few hundred ms of extra staleness (zero waiting
+clients in the module's simulation), plus XFetch-style early refresh for hot keys. TTL jitter
+prevents synchronized expiry of many keys at once.
 
 ### 6.5 Memory efficiency: the fleet is memory-bound
 
 | Lever | Effect | Trade-off |
 |---|---|---|
-| **Eviction policy** | A frequency-aware policy (W-TinyLFU, S3-FIFO) cut misses ~17% at equal size versus LRU in [`caching/`](../caching/) section 6; S3-FIFO also has lock-free hits | Workload-specific; verify on the tenant's trace ([`caching/cache_sim.py`](../caching/cache_sim.py)) |
+| **Eviction policy** | A frequency-aware policy (W-TinyLFU, S3-FIFO) cut misses ~17% at equal size versus LRU in [`caching/`](../caching/) section 6; S3-FIFO also has lock-free hits | Workload-specific; verify on the tenant's trace ([`caching/cache_sim.hpp`](../caching/cache_sim.hpp)) |
 | Per-item overhead | 50 B of metadata on 100 B items is a third of memory; compact headers and segment-based TTL eviction (Twitter's Segcache) shrink it | Engineering effort in the node |
 | Slab rebalancing | Memory stuck in slab classes for sizes no longer stored ("calcification") is moved to classes that need it | Background work |
 | Compression for values > 1 KB | 2–4x on JSON-like values | CPU on clients |
 | **Flash tier** | Cold items on NVMe at ~100 µs instead of ~1 µs, at a fraction of the cost per GB (Netflix EVCache SSD, Meta CacheLib, memcached extstore) | Higher tail latency for tail items |
 | Right-sizing TTLs | TTLs shorter than the item's natural reuse interval throw away hits you paid RAM for | Product staleness requirements |
 
-**Sizing with the cost model.** The break-even rule from [`caching/`](../caching/) section 12:
-keep an item in RAM if it is requested more often than (RAM cost of the item) / (database cost of
-one request per second): at their assumptions, about once every 2 hours. Items read less often
-belong on flash or nowhere. Use the per-tenant hit-ratio curve (Mattson's stack distances in
-`cache_sim.py` give every LRU size in one pass) to set each tenant's quota at the knee.
+**Sizing with the cost model.** The break-even rule from [`caching/`](../caching/) section 12: keep
+an item in RAM if it is requested more often than (RAM cost of the item) / (database cost of one
+request per second). At their assumptions that is \$0.000041 / \$0.30 per month = 0.00014
+requests/s, about once every 2 hours. Items read less often belong on flash or nowhere. Use the
+per-tenant hit-ratio curve (Mattson's stack distances in `cache_sim.hpp` give every LRU size in one
+pass) to set each tenant's quota at the knee.
 
 ## 7. Scaling and evolution
 
@@ -378,7 +395,7 @@ each with its own slot map: a bad deploy or a hot key then has a bounded blast r
 (cells, [`reliability/`](../reliability/) section 14).
 
 **100x.** Flash becomes the default for the tail; RAM holds the hot set only. Shuffle-shard tenants
-onto pools so one tenant's overload affects few others ([`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py)).
+onto pools so one tenant's overload affects few others ([`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp)).
 
 **Multi-region.** Independent regional clusters, each invalidated by its own database replica's
 commit stream; no cross-region cache replication (the database replication already moves the
@@ -393,7 +410,7 @@ wire protocol compatible throughout: protocol compatibility is what lets you swa
 
 | Failure | Detection | Mitigation | Impact |
 |---|---|---|---|
-| Node crash | Client errors + control-plane health | Clients route its slots to the gutter; replacement joins **empty**; slots refilled gradually | +18% DB load for its keys without gutter, ~0 with |
+| Node crash | Client errors + control-plane health | Clients route its slots to the gutter; replacement joins **empty**; slots refilled gradually | +17% DB load without gutter, ~0 with |
 | Gray failure (slow node) | Client-side latency outlier detection | Clients eject it locally (deadline 5 ms); control plane confirms and replaces | p99 spike limited to its keys |
 | AZ loss | Many nodes unreachable | Survivors' near pools already hold the hottest keys the lost AZ owned; their misses go to gutter + DB headroom | ~2.2x DB load (topology C) |
 | Node returns after partition | Epoch mismatch | Rejoin empty or with a bumped epoch | None (stale data never served) |
@@ -423,7 +440,7 @@ wire protocol compatible throughout: protocol compatibility is what lets you swa
 |---|---|
 | Get latency at the client, per tenant and AZ, split local vs cross-AZ | p99 < 1 ms local, < 2 ms cross-AZ |
 | Error + timeout rate per tenant | < 0.01% |
-| **Hit ratio per tenant** | Alert on a drop of > 3 points in 5 min: the database is about to feel it |
+| **Hit ratio per tenant** | Alert on a drop of > 3 points in 5 min (from 95% to 92%, misses grow by 60%): the database is about to feel it |
 | Near-pool hit ratio per AZ (on keys owned elsewhere) | ~77% planned; a fall means more cross-AZ reads (latency and \$) and a larger AZ-loss blast |
 | Database read rate attributable to misses | Alert relative to the database's capacity plan |
 | Eviction rate and **eviction age** (how long items live before eviction) | Falling eviction age = undersized cache |
@@ -443,11 +460,11 @@ Approximate list prices (labelled): 128 GiB memory-optimized instance ~\$580/mon
 | Item | Arithmetic | \$/month |
 |---|---|---|
 | Cache nodes, topology C | 155 x \$580 | 89,900 |
-| Cross-AZ traffic, topology C | 39,800 reads + ~13,900 writes | ~53,700 |
+| Cross-AZ traffic, topology C | 39,800 reads + ~13,000 writes | ~52,800 |
 | Gutter pool (~2% of nodes) | 3 x \$580 | 1,700 |
 | Proxy tier for non-library clients | 40 x \$100 | 4,000 |
 | Control plane, CDC tailers | ~15 instances | ~2,000 |
-| **Total** | | **~151,000** |
+| **Total** | | **~150,000** |
 
 **Levers, in order:** (1) **topology**: AZ-unaware placement would cost ~\$245,000; (2) reserved
 instances for the steady baseline (~\$36,000/month off the RAM line); (3) memory efficiency (a
@@ -463,16 +480,16 @@ roughly 20x larger.
 | Scope / requirements | Consistent hashing over memcached nodes; LRU; TTLs | A platform: tenants, quotas, published consistency contract | Treats the cache as a capacity component whose failure is a database outage; defines what the platform guarantees and refuses (never the decision copy) |
 | Data and storage | Ring with vnodes | Fixed slots, warm migration, slab classes, eviction policy by trace | Memory-bound economics: break-even rule, flash tier, hit-ratio curves per tenant to set quotas |
 | Scaling | Add nodes | Hot-key L1, proxies for connection fan-in, leases against stampedes | Pools/cells per tier and shuffle sharding to bound blast radius; resharding speed set by database headroom |
-| Failure handling | Replicas | Gutter pool, rejoin-empty rule, AZ replication | Quantifies DB load per failure (+18% node, 7.7x AZ) and picks topology per tenant to match DB headroom |
+| Failure handling | Replicas | Gutter pool, rejoin-empty rule, AZ replication | Quantifies DB load per failure (+17% node, 7.3x AZ) and picks topology per tenant to match DB headroom |
 | Cost / operability | RAM cost | Node count, reserved pricing | Finds the cross-AZ bill (2.7x RAM in a naive topology) and designs AZ-aware placement; showback per tenant |
 | Evolution | Not discussed | Engine choice | Protocol compatibility as the migration lever across engines and licenses |
 
 **Principal-only insights:**
 
-1. **The database is sized for the hit ratio, so the cache's failure modes are database
-   outages.** Every topology decision is "what does this do to database load when it fails?"; the
-   numbers (+18% per node, 7.7x per AZ) make the case for gutters and AZ-local near pools of hot
-   keys (hotness lives in keys, not in hash slots).
+1. **The database is sized for the hit ratio, so the cache's failure modes are database outages.**
+   Every topology decision is "what does this do to database load when it fails?"; the numbers (+17%
+   per node, 7.3x per AZ) make the case for gutters and AZ-local near pools of hot keys (hotness
+   lives in keys, not in hash slots).
 2. **Network placement can cost more than memory.** At 12.8 PB/month of reads, AZ-unaware routing
    costs ~\$171,000/month in cross-zone transfer, 2.7x the RAM. Topology is a finance decision.
 3. **Consistency belongs to the platform, not to 200 teams.** Leases, versioned deletes, CDC
@@ -483,10 +500,10 @@ roughly 20x larger.
 5. **Own the protocol, not the engine.** Licenses change (Redis in 2024, which led to the Valkey
    fork) and engines improve; a stable wire protocol and client library let you swap engines
    without migrating 200 services.
-6. **Misses are not equal.** A 1-point hit-ratio drop is harmless for a primary-key lookup and fatal
-   for a key whose fill is a scatter query over every shard (Slack, 2-22-22). Weight the hit-ratio
-   SLI by miss cost per key class, and make tenants declare the fill cost of expensive keys so
-   resharding, restarts and gutter TTLs protect those first.
+6. **Misses are not equal.** A 1-point hit-ratio drop (95% to 94%) is 20% more misses: harmless for
+   a primary-key lookup and fatal for a key whose fill is a scatter query over every shard (Slack,
+   2-22-22). Weight the hit-ratio SLI by miss cost per key class, and make tenants declare the fill
+   cost of expensive keys so resharding, restarts and gutter TTLs protect those first.
 
 ## 13. Common mistakes and red flags
 
@@ -525,11 +542,10 @@ roughly 20x larger.
 3. A node dies. Walk through the next 60 seconds.
    <details><summary>Answer</summary>
 
-   Clients see timeouts (5 ms deadline) and route its slots to the gutter pool; gutter misses go
-   to the database with short TTLs, so DB load rises modestly instead of +18%. The control plane
-   confirms the failure, provisions a replacement that joins empty, assigns the slots back, and
-   the gutter entries expire. The old node, if it reappears, is not allowed to serve its stale
-   contents.
+   Clients see timeouts (5 ms deadline) and route its slots to the gutter pool; gutter misses go to
+   the database with short TTLs, so DB load rises modestly instead of +17%. The control plane
+   confirms the failure, provisions a replacement that joins empty, assigns the slots back, and the
+   gutter entries expire. The old node, if it reappears, is not allowed to serve its stale contents.
 
    </details>
 
@@ -538,7 +554,7 @@ roughly 20x larger.
 
    Leases: a miss returns a token, a delete invalidates outstanding tokens, and a set with an
    invalid token is rejected. Or versioned tombstones: the delete leaves the version it
-   invalidated and older fills lose. Exhaustive interleaving checks in `caching/races.py` show 0
+   invalidated and older fills lose. Exhaustive interleaving checks in `caching/races.hpp` show 0
    stale outcomes for both, versus 1 in 10 for plain cache-aside.
 
    </details>
@@ -646,12 +662,12 @@ roughly 20x larger.
    Memory-bound by 2.3x becomes memory-bound by ~40x: 2,000 RAM nodes, about \$1.16M/month, to serve
    a load 48 nodes could handle. The decision that flips is the medium: the break-even rule of 6.5
    sends everything read less often than every couple of hours to NVMe at ~100 µs, a fraction of the
-   price per GB. The trap is the index: a per-item RAM index of even 16 B is ~2.9 TB for 180B items,
-   so small objects need a set-associative flash layout with no per-item index (CacheLib's
-   small-object cache, Kangaroo), with only large objects in a log-structured, indexed region
-   ([`storage_engines`](../storage_engines/)). Flash endurance becomes a design input, so admit to
-   flash only items that survived the RAM tier or pass a probabilistic admission filter, and the p99
-   for tail items rises to the flash read time plus the network.
+   price per GB. The trap is the index: a per-item RAM index of even 16 bytes is ~2.9 TB for 180
+   billion items, so small objects need a set-associative flash layout with no per-item index
+   (CacheLib's small-object cache, Kangaroo), with only large objects in a log-structured, indexed
+   region ([`storage_engines`](../storage_engines/)). Flash endurance becomes a design input, so
+   admit to flash only items that survived the RAM tier or pass a probabilistic admission filter,
+   and the p99 for tail items rises to the flash read time plus the network.
 
    </details>
 

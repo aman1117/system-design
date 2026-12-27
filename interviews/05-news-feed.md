@@ -2,7 +2,7 @@
 
 > **Asked at:** Meta, X/Twitter, LinkedIn, Instagram, Pinterest, Google, Amazon, Microsoft, and any company with a social or activity feed · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`caching`](../caching/), [`messaging`](../messaging/), [`partitioning`](../partitioning/), [`databases`](../databases/), [`api_design`](../api_design/), [`reliability`](../reliability/), [`estimation`](../estimation/), [`stream_processing`](../stream_processing/)
-> **Prerequisite reading:** the hot-key and cost-model sections of [`caching`](../caching/) (run [`caching/hot_keys.py`](../caching/hot_keys.py)), the celebrity problem in [`partitioning`](../partitioning/) ([`partitioning/hotkeys.py`](../partitioning/hotkeys.py)), fan-out and the outbox in [`messaging`](../messaging/), keyset cursors in [`api_design/pagination.py`](../api_design/pagination.py). Media upload and the CDN are covered in [`27-instagram.md`](27-instagram.md); notifications in [`07-notification-system.md`](07-notification-system.md).
+> **Prerequisite reading:** the hot-key and cost-model sections of [`caching`](../caching/) (run [`caching/hot_keys.hpp`](../caching/hot_keys.hpp)), the celebrity problem in [`partitioning`](../partitioning/) ([`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp)), fan-out and the outbox in [`messaging`](../messaging/), keyset cursors in [`api_design/pagination.hpp`](../api_design/pagination.hpp). Media upload and the CDN are covered in [`27-instagram.md`](27-instagram.md); notifications in [`07-notification-system.md`](07-notification-system.md).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -50,7 +50,7 @@ the World Cup final.
 
 | Property | Target | Reasoning |
 |---|---|---|
-| Feed latency | p50 < 100 ms, p99 < 300 ms server-side | The first screen; ranking has to fit inside it |
+| Feed latency | p50 < 100 ms, p99 < 300 ms server-side (half of the loads, and 99 of 100, are faster) | The first screen; ranking has to fit inside it |
 | Post latency | p99 < 500 ms to acknowledge | The author waits on it |
 | Freshness | p99 < 5 s from post to followers' feeds for normal authors; < 60 s for the largest accounts | Users notice minutes, not seconds |
 | Availability | 99.95% for feed reads, 99.9% for posting | A stale feed beats an error page; reads get the higher target |
@@ -69,7 +69,7 @@ per user per day, average **200 followees** (so also 200 followers on average, s
 has two ends), peak = **3x** average for diurnal traffic, 10–30x for world events
 ([`estimation`](../estimation/) has the tweets-per-second record case).
 
-**Read QPS**
+**Read QPS** (a day has 86,400 s)
 
 ```math
 \frac{500\text{M} \times 10}{86{,}400\ \text{s}} = \frac{5\times 10^{9}}{86{,}400} \approx 57.9\text{k feed loads/s avg};\quad \times 3 \approx 174\text{k/s peak}
@@ -94,8 +94,10 @@ The average hides the tail. One account with 100 M followers posting 10 times a 
 10^9 inserts/day = 11.6 k/s on average *for one account*, delivered as 100 M-insert bursts. If
 the top 1,000 accounts average 20 M followers and post 5 times a day, they generate
 1,000 × 20 M × 5 = 10^11 inserts/day ≈ **1.16 M/s**, 2.5x the 463 k/s average-based figure.
-Averages hide that the most-followed accounts also post the most, so total fan-out is dominated
-by the head of the distribution. Celebrities are the problem, not the average user.
+The average of a product is not the product of the averages: nine users with 10 followers who post
+once and one with 1,000 followers who posts ten times make 10,090 inserts, while the averages (109
+followers, 1.9 posts) predict 2,071. The most-followed accounts also post the most, so total fan-out
+is dominated by the head of the distribution. Celebrities are the problem, not the average user.
 
 **Storage**
 
@@ -128,15 +130,16 @@ lookups/s**, ~700 k cache RPCs/s. This, not the timeline, is the read-side load.
 egress. Media thumbnails: 20 posts × 20% × 200 KB = 0.8 MB per load; 57.9 k × 0.8 MB = 46 GB/s
 = **~370 Gb/s** average, served by a CDN.
 
-**Machines:** feed service at ~2 k loads/s per box at 60% target utilization:
-174 k / (2 k × 0.6) = 145 boxes at peak. **Capacity policy A** (keep the SLO-safe 60% even after
-losing one of 3 zones; policy B would instead accept ~85% emergency utilization during the loss,
-see [`estimation`](../estimation/) `servers_needed` and [`principal`](../principal/) section 11):
-the fleet needs $z/(z-1) = 1.5$ times that, plus N+2 per zone:
-145 × 1.5 + 3 × 2 ≈ **224 boxes** (the cheat-sheet formula in [`README.md`](README.md) section
-5.1). Fan-out workers at ~50 k pipelined inserts/s each: 1.39 M / (50 k × 0.6) ≈ 47 workers, with
-no zone-loss factor on purpose: a lost zone shows up as Kafka lag (freshness) for the minutes the
-autoscaler needs, not as errors, so the async tier buys its headroom on demand.
+**Machines:** feed service at ~2 k loads/s per box at 60% target utilization: 174 k / (2 k × 0.6) =
+145 boxes at peak. **Capacity policy A** (keep the SLO-safe 60% even after losing one of 3 zones;
+policy B would instead accept ~85% emergency utilization during the loss, see
+[`estimation`](../estimation/) `servers_needed` and [`principal`](../principal/) section 11): with
+$z = 3$ zones the two survivors carry everything, so the fleet needs $z/(z-1) = 1.5$ times that,
+plus two spare boxes (N+2) per zone: 145 × 1.5 + 3 × 2 ≈ **224 boxes** (the cheat-sheet formula in
+[`README.md`](README.md) section 5.1). Fan-out workers at ~50 k pipelined inserts/s each: 1.39 M /
+(50 k × 0.6) ≈ 47 workers, with no zone-loss factor on purpose: a lost zone shows up as Kafka lag
+(freshness) for the minutes the autoscaler needs, not as errors, so the async tier buys its headroom
+on demand.
 
 **So what.** (1) Reads dominate 25:1, so precompute: the read path must be a few cache
 lookups. (2) Push costs ~200 inserts per post on average but 10^8 for one celebrity post, so the
@@ -164,7 +167,7 @@ Idempotency-Key: 7c1e9a52-4f0b-4c1f-9d7e-2b8b51f0a3d1
   "visibility": "public", "status": "published" }
 ```
 
-The key is stored with a request fingerprint as in [`api_design/idempotency.py`](../api_design/idempotency.py):
+The key is stored with a request fingerprint as in [`api_design/idempotency.hpp`](../api_design/idempotency.hpp):
 a retry replays the stored 201; the same key with a different body gets 422; a concurrent
 duplicate gets 409. Post IDs are 64-bit, time-ordered and returned as **strings** (JavaScript
 loses integers above 2^53).
@@ -192,7 +195,7 @@ GET /v1/feed?limit=20&cursor=eyJzIjoiZnNfOTEiLCJvIjoyMH0.sig
 ```
 
 - The **cursor is opaque and signed** (base64url JSON + HMAC, bound to the user and expiring, as
-  `CursorCodec` in [`api_design/pagination.py`](../api_design/pagination.py)); it encodes a feed
+  `CursorCodec` in [`api_design/pagination.hpp`](../api_design/pagination.hpp)); it encodes a feed
   session id and an offset into that session's ranked list (section 6.3). Clients cannot forge
   or edit it, so you can change the encoding later.
 - "New posts" indicator: `GET /v1/feed/new?since=<feed_session>` returns a count; the client
@@ -209,7 +212,7 @@ the same edge twice is a no-op) and `DELETE /v1/me/following/{user_id}`.
 Internally, the fan-out and timeline services speak gRPC (`Timeline.Append(user_ids, entry)`,
 `Timeline.Get(user_id, max_post_id, limit)`) with deadlines.
 
-**Rate limits and errors:** per-user token buckets ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py))
+**Rate limits and errors:** per-user token buckets ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp))
 on posting (e.g. 50 posts/hour) and following (e.g. 400 follows/day) stop spam accounts from
 weaponizing fan-out; 429 with `Retry-After`. Errors use a machine-readable `code`
 (`POST_TOO_LONG`, `MEDIA_NOT_READY`, `RATE_LIMITED`).
@@ -218,7 +221,7 @@ weaponizing fan-out; 429 with `Retry-After`. Errors use a machine-readable `code
 
 **Posts**: system of record, sharded by `author_id`, so a profile timeline is a single-shard
 range scan. The post ID embeds the **logical shard**, Instagram-style (41 bits time, 13 bits
-logical shard, 10 bits sequence; `instagram_id` in [`partitioning/ids.py`](../partitioning/ids.py)),
+logical shard, 10 bits sequence; `instagram_id` in [`partitioning/ids.hpp`](../partitioning/ids.hpp)),
 so `GET post by id`, the hydration hot path, routes without a lookup table.
 
 ```sql
@@ -250,7 +253,7 @@ follower_id)`, `follower_counts(user_id → count, is_push_eligible)`. A graph-a
 
 | Key | Value | Notes |
 |---|---|---|
-| `tl:{user_id}` | packed array of (post_id, author_id, flags), newest first, ≤ 800 | 16 B/entry; delta-varint post ids shrink it further (they are time-ordered) |
+| `tl:{user_id}` | packed array of (post_id, author_id, flags), newest first, ≤ 800 | 16 B/entry; delta-encoding the post ids alone saves only ~10% (section 6.2) |
 | `recent:{author_id}` | last 100 post ids of every author who posted in the last ~30 days | ≤ 800 B each, ~100–200 GB in total; for **pull-mode** authors very hot: replicated, in-process L1 |
 | `fs:{user_id}:{session}` | ranked list of ~500 post ids for one feed session | TTL 30 min |
 | `post:{post_id}` | serialized post | hydration cache, look-aside with leases |
@@ -299,7 +302,7 @@ flowchart LR
 ```
 
 **Write path.** The post service inserts the post and an outbox row in one transaction, then
-returns 201. A CDC relay (log tailing, [`messaging/outbox.py`](../messaging/outbox.py)) publishes
+returns 201. A CDC relay (log tailing, [`messaging/outbox.hpp`](../messaging/outbox.hpp)) publishes
 `PostCreated` to Kafka keyed by `author_id`, so one author's events stay ordered. Fan-out
 workers first append the post to `recent:{author}` (kept for every recently active author:
 timeline rebuilds, follow backfills and the pull merge all read it), then look up the author's
@@ -339,7 +342,7 @@ sequenceDiagram
 
 Fan-out is **at-least-once**: a worker crash replays the event, so appends must be idempotent.
 The packed array dedupes by `post_id` on insert (the list is sorted by time-ordered ID, so a
-duplicate lands next to its twin and is detected in O(1)).
+duplicate lands next to its twin and one comparison finds it).
 
 **Read path.** The feed service reads `tl:{viewer}` (ids), merges `recent:{a}` for each followed
 pull-mode author (in-process L1 hits), adds out-of-network candidates, filters (blocks, mutes,
@@ -369,8 +372,9 @@ sequenceDiagram
 
 **Latency budget (p99 300 ms):** timeline + recent multi-get 10 ms; merge and filter 10 ms;
 feature fetch 40 ms; ranking ~1,000 candidates 80 ms; hydration 30 ms; serialization and
-network 30 ms; ~100 ms of slack for tail effects (fan-out to ~4 cache shards: see the
-fan-out-tail formula in [`estimation`](../estimation/)).
+network 30 ms; ~100 ms of slack for tail effects (with ~4 cache shards per load, each slow 1% of the
+time, a load meets a slow one with chance $1 - 0.99^4 = 0.04$: the fan-out-tail formula in
+[`estimation`](../estimation/)).
 
 ## 6. Deep dives
 
@@ -381,11 +385,12 @@ fan-out-tail formula in [`estimation`](../estimation/)).
 | **Push** (fan-out on write) | On post, append the id to every follower's timeline | Reads are one key lookup; latency independent of followee count | Write amplification = follower count; 10^8 inserts for a celebrity post; wasted work for inactive followers | Most authors; read-heavy products |
 | **Pull** (fan-out on read) | On read, fetch recent posts of every followee and merge | No write amplification; always fresh; deletes trivially honored | Read cost = followees × lookups; 200-way scatter-gather per load, tail latency grows with fan-out | Small scale, or when you have an in-memory index per user (Facebook Multifeed, LinkedIn FollowFeed) |
 | **Hybrid** | Push for normal authors, pull for authors above a follower threshold; merge at read | Bounds write amplification and read fan-out | Two code paths; merge logic; threshold tuning | Asymmetric graphs at scale (Twitter-like) |
-| **Per-edge selective** | Decide push or pull per (producer, consumer) pair by comparing the producer's post rate with the consumer's read rate | Minimizes total cost provably (Feeding Frenzy, SIGMOD 2010) | Per-edge state and complexity | Refinement once the hybrid exists |
+| **Per-edge selective** | Decide push or pull per (producer, consumer) pair by comparing the producer's post rate with the consumer's read rate | Minimizes total cost provably: the total is a sum with one separate term per edge, so the cheaper choice on every edge gives the cheapest sum (Feeding Frenzy, SIGMOD 2010) | Per-edge state and complexity | Refinement once the hybrid exists |
 
 **Derive the cost per edge.** For one follow edge, push costs one insert *per post* by the
 author; pull costs one extra lookup *per feed load* of the follower. With $p$ posts/day by the
-author and $r$ feed loads/day by the follower:
+author, $r$ feed loads/day by the follower, and an insert as expensive as a lookup ($\iff$ reads
+"exactly when"):
 
 ```math
 \text{push cheaper} \iff p < r \qquad (0.4 \text{ posts/day} \ll 10 \text{ loads/day} \Rightarrow \text{push wins 25x for typical authors})
@@ -398,7 +403,7 @@ celebrities, because operations are not equal:
   1.39 M inserts/s, one post occupies the whole fleet for 72 s and delays everyone else's posts.
 - A celebrity's pull reads all hit **one key**, `recent:{author}`. One hot key is the easiest
   thing in caching to serve: an in-process L1 with a 1 s TTL turns 174 k reads/s into
-  ~220 fetches/s (one per feed server per second), as measured by `hot_keys.py` (a 100-key L1
+  ~220 fetches/s (one per feed server per second), as measured by `hot_keys.hpp` (a 100-key L1
   absorbed 44% of all reads and flattened shard load from 3.03x to 1.25x the mean).
 
 **Pick the threshold from a budget, and the budget from the SLO that binds.** The threshold is
@@ -444,11 +449,15 @@ highest-follower accounts handled differently).
 per user, so 800 covers ~10 days, far beyond what anyone scrolls. A user who scrolls past it falls
 back to pull for older pages (rare and acceptable).
 
-**Layout.** A packed array per user (append = read-modify-write via a server-side script, or a
-Redis list of 16-byte strings with `LPUSH` + `LTRIM`) costs 16–25 B per entry; a sorted set
-costs ~80 B. Delta-varint encoding of time-ordered post ids (consecutive ids differ by small
-amounts) shrinks ids to ~4–6 B. Choose the packed array: **12.8 TB vs 64 TB** for two copies,
-\$128 k vs \$640 k per month at \$10/GB-month (section 11).
+**Layout.** A packed array per user (append = read-modify-write via a server-side script, or a Redis
+list of 16-byte strings with `LPUSH` + `LTRIM`) costs 16–25 B per entry; a sorted set costs ~80 B.
+Storing only the difference from the previous post id (delta-varint, 7 useful bits per byte) saves
+less than it seems: a timeline gets one post every $86{,}400 / 80 = 1{,}080$ s, about $2^{20}$ ms,
+and the 23 shard and sequence bits below the millisecond make that a difference of about $2^{43}$,
+so ~7 B per id and ~15 B per 16 B entry. The real saving needs the author id gone too: 16 → ~7 B,
+**2.4x**, but then block and mute filters by author can run only after hydration. Choose the packed
+array: **12.8 TB vs 64 TB** for two copies, \$128 k vs \$640 k per month at \$10/GB-month (section
+11).
 
 **Misses.** Cache nodes fail and users return after months. A miss triggers a **rebuild**:
 read `following[viewer]` (200 ids), multi-get `recent:{a}` for each, merge the newest 800.
@@ -463,7 +472,7 @@ That is ~200 lookups, ~20 ms when parallelized. Two dangers:
 2. **The rebuild-vs-append race.** A rebuild reads followees' recent posts at time $t_0$ and
    writes the merged list at $t_1$; a fan-out append that lands in between is overwritten and
    that post never appears (a fan-out worker will not retry an append that succeeded). The same
-   stale-set race as [`caching/races.py`](../caching/races.py), with a timeline instead of a
+   stale-set race as [`caching/races.hpp`](../caching/races.hpp), with a timeline instead of a
    value. Fix: the rebuild **merges** into whatever is there (union by `post_id`, keep the newest
    800) in one server-side script, or writes conditionally on a per-timeline version that every
    append bumps; and coalesce concurrent rebuilds of one user (several devices opening the app)
@@ -499,19 +508,20 @@ fallback rate as an SLI.
 
 ### 6.4 Hydration, hot posts, counters and deletes
 
-**Hot posts.** A viral post appears in 50 M feeds within minutes: `post:{id}` is the hottest key
-in the system. With Zipf α ≈ 1, the top key alone can be several percent of all hydration
-traffic ([`partitioning`](../partitioning/) derives $p_1 = 1/H_{n,\alpha}$), and whichever shard
-holds it runs hot regardless of how many shards you add.
+**Hot posts.** A viral post appears in 50 M feeds within minutes: `post:{id}` is the hottest key in
+the system. With Zipf α ≈ 1, the top key alone can be several percent of all hydration traffic
+([`partitioning`](../partitioning/) derives its share, $1/H$ with
+$H = 1 + 1/2 + \dots + 1/n \approx \ln n + 0.58$: for $n = 10^8$ posts $H = 19$, so 5%), and
+whichever shard holds it runs hot regardless of how many shards you add.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | In-process L1 (100–10 k keys, 1 s TTL) | Each feed server caches the hottest posts | Absorbs the top keys; 1 fetch/s/server | 1 s staleness on counts and edits | Always, for read-hot keys |
 | Hot-key replicas `post:{id}#r` | Write r copies, read a random one | Spreads one key over r shards | r writes per update | Hot keys that change often |
-| Leases + stale-while-revalidate | First misser fills; others wait or get stale | No stampede on expiry | Waiters see fill latency | Every look-aside fill ([`caching/stampede.py`](../caching/stampede.py)) |
+| Leases + stale-while-revalidate | First misser fills; others wait or get stale | No stampede on expiry | Waiters see fill latency | Every look-aside fill ([`caching/stampede.hpp`](../caching/stampede.hpp)) |
 
 **Counters.** Like counts on a viral post take ~10^4 writes/s on one row. Write likes to a
-sharded counter (`likes:{post}#{0..15}`, salted as in [`partitioning/hotkeys.py`](../partitioning/hotkeys.py))
+sharded counter (`likes:{post}#{0..15}`, salted as in [`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp))
 or to a log aggregated every second by a stream job ([`stream_processing`](../stream_processing/));
 the displayed count is approximate by design ("1.2K").
 
@@ -528,7 +538,7 @@ merges `recent:{self}` (or the last post id from the client) so their post appea
 
 | Scale | What breaks | Fix |
 |---|---|---|
-| **10x** traffic and users | Fan-out ~14 M inserts/s peak; timeline RAM ~128 TB for two copies; hydration ~100 M keys/s | Lower the push threshold, push only to followers active in 7 days, delta-encode ids (~3x), put the timeline tail on a flash-backed tier (CacheLib-style), bigger L1s |
+| **10x** traffic and users | Fan-out ~14 M inserts/s peak; timeline RAM ~128 TB for two copies; hydration ~100 M keys/s | Lower the push threshold, push only to followers active in 7 days, drop the author ids and delta-encode the post ids (~2.4x, section 6.2), put the timeline tail on a flash-backed tier (CacheLib-style), bigger L1s |
 | 10x ranking | Ranker becomes the largest compute line | Cache rankings for 1–5 min per user, distill the heavy model, smaller candidate sets |
 | **100x** | Single-region graph store and posts DB | Multi-region, users and posts homed by region (below) |
 | Events (World Cup) | 25x posting bursts, fan-out lag | Kafka absorbs the burst; prioritize authors with the most *active* followers; temporarily raise the pull share |
@@ -547,7 +557,7 @@ rebuild lazily; an RPO of seconds for posts is acceptable only if the product sa
 |---|---|---|---|
 | Timeline cache node dies | Health checks; miss rate per shard | Replica serves; rebuild-on-miss rate-limited; degraded pull feed | None or a slightly older feed |
 | Fan-out workers lag (Kafka consumer lag) | Lag in seconds per partition; canary-post freshness | Autoscale workers; prioritize small-follower authors; shed fan-out to dormant users | New posts appear late |
-| Ranker slow or down | Deadline exceeded rate | Chronological fallback; circuit breaker ([`reliability/resilience.py`](../reliability/resilience.py)) | Less relevant feed, still fast |
+| Ranker slow or down | Deadline exceeded rate | Chronological fallback; circuit breaker ([`reliability/resilience.hpp`](../reliability/resilience.hpp)) | Less relevant feed, still fast |
 | Posts DB shard primary fails | Replication health, write errors | Semi-sync replica promotion (~30 s); posting returns 503 with retry for that shard | Some authors can't post for seconds |
 | Graph store down | Error rate | Fan-out pauses (events wait in Kafka, retention of days); feeds served from existing timelines | Freshness only |
 | Poison event crashes fan-out | Repeated failure at one offset | Retry topic then DLQ ([`messaging`](../messaging/)); alert on DLQ depth | One post not fanned out until redriven |
@@ -577,14 +587,15 @@ latency and freshness, never correctness.
 | SLI | SLO | How measured |
 |---|---|---|
 | Feed availability | 99.95% of `GET /v1/feed` return 2xx in < 1 s | Load balancer logs |
-| Feed latency | p99 < 300 ms | Server histograms (merge sketches, never average percentiles: [`observability`](../observability/)) |
+| Feed latency | p99 < 300 ms | Server histograms (merge sketches, never average percentiles: nine servers with a p99 of 10 ms and one of 1,000 ms average to 109 ms, while 1 load in 10 is on the slow one: [`observability`](../observability/)) |
 | Freshness | p99 < 5 s post → in followers' timelines | **Canary accounts** that post every minute and followers that poll; plus `now - event_time` at append |
 | Ranked-feed quality guardrail | Chronological fallback rate < 0.5% | Counter on fallbacks |
 | Empty-feed rate | < 0.1% of loads for users with ≥ 1 followee | Counter |
 
 Dashboards: fan-out lag per partition, push/pull insert rates, rebuild rate per shard, hot-key
-top-k, hit ratios, ranker timeouts. Page on multi-window burn rates of the availability and
-freshness SLOs ([`observability/slo.py`](../observability/slo.py)), not on CPU.
+top-k, hit ratios, ranker timeouts. Page on multi-window burn rates (errors now ÷ errors the SLO
+allows) of the availability and freshness SLOs ([`observability/slo.hpp`](../observability/slo.hpp)),
+not on CPU.
 
 ## 11. Cost
 
@@ -600,16 +611,17 @@ prices are several times higher).
 | Feed service (zone-loss sized, section 2) | 224 boxes × \$500 | 112,000 |
 | Ranker (CPU/GPU inference) | ~300 boxes × \$1,000 (assumed) | 300,000 |
 | Fan-out workers + Kafka | 50 × \$500 + ~10 brokers × \$1,000 | 35,000 |
-| Posts DB (first year, 66 TB growing) | avg ~33 TB × 1,000 × \$0.10 + 192 DB hosts × \$800 | ~157,000 |
+| Posts DB (first year, 66 TB growing) | avg ~33 TB (0 to 66 TB, filled evenly) × 1,000 × \$0.10 + 192 DB hosts × \$800 | ~157,000 |
 | API egress | 28 Gb/s peak, ~9.3 Gb/s avg = 1.16 GB/s × 2.59 M s = 3.0 PB × \$0.01/GB | 30,000 |
 | **Media CDN** | 46 GB/s × 2.59 M s ≈ 119 PB × \$0.01/GB | **~1,190,000** |
 
-**Reading the table.** The total is ~\$2.0 M/month; media delivery is ~60% of it; ranking is the second lever; the
-timeline cache is small *only because* it stores packed ids: as sorted sets it would be
-\$640 k. Levers in order: (1) image format and size (AVIF/WebP at the displayed resolution cuts
-bytes 30–50%, see [`27-instagram.md`](27-instagram.md)); (2) ranker cost per load (cache
-rankings for a few minutes, smaller candidate sets); (3) push only to recently active
-followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-encoded ids.
+**Reading the table.** The total is ~\$2.0 M/month; media delivery is ~60% of it; ranking is the
+second lever; the timeline cache is small *only because* it stores packed ids: as sorted sets it
+would be \$640 k. Levers in order: (1) image format and size (AVIF/WebP at the displayed resolution
+cuts bytes 30–50%, see [`27-instagram.md`](27-instagram.md)); (2) ranker cost per load (cache
+rankings for a few minutes, smaller candidate sets); (3) push only to recently active followers
+(cuts fan-out and timeline RAM by the dormant fraction); (4) drop the author ids and delta-encode
+the post ids (2.4x less timeline RAM).
 
 ## 12. What great looks like: senior vs staff vs principal
 
@@ -647,7 +659,8 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
 - Pure fan-out on write "with Kafka to absorb it": ignores that one celebrity post is 10^8
   writes and a minute of the whole fleet.
 - Pure fan-out on read with a 200-way scatter-gather on every load and no per-user index: the
-  p99 of the slowest of 200 lookups is your feed latency.
+  p99 of the slowest of 200 lookups is your feed latency ($1 - 0.99^{200} = 0.87$: 87% of loads meet
+  at least one lookup slower than its own p99).
 - Offset pagination on a ranked feed (`?page=3`): duplicates and skips as ranking shifts.
 - No idempotency on post creation or fan-out appends; double posts on mobile retries.
 - Ignoring the author's read-your-writes: "my post disappeared" is the top support ticket.
@@ -686,7 +699,7 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
 
    Timelines hold ids, so an edit is an update of the post row (with a version) plus an
    invalidation of `post:{id}`; every feed shows the new text on its next hydration. Use the
-   lease or versioned-delete protocol from [`caching/races.py`](../caching/races.py) so a slow
+   lease or versioned-delete protocol from [`caching/races.hpp`](../caching/races.hpp) so a slow
    reader cannot repopulate the cache with the pre-edit version. Keep edit history for
    transparency and abuse review.
 
@@ -726,7 +739,7 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
    dedupe by `post_id`. Commit the Kafka offset only after all chunks for the event are done;
    for 1 M-follower authors, track per-chunk completion in a small state table so a replay skips
    finished chunks. The outbox + CDC relay guarantees the event exists if and only if the post
-   committed ([`messaging/outbox.py`](../messaging/outbox.py) shows dual writes losing events under
+   committed ([`messaging/outbox.hpp`](../messaging/outbox.hpp) shows dual writes losing events under
    crashes).
 
    </details>
@@ -767,9 +780,10 @@ followers (cuts fan-out and timeline RAM by the dormant fraction); (4) delta-enc
    pages from a durable SSD timeline store (the third row of the 6.2 table,
    [`storage_engines`](../storage_engines/)), or by pull, merging the 200 followees'
    `(author_id, post_id DESC)` ranges. Because post IDs are time-ordered, one `post_id` cursor
-   drives that k-way merge across all followees, so the cursor stays small. Deep scrolling is rare,
-   so pull is usually the cheaper answer; measure the share of loads beyond page 40 (800 entries at
-   20 per page) before buying 234 TB.
+   drives that k-way merge across all followees (take the newest head of the 200 sorted lists, again
+   and again), so the cursor stays small. Deep scrolling is rare, so pull is usually the cheaper
+   answer; measure the share of loads beyond page 40 (800 entries at 20 per page) before buying 234
+   TB.
 
    </details>
 

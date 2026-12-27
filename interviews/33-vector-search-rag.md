@@ -2,7 +2,7 @@
 
 > **Asked at:** AI labs and AI-platform teams, cloud providers (managed search and vector services), Databricks, Elastic, vector-database companies, enterprise SaaS adding assistants (wikis, ticketing, code hosting) · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`search_geo`](../search_geo/) (HNSW/ANN, BM25, segments, distributed search), [`storage_engines`](../storage_engines/) (LSM segments, tombstones, compaction, column layout), [`partitioning`](../partitioning/) (tenant sharding, scatter-gather), [`blob_storage`](../blob_storage/) (content addressing, segments in object storage), [`security`](../security/) (ReBAC, tenant isolation, crypto-shredding), [`stream_processing`](../stream_processing/) (CDC, replayable logs), [`reliability`](../reliability/) (hedging, degradation)
-> **Prerequisite reading:** sections 5–8 of [`search_geo/README.md`](../search_geo/README.md) (BM25, segments, scatter-gather; for vectors [§8.3 HNSW](../search_geo/README.md#83-hnsw-a-navigable-small-world-graph-with-a-skip-list-hierarchy), §8.4 IVF-PQ and [§8.5 filtered search](../search_geo/README.md#85-filtered-vector-search-pre-filter-post-filter-or-filter-during-traversal)) and [`search_geo/vector_search.py`](../search_geo/vector_search.py) (HNSW, IVF, filtered search, all measured against brute force); sections 6–8 of [`storage_engines/README.md`](../storage_engines/README.md) (LSM, tombstones); the companion ML repo's [`rag/`](https://github.com/aman1117/ml/tree/main/rag) folder, sections 4–11 (chunking, BM25, dense retrieval, IVF/PQ, RRF, reranking, retrieval metrics).
+> **Prerequisite reading:** sections 5–8 of [`search_geo/README.md`](../search_geo/README.md) (BM25, segments, scatter-gather; for vectors [§8.3 HNSW](../search_geo/README.md#83-hnsw-a-navigable-small-world-graph-with-a-skip-list-hierarchy), §8.4 IVF-PQ and [§8.5 filtered search](../search_geo/README.md#85-filtered-vector-search-pre-filter-post-filter-or-filter-during-traversal)) and [`search_geo/vector_search.hpp`](../search_geo/vector_search.hpp) (HNSW, IVF, filtered search, all measured against brute force); sections 6–8 of [`storage_engines/README.md`](../storage_engines/README.md) (LSM, tombstones); the companion ML repo's [`rag/`](https://github.com/aman1117/ml/tree/main/rag) folder, sections 4–11 (chunking, BM25, dense retrieval, IVF/PQ, RRF, reranking, retrieval metrics).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -84,12 +84,14 @@ dense shard-queries/s and ~7,300 BM25 shard-queries/s at peak.**
 | float32 | 4,096 | **8.2 TB** | What the model outputs |
 | float16 | 2,048 | 4.1 TB | Lossless enough for rescoring |
 | int8 scalar quantization | 1,024 | 2.0 TB | Small recall loss, fixed by rescoring |
-| PQ, 64 sub-quantizers × 8 bits | 64 | 128 GB | Needs rescoring with full vectors |
+| PQ, 64 sub-quantizers × 8 bits | 64 | 128 GB | Cut the vector into 64 pieces of 16 numbers and store, for each piece, which of 256 typical pieces is closest (1 byte). Needs rescoring with full vectors |
 | HNSW links, $M = 32$ | ≈ 293 | 0.59 TB | Paper's formula, below |
 
 HNSW memory per element is $(M_{max0} + m_L \cdot M_{max}) \cdot 4$ bytes with
 $M_{max0} = 2M$ and $m_L = 1/\ln M$ (Malkov and Yashunin, section 4.2.3, which also reports
-60–450 B per element for typical $M$ between 6 and 48):
+60–450 B per element for typical $M$ between 6 and 48). Every layer keeps about one node in $M$ of the
+layer below it, so the bottom layer holds nearly all links and $m_L$, the extra layers per node, is
+small; the paper's value is on the safe side:
 
 ```math
 (64 + 0.289 \times 32) \times 4 \approx 293 \text{ B} \qquad \Rightarrow \qquad \text{HNSW fp32: } 2 \times 10^{9} \times 4{,}389 \text{ B} \approx 8.8 \text{ TB of RAM per replica}
@@ -103,16 +105,17 @@ $2 \times 10^9 \times 4 \text{ KB} \approx 8.2$ TB of NVMe.
 **Text and lexical index.** 400 tokens × ~4 bytes ≈ 1.6 KB per chunk: **3.2 TB of text**; a
 BM25 index with positions at ~40% of the text ≈ 1.3 TB per replica.
 
-**Embedding throughput.** A ~300 M-parameter encoder costs $2 \times 3 \times 10^8 = 6 \times
-10^8$ FLOPs per token; at an assumed 60 TFLOP/s effective on an A100-class GPU (~20% of bf16
-peak, typical with padding and short sequences) that is **~10^5 tokens/s per GPU**.
+**Embedding throughput.** A ~300 M-parameter encoder does one multiplication and one addition per
+parameter: $2 \times 3 \times 10^8 = 6 \times 10^8$ FLOPs (an amount of work) per token. At an assumed
+speed of 60 TFLOP/s effective on an A100-class GPU (~20% of bf16
+peak, typical with padding and short sequences) that is **~10⁵ tokens/s per GPU**.
 
 | Workload | Arithmetic | GPUs |
 |---|---|---|
-| Ingest (changes + onboarding) | (40 M + 20 M) chunks × 400 tokens = 24 B tokens/day ÷ 10^5 ÷ 86,400 | 2.8 average, burst to 8 |
-| Big onboarding (100 M chunks) | 40 B tokens ÷ (8 × 10^5 tokens/s) | 14 h on 8 GPUs |
+| Ingest (changes + onboarding) | (40 M + 20 M) chunks × 400 tokens = 24 B tokens/day ÷ 10⁵ ÷ 86,400 | 2.8 average, burst to 8 |
+| Big onboarding (100 M chunks) | 40 B tokens ÷ (8 × 10⁵ tokens/s) | 14 h on 8 GPUs |
 | Query embedding | 5,200/s × 32 tokens = 167k tokens/s; small batches run at ~30% efficiency | ~6 |
-| Full re-embed on model upgrade | 2 B × 400 = 800 B tokens ÷ 10^5 = 8 × 10^6 GPU-s | 2,222 GPU-hours (22 h on 100 GPUs) |
+| Full re-embed on model upgrade | 2 B × 400 = 800 B tokens ÷ 10⁵ = 8 × 10⁶ GPU-s | 2,222 GPU-hours (22 h on 100 GPUs) |
 
 **Reranking.** A cross-encoder reads (query, chunk) pairs: 32 candidates × (32 + 256) tokens =
 9,216 tokens per retrieval.
@@ -121,7 +124,7 @@ peak, typical with padding and short sequences) that is **~10^5 tokens/s per GPU
 5{,}200 \times 9{,}216 \approx 4.8 \times 10^{7} \text{ tokens/s at peak}
 ```
 
-A ~30 M-parameter cross-encoder ($6 \times 10^7$ FLOPs/token → ~10^6 tokens/s/GPU) needs 48
+A ~30 M-parameter cross-encoder ($6 \times 10^7$ FLOPs/token → ~10⁶ tokens/s/GPU) needs 48
 GPUs at 100% (69 at 70%) at peak; a ~300 M-parameter one needs ten times that.
 
 **So what?**
@@ -370,13 +373,15 @@ sequenceDiagram
 | **DiskANN** (Vamana on SSD) | Graph with long-range edges (α > 1) on NVMe; PQ codes in RAM guide a beam search; each hop reads one 4 KB sector holding the full vector and its neighbours | ~SSD price per vector; high recall with full-precision rescoring for free | ~tens of SSD reads per query; inserts need a fresh in-memory layer and merges | Large, cooler shards |
 
 The companion repo measures the IVF trade-off on 100,000 vectors
-([`rag/index.py`](https://github.com/aman1117/ml/blob/main/rag/index.py)): recall@10 0.78 at
+([`rag/index.hpp`](https://github.com/aman1117/ml/blob/main/rag/index.hpp)): recall@10 0.78 at
 `nprobe` 1 (34x faster than exact) and 0.97 at `nprobe` 64; PQ with 16 bytes per 128-d vector
 alone gives recall 0.46, and rescoring its top 100 with exact vectors recovers 0.98. On uniform
 random vectors IVF collapses (0.16 at `nprobe` 8): ANN works because embeddings are clustered.
-The DiskANN paper reports > 5,000 queries/s with < 3 ms mean latency and 95%+ 1-recall@1 on one
+The DiskANN paper reports > 5,000 queries/s with < 3 ms mean latency and 95%+ 1-recall@1 (the first
+result is the true nearest neighbour for 95%+ of queries) on one
 billion SIFT vectors on a 16-core machine with 64 GB of RAM; its Vamana graphs have a smaller
-diameter than HNSW and NSG graphs, so a query needs fewer sequential SSD reads.
+diameter (the number of hops between the two most distant nodes) than HNSW and NSG graphs, so a query
+needs fewer sequential SSD reads.
 
 **The decision is queries per gigabyte, not "which index is best".** Assume a memory-optimized
 node (64 vCPU, 512 GB, local NVMe) at ~\$4.50/h with ~400 GB usable for index, and a
@@ -392,6 +397,8 @@ replica:
 \text{DiskANN: } \max\!\left(\frac{4.1 \text{ TB}}{7.5 \text{ TB}},\ \frac{Q}{2{,}000}\right) \text{ nodes} \times \$2{,}008 \ \Rightarrow\ \text{cheaper while } Q \lesssim 10{,}000 \text{ queries/s per billion vectors}
 ```
 
+(The two prices are equal when $Q / 2{,}000 \times 2{,}008 = 10{,}800$, so $Q \approx 10{,}800$.)
+
 Load is Zipf across tenants: assume the hottest 20% of vectors (400 M) take ~80% of the
 queries. Then the hot fifth sees ~5,840 shard-queries/s on 0.4 B vectors (~14,600/s per billion,
 above break-even: RAM wins) and the other 1.6 B see ~1,460/s (~900/s per billion, far below:
@@ -405,7 +412,7 @@ all-RAM fp32 alternative needs $8.8 / 0.4 = 22$ memory nodes per replica, 66 for
 replicas, ~\$217k/month for the index alone versus ~\$32k for the tiered design (section 11).
 Parameters: HNSW $M = 32$, `efConstruction` 200, `ef` 100–200 tuned per shard to hold recall
 ≥ 0.95; DiskANN degree 64, beam width 4. The HNSW in
-[`search_geo/vector_search.py`](../search_geo/vector_search.py) shows the knob you are tuning: on
+[`search_geo/vector_search.hpp`](../search_geo/vector_search.hpp) shows the knob you are tuning: on
 3,000 clustered vectors, recall@10 goes from 0.74 at `ef` 10 (5.5% of brute-force distance
 computations) to 0.98 at `ef` 80 (20%) and 0.998 at `ef` 160 (34%), and the paper's
 neighbour-selection heuristic is what keeps tight clusters reachable (recall 1.00 vs 0.78 with
@@ -437,19 +444,20 @@ different: it builds per-cluster graphs over *overlapping* k-means clusters (eac
 to its 2 closest of ~40 centers) and merges them into one graph, so queries still see one index.
 
 **Filters inside a tenant: ACLs and attributes.** Let $s$ be the fraction of a tenant's chunks a
-user may read and that match the filters. Post-filtering an ANN result needs $k/s$ candidates:
-for $k = 100$ and $s = 1\%$, ef ≥ 10,000, which is slower than a scan and still loses recall.
+user may read and that match the filters. Only one candidate in $1/s$ is allowed, so post-filtering an
+ANN result needs $k/s$ candidates on average:
+for $k = 100$ and $s$ = 1%, ef ≥ 10,000, which is slower than a scan and still loses recall.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Post-filter | ANN top $k/s$, drop disallowed | Simple, any index | Empty pages when $s$ is small; leaks timing | $s \ge 0.5$ |
-| **In-traversal filter** | Traverse the graph through all nodes, admit only allowed ones to the result heap; raise `ef` | Graph connectivity preserved | Cost grows as $s$ shrinks; recall drops below ~1–2% | $0.02 \le s < 0.5$ |
-| **Pre-filter + exact** | Allowed-set bitmap → scan only those vectors | Exact, cost $\propto s \cdot n$ | Bad for large allowed sets | Allowed set ≤ ~20k vectors |
+| **In-traversal filter** | Traverse the graph through all nodes, admit only allowed ones to the result heap; raise `ef` | Graph connectivity preserved | Cost grows as $s$ shrinks; recall drops below ~1–2% unless `ef` grows | $\sqrt{5k/n} \le s \lt 0.5$ (below) |
+| **Pre-filter + exact** | Allowed-set bitmap → scan only those vectors | Exact; cost proportional to $s \cdot n$ | Bad for large allowed sets | Allowed set ≤ ~20k vectors, or $s \lt \sqrt{5k/n}$ |
 | Partition by attribute | Separate indexes per value (per user, per space) | Free filter | Combinatorial explosion; duplicates | Few, coarse, stable values (tenant, language) |
 | Filter-aware graph | Labels on graph nodes, edges kept per label (Filtered-DiskANN) | Good recall at low $s$ | Fixed label vocabulary; complex builds | Known categorical filters |
 
 The module measures all three generic strategies on 3,000 vectors, $k = 10$, `ef` 40
-([`search_geo/vector_search.py`](../search_geo/vector_search.py)):
+([`search_geo/vector_search.hpp`](../search_geo/vector_search.hpp)):
 
 | Selectivity | Post-filter: hits, recall, distances | In-traversal: recall, distances | Pre-filter + exact: distances |
 |---|---|---|---|
@@ -460,16 +468,32 @@ The module measures all three generic strategies on 3,000 vectors, $k = 10$, `ef
 At 2% post-filtering returns half a result on average, in-traversal filtering is as expensive as
 brute force over everything, and the exact scan of the allowed set is 54 times cheaper than
 in-traversal. In general, in-traversal filtering must visit roughly $k/s$ nodes to meet $k$
-allowed ones, whatever the corpus size, while the exact scan costs $s \cdot n$ distance
-computations. A small allowed set in absolute terms (tens of thousands of vectors, a few
-milliseconds) is always cheapest to scan; a large allowed set that is also a decent fraction of
-the shard is cheapest to traverse. The planner below decides on exactly those two numbers.
+allowed ones, whatever the corpus size, while the exact scan of a shard of $n$ vectors costs
+$s \cdot n$ distance computations. A vector in a scan costs ~0.1 µs (1 KB read in order at ~10 GB/s), a
+hop to a random node ~0.5 µs (a cache miss each time; both are assumptions to measure). The two costs
+are equal at
+
+```math
+s \cdot n \times 0.1 = \frac{k}{s} \times 0.5 \qquad \Rightarrow \qquad s = \sqrt{5k/n}
+```
+
+For $k = 100$ that is 2.2% of a 1 M shard (22k vectors, 2 ms) but only 0.3% of a 50 M shard (160k
+vectors, 16 ms). A smaller allowed set is cheaper to scan, a larger one cheaper to traverse.
 
 **Choice: a planner per query.** Each segment keeps a roaring bitmap per principal (user or
 group); a user's allowed set is the OR of ~40 group bitmaps intersected with the attribute
-filter's bitmap, and its cardinality is known before searching. Allowed set ≤ 20k → exact scan
-(20k × 1 KB int8 = 20 MB, ~2 ms at ~10 GB/s of memory bandwidth); $s$ between 2% and 50% →
-in-traversal filtering with `ef` scaled up; $s \ge 50\%$ → post-filter with 2x over-fetch. Lucene's
+filter's bitmap, and its cardinality is known before searching. Three cases, and every query falls
+into exactly one:
+
+1. Allowed set ≤ 20k → exact scan (20k × 1 KB int8 = 20 MB, ~2 ms), perfect recall.
+2. $s \ge 0.5$ → post-filter with 2.5x over-fetch (at $s$ = 50%, 200 candidates hold 100 allowed ones
+   only about half the time, 250 more than 99.9% of the time).
+3. Everything else → the cheaper one: exact scan if $s \lt \sqrt{5k/n}$, otherwise in-traversal
+   filtering with `ef` scaled up. A fixed rule such as "traverse from 2%" leaves a hole here: 1% of a
+   10 M shard is 100k vectors, too many for case 1 and too few for that rule.
+
+The slowest query, at the crossing point of a 50 M shard, takes ~16 ms of the 40 ms deadline. On the
+SSD tier the scan reads the PQ codes in RAM and rescores the best few hundred from disk. Lucene's
 filtered vector search makes the same switch to an exact search when the filter is very
 selective. **Defense in depth:** bitmaps are updated asynchronously when ACLs change, so hydration
 re-checks every candidate against the document's current ACL in the source-of-truth store (the
@@ -483,8 +507,8 @@ revoked chunk.
 paragraphs, code blocks, table rows; merge small pieces to ~300–500 tokens); semantic splitting
 at embedding-similarity drops; plus a **contextual header** (document title and heading path
 prepended to the chunk text before embedding and BM25 indexing). The companion repo's ablation
-([`rag/chunking.py`](https://github.com/aman1117/ml/blob/main/rag/chunking.py),
-[`rag/retrieval_eval.py`](https://github.com/aman1117/ml/blob/main/rag/retrieval_eval.py))
+([`../blob_storage/chunking.hpp`](https://github.../blob_storage/chunking.hpp),
+[`rag/retrieval_eval.hpp`](https://github.com/aman1117/ml/blob/main/rag/retrieval_eval.hpp))
 found the spread between chunkers (0.06–0.12 recall@5) smaller than one confidence interval on
 57 questions. **Choice:** structure-aware chunks with contextual headers, because they are cheap,
 stable under edits (chunk ids survive) and keep citations aligned to sections; spend the effort on
@@ -535,14 +559,14 @@ Dense retrieval matches meaning ("refund fails after migration" ≈ "ledger cuto
 reversals"); BM25 matches exact rare tokens (`RF-409`, a customer name, a function name) that an
 embedding blurs. The companion repo is a sobering example: on its 57 questions, BM25 reaches
 recall@5 0.78, its small dense model 0.62, hybrid 0.78 and hybrid + rerank 0.82, with confidence
-intervals about ±0.1 wide. You need both retrievers and you need an eval set to know whether
-either helps.
+intervals about ±0.1 wide (1.96 × √(0.78 × 0.22 / 57) = 0.11). You need both retrievers and you need
+an eval set to know whether either helps.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Dense only | ANN on embeddings | One index | Misses identifiers and rare terms | Pure semantic corpora |
 | BM25 only | Inverted index | Cheap, exact, explainable | Misses paraphrase | Code and logs, first version |
-| Weighted score sum | $\alpha \cdot \text{cos} + (1 - \alpha) \cdot \text{norm}(\text{BM25})$ | One knob | BM25 scale varies per query; normalization is fragile | With careful calibration |
+| Weighted score sum | $\alpha \cdot \text{cos} + (1 - \alpha) \cdot \text{norm}(\text{BM25})$: cosine similarity and the BM25 score rescaled to 0–1 | One knob | BM25 scale varies per query; normalization is fragile | With careful calibration |
 | **Reciprocal rank fusion** | $\sum_r 1/(60 + \text{rank}_r(d))$ | Uses ranks only; no tuning; robust | Ignores score gaps | Default first fusion |
 | **Cross-encoder rerank** | Transformer reads query and chunk together, outputs relevance | Best precision at the top | FLOP-heavy: candidates × tokens | Top 32 after fusion |
 | Late interaction (ColBERT) | Per-token vectors, MaxSim scoring | Between bi- and cross-encoder | ~One vector per token: tens of times the index | Specialized corpora |
@@ -550,7 +574,8 @@ either helps.
 **RRF in numbers** ([`rag/`](https://github.com/aman1117/ml/tree/main/rag) section 9): a chunk
 ranked 1st by both lists scores $2/61 = 0.0328$; 1st in one and absent from the other scores
 $1/61 = 0.0164$; ranked 3rd and 4th scores $1/63 + 1/64 = 0.0315$. Being found by both beats
-being loved by one, without comparing a BM25 score of 14 with a cosine of 0.71.
+being loved by one, without comparing a BM25 score of 14 with a cosine of 0.71. The constant 60 makes
+that true: with plain $1/\text{rank}$, one first place (1.0) would beat 3rd and 4th (0.33 + 0.25).
 
 **Reranker sizing is the cost decision.** Candidates and model size multiply directly:
 
@@ -561,6 +586,9 @@ being loved by one, without comparing a BM25 score of 14 with a cosine of 0.71.
 | ~300 M params | 32 | 9,216 | ~690 | ~\$640k |
 | None (RRF order) | 0 | 0 | 0 | \$0 |
 
+The average pool is about half the peak pool. Load alone would allow a third (peak = 3x average: 23
+GPUs), but scaling lags behind load and a reserve stays up.
+
 **Choice:** RRF over top 100 from each retriever, a ~30 M-parameter cross-encoder on the top 32
 (chunks truncated to 256 tokens), distilled from a larger teacher offline; skip reranking for
 products whose eval shows no gain. Keep the reranker's raw score: calibrated relevance enables
@@ -569,7 +597,8 @@ diversity only if near-duplicate chunks crowd the top 8.
 
 ### 6.5 Re-embedding on a model upgrade
 
-Vectors from two models live in different spaces: a query embedded with model B against chunks
+Vectors from two models live in different spaces (each model invents its own axes, so the 1st number
+of one has nothing to do with the 1st number of the other): a query embedded with model B against chunks
 embedded with model A returns garbage with high confidence. Every index is therefore pinned to
 `(embedding model, chunker version, ANN params)`, and a model change is a migration.
 
@@ -590,7 +619,9 @@ migration (+\$20k/month for the hot tier if done all at once) and engineering at
 **Choice: per-tenant rolling dual-index migration with gates.** (1) Backfill v8 for a cohort
 from the chunks table (the text is the truth; vectors are derived), reusing nothing from v7.
 (2) Dual-write new chunks through both embedders. (3) Gate: per-tenant labelled questions show
-recall@10 non-inferior under a paired bootstrap, ANN recall ≥ 0.95, latency within budget, and
+recall@10 non-inferior under a paired bootstrap (redraw the questions at random many times, compare
+both indexes on the same draw, look at the spread of the difference), ANN recall ≥ 0.95, latency within
+budget, and
 an online interleaving test does not lose. (4) Swap the tenant alias; the query embedder follows
 the alias atomically. (5) Keep v7 for 14 days for rollback, then delete. **Recalibrate
 thresholds:** abstention cutoffs, "minimum similarity" filters and cached scores are model
@@ -659,7 +690,9 @@ assistant says "I don't know".
 boundary), compute the exact top 10 by brute force over the shard and compare with the index:
 $200 \times 5 \times 10^{7} \times 1{,}024 \approx 10^{13}$ multiply-adds, a few CPU-minutes per
 large shard. This is the brute-force-reference check that every module in this repo runs, in
-production. **Evaluating the product.** recall@k and nDCG on a labelled set of several hundred
+production. **Evaluating the product.** recall@k (the share of the relevant chunks that made the top k)
+and nDCG (a score from 0 to 1 that also rewards placing them near the top) on a labelled set of
+several hundred
 questions per product (with 57 questions one question is 1.8 points and intervals are ±0.1, as
 the companion repo shows), answer faithfulness and citation correctness scored by an LLM judge
 calibrated against human labels, and online signals: citation clicks, thumbs, "no answer" rate,
@@ -670,8 +703,9 @@ BM25 in parallel 10 / 40; fusion + ACL 2 / 5; hydration 5 / 15; rerank 20 / 60; 
 serialization 5 / 20. Sum of p50s ≈ 52 ms. The sum of the p99s (170 ms) is **not a bound** on the
 end-to-end p99: quantiles do not add. If each of the 7 stages independently has a 0.8% chance of a
 300 ms stall (a GC pause, a cold segment), every stage's own p99 looks fine, yet
-$1 - 0.992^7 \approx 5.5\%$ of requests hit a stall and the end-to-end p99 is above 300 ms; with
-each stage at exactly its p99 independently, $1 - 0.99^7 \approx 6.8\%$ of requests touch at least
+$1 - 0.992^7 \approx 0.055$, that is 5.5% of requests, hit a stall and the end-to-end p99 is above
+300 ms; with each stage at exactly its p99 independently, $1 - 0.99^7 \approx 0.068$, so 6.8% of
+requests touch at least
 one stage's tail. So: (1) budget each stage at **p99.9** (7 stages × 0.1% ≈ 0.7% of requests
 see any tail), (2) measure the **end-to-end** p99 as the SLI rather than inferring it, and (3)
 **enforce** 200 ms with propagated deadlines (each call carries the remaining budget; ANN and
@@ -695,7 +729,7 @@ Approximate on-demand list prices; committed-use discounts lower these 30–50%.
 | Ingest workers, Kafka, APIs, fusion | Estimate | ~15,000 |
 | **Total** | | **~\$141,500** |
 
-**Per million queries.** 1.5 × 10^8 retrievals/day × 30 = 4.5 × 10^9 per month:
+**Per million queries.** 1.5 × 10⁸ retrievals/day × 30 = 4.5 × 10⁹ per month:
 
 ```math
 \frac{\$141{,}500}{4{,}500 \text{ million}} \approx \$31 \text{ per million retrievals} \qquad (\approx \$17 \text{ without reranking},\ \approx \$160 \text{ with a 300 M reranker})
@@ -771,8 +805,8 @@ size and candidate count, the hot-tier fraction (each 100 M vectors moved from R
 2. **How much RAM for 1 B 768-d vectors in HNSW with M = 16?**
    <details><summary>Answer</summary>
 
-   Vectors: 768 × 4 = 3,072 B in fp32. Links: $(2 \cdot 16 + 16/\ln 16) \times 4 = (32 + 5.8)
-   \times 4 \approx 151$ B. Total ~3.2 KB × $10^9$ ≈ 3.2 TB per replica; ~0.92 TB with int8
+   Vectors: 768 × 4 = 3,072 B in fp32. Links: (2 × 16 + 16/ln 16) × 4 = (32 + 5.8) × 4 ≈ 151 B.
+   Total ~3.2 KB × $10^9$ ≈ 3.2 TB per replica; ~0.92 TB with int8
    vectors. That is why you quantize, tier to SSD, or shard across many nodes.
 
    </details>

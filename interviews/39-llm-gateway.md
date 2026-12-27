@@ -2,7 +2,7 @@
 
 > **Asked at:** AI labs, cloud platforms (managed model catalogs, API gateways for GenAI), enterprises standardising on GenAI, SaaS and fintech companies shipping copilots and agents · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`reliability`](../reliability/), [`security`](../security/), [`caching`](../caching/), [`architecture`](../architecture/), [`observability`](../observability/), [`networking`](../networking/), [`messaging`](../messaging/), [`api_design`](../api_design/), [`stream_processing`](../stream_processing/), [`estimation`](../estimation/)
-> **Prerequisite reading:** token buckets, GCRA and distributed limits in [`reliability`](../reliability/) sections 8–9 ([`rate_limiters.py`](../reliability/rate_limiters.py)), hedging and retry budgets (section 11, [`resilience.py`](../reliability/resilience.py)); sagas and durable execution in [`architecture`](../architecture/) sections 6–7 ([`saga.py`](../architecture/saga.py)); authorization, short-lived tokens and fail-open vs fail-closed in [`security`](../security/) sections 3, 8 and 18; the companion ML repo's [agents module](https://github.com/aman1117/ml/tree/main/agents) sections 2–3 (tool calling, the loop), 7 (guardrails) and 9 (prompt injection), and its [serving module](https://github.com/aman1117/ml/tree/main/serving) for TTFT/TPOT. The engine side is [`24-llm-serving-platform.md`](24-llm-serving-platform.md).
+> **Prerequisite reading:** token buckets, GCRA and distributed limits in [`reliability`](../reliability/) sections 8–9 ([`rate_limiters.hpp`](../reliability/rate_limiters.hpp)), hedging and retry budgets (section 11, [`resilience.hpp`](../reliability/resilience.hpp)); sagas and durable execution in [`architecture`](../architecture/) sections 6–7 ([`saga.hpp`](../architecture/saga.hpp)); authorization, short-lived tokens and fail-open vs fail-closed in [`security`](../security/) sections 3, 8 and 18; the companion ML repo's [agents module](https://github.com/aman1117/ml/tree/main/agents) sections 2–3 (tool calling, the loop), 7 (guardrails) and 9 (prompt injection), and its [serving module](https://github.com/aman1117/ml/tree/main/serving) for TTFT/TPOT. The engine side is [`24-llm-serving-platform.md`](24-llm-serving-platform.md).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -113,7 +113,8 @@ each holding ~1,200 open streams.
 **Guardrail classifier.** Only *new, untrusted* text needs an ML injection/PII scan (the new user
 message, retrieved documents, tool outputs; the system prompt and earlier turns were scanned when
 they first arrived). Assume 20% of input tokens: 0.2 × 10M = 2M tokens/s at peak. An 86M-parameter
-encoder costs ~2 × 86M ≈ 0.17 GFLOP per token, so 2M × 0.17 GFLOP ≈ 340 TFLOP/s; at an assumed
+encoder costs ~2 × 86M ≈ 0.17 GFLOP per token (one multiplication and one addition per parameter), so
+2M × 0.17 GFLOP ≈ 340 TFLOP/s; at an assumed
 ~35 TFLOP/s achieved on an L4-class GPU that is **~10 GPUs** at peak.
 
 **Agent runtime.** Assume 2M agent runs/day (their ~12 model calls each are part of the 100M), 8
@@ -390,14 +391,15 @@ for this virtual model (only candidates that passed its eval suite are eligible 
 
 **Choice:** every route gets a fallback chain with **per-(provider, model, region) circuit
 breakers** ([`reliability`](../reliability/) section 4) and a **retry budget**
-(`RetryBudget` in [`resilience.py`](../reliability/resilience.py), ~10% of calls), so a regional
+(`RetryBudget` in [`resilience.hpp`](../reliability/resilience.hpp), ~10% of calls), so a regional
 provider incident turns into fast failover rather than a retry storm that also exhausts your quota
 on the fallback. High-volume routes run weighted across two providers so the fallback path is never
 cold and its quota is known to work. A cost router sits in front of routes where evals show the
 small model passes for a predictable slice of traffic (FrugalGPT, RouteLLM; section 15).
 
 **Availability arithmetic.** If one provider-model-region delivers 99.5% in a month and failures
-were independent, two would give $1 - 0.005^2 = 99.9975\%$. They are not independent: two
+were independent, both would fail only 0.5% × 0.5% = 0.0025% of the time, so two would give 99.9975%.
+They are not independent: two
 "providers" that resell the same model, or deployments in the same cloud region, fail together.
 Choose fallbacks for **diversity of failure domain** (different provider, different region), and
 count the fallback as degraded service, because a different model was answering.
@@ -406,8 +408,10 @@ count the fallback as degraded service, because a different model was answering.
 at the route's p95 TTFT (say 1.5 s): ~5% of calls send a second request. Providers bill input tokens
 they processed even if you cancel, so on a frontier route where input is \$0.009 of \$0.0135 per
 call, hedging 5% costs about 5% × \$0.009 ÷ \$0.0135 ≈ **+3.3%** of that route's spend, in return
-for cutting the p99 TTFT to roughly the p95 plus a second p50. `simulate_hedging` in
-[`resilience.py`](../reliability/resilience.py) shows the shape; [reliability](../reliability/)
+for cutting the p99 TTFT to roughly the p95 plus a second p50 (a call is still slow only if its first copy
+is among the slowest ~2% *and* the second copy is slower than its median: 2% × 50% = 1%).
+`simulate_hedging` in
+[`resilience.hpp`](../reliability/resilience.hpp) shows the shape; [reliability](../reliability/)
 section 11 explains why a delay at a high percentile caps the extra load. Never hedge non-idempotent
 agent steps, and never hedge onto the fallback model (you would be choosing between two different
 answers by latency).
@@ -450,12 +454,13 @@ route's p99 output length unless the tenant opts out.
 **Choice:** local token buckets synced every second, debited hierarchically (app, team, org) at
 admission, plus the supply bucket of each deployment the router tries. TPM is a token bucket with
 capacity = one minute of tokens and refill = TPM ÷ 60 per second; GCRA (`GCRA` in
-[`rate_limiters.py`](../reliability/rate_limiters.py)) is the memory-light equivalent if you track
+[`rate_limiters.hpp`](../reliability/rate_limiters.hpp)) is the memory-light equivalent if you track
 millions of end users.
 
 **What a 1 s sync costs.** Between syncs each node is blind to what the others admitted, so the
-excess over the limit in one limit window is about the demand arriving in one sync interval:
-admitted ≈ min(demand, limit + demand × S) per window (`simulate_distributed` in the same file).
+excess over the limit in one limit window is about the demand arriving in one sync interval $S$:
+admitted per window ≈ min(demand in the window, limit + demand per second × $S$)
+(`simulate_distributed` in the same file).
 Against a **per-second** limit a 1 s sync is useless: [`reliability`](../reliability/) section 9
 measures **2.93x** the limit admitted (100/s limit, 300/s demand, 10 nodes). Against a
 **per-minute** TPM limit the same 1 s sync lets through at most one second of demand on top of the
@@ -494,7 +499,8 @@ Three caches with very different value and risk:
 **Prefix caching is the lever.** Providers discount cached input tokens heavily (approximately
 50–90% off depending on provider and model, 2024–2025 pricing; some charge a premium to write the
 cache). With 60% of frontier input tokens served from cache at a 90% discount, you save
-0.6 × 0.9 × \$360k/day of frontier input ≈ **\$194k/day, \$5.8M/month**. Two things make it work,
+0.6 × 0.9 × \$360k/day of frontier input (40M calls × \$0.009) ≈ **\$194k/day, \$5.8M/month**. Two things
+make it work,
 and both belong to the gateway: (1) **prompt layout**: static content first (system prompt, tool
 schemas, few-shot examples, long documents), volatile content last (timestamps, user message); a
 timestamp in the first line of the system prompt destroys the cache for every call, and the gateway
@@ -506,7 +512,7 @@ across caches that never warm.
 **Exact cache:** canonicalize (sorted JSON keys, normalized whitespace in the request envelope only),
 include `temperature`, `tools`, the model *version* (never the alias) and the tenant in the key,
 coalesce concurrent identical misses so a burst of identical batch requests makes one upstream call
-(request coalescing, [`stampede.py`](../caching/stampede.py)), and honour `Cache-Control: no-store`.
+(request coalescing, [`stampede.hpp`](../caching/stampede.hpp)), and honour `Cache-Control: no-store`.
 
 **When semantic caching is unsafe** (the part interviewers probe):
 
@@ -560,15 +566,15 @@ The defensible design contains what an injection can **do**:
    read-only by default.
 3. **Act as the user, not as the platform:** every tool call is authorized with the end user's
    identity (a relation check like `Check(user, can_refund, order)` in
-   [`zanzibar.py`](../security/zanzibar.py)) using a short-lived, audience-scoped token minted per
-   call ([`tokens.py`](../security/tokens.py)), so an injected "refund every order" fails
+   [`zanzibar.hpp`](../security/zanzibar.hpp)) using a short-lived, audience-scoped token minted per
+   call ([`tokens.hpp`](../security/tokens.hpp)), so an injected "refund every order" fails
    authorization instead of succeeding with a service account (the confused-deputy problem).
 4. **Taint-driven approvals:** once untrusted text is in the context, tools whose side-effect class is
    `irreversible` or that send data outside need human confirmation (the ML repo's
-   `confirm_mutations`: alone it cut the scripted model's harm from 100% to 60%, blocking the
-   writes but not the answer hijacks; combined with delimiting, the scripted model's harm went to
-   0%, but the noisy model still did harm in 18% of attack runs, all answer hijacks: capability
-   controls contain what an injection can *do*, not what the model *says*).
+   `confirm_mutations`). Its scripted model did harm in 100% of attack runs without defences, in 60% with
+   approvals alone (the writes were blocked, the hijacked answers were not) and in 0% with approvals and
+   delimiting. Its noisy model still did harm in 18% with both, all of it hijacked answers: capability
+   controls contain what an injection can *do*, not what the model *says*.
 5. **Break the exfiltration leg:** sandboxes and the output renderer cannot reach arbitrary hosts
    (egress allow-lists; no auto-loaded markdown images from unknown domains). Willison's "lethal
    trifecta" (private data + untrusted content + external communication) is defused by removing one leg.
@@ -577,7 +583,7 @@ The defensible design contains what an injection can **do**:
 
 **Fail-open or fail-closed** when the guardrail service is down: closed for PII-classified tenants
 (their calls fail rather than leak), open with a `guardrail_skipped` tag and alert for others, the
-per-tenant decision [`degraded.py`](../security/degraded.py) makes concrete for verifiers.
+per-tenant decision [`degraded.hpp`](../security/degraded.hpp) makes concrete for verifiers.
 
 ### 6.5 The agent runtime: durable runs, sandboxed tools, approvals
 
@@ -604,11 +610,11 @@ and could take a different path). Tool calls are activities with an idempotency 
   [`api_design`](../api_design/)).
 - `irreversible` (payments, emails, merges): approval first; executed once with the key; if a later
   step fails, a registered **compensation** runs (refund the refund, revert the PR), the saga rule
-  "compensate what you started, not what you know succeeded" from [`saga.py`](../architecture/saga.py).
+  "compensate what you started, not what you know succeeded" from [`saga.hpp`](../architecture/saga.hpp).
 
 A step-queue alternative is still useful *inside* the engine: activities are dispatched through task
 queues with leases and visibility timeouts, so a worker that dies mid-activity has its task
-redelivered after the timeout (the `WorkQueue` of [`work_queue.py`](../messaging/work_queue.py)).
+redelivered after the timeout (the `WorkQueue` of [`work_queue.hpp`](../messaging/work_queue.hpp)).
 
 **Approvals** are durable signals: the run parks on a timer (24 h default, then auto-reject and
 compensate), the approver sees the tool, arguments digest and the context that led to it, and the
@@ -648,7 +654,7 @@ model bill, which is why the strongest boundary is the default.
 | Growth | What breaks | Fix |
 |---|---|---|
 | 10x calls | Supply-side TPM at providers, not gateway CPU | Provisioned throughput contracts, more regions and providers in each route, cost routing to small and self-hosted models |
-| 10x tenants | Policy config sprawl; noisy neighbours on shared supply | Hierarchical quotas with fair sharing; shuffle-shard tenants across gateway cells ([`shuffle_sharding.py`](../reliability/shuffle_sharding.py)) |
+| 10x tenants | Policy config sprawl; noisy neighbours on shared supply | Hierarchical quotas with fair sharing; shuffle-shard tenants across gateway cells ([`shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp)) |
 | 100x agent runs | History store writes (420k events/s), sandbox fleet | Shard the workflow engine by `run_id`; per-tenant run concurrency limits; sandbox pools per region |
 | Long-running agents | History size, context cost per step | Continue-as-new with compaction; blob payloads; prefix-cache affinity per run |
 
@@ -661,10 +667,15 @@ can regress behaviour. So:
    calibrated against human labels where not, plus an attack suite of injected documents
    ([ML repo agents section 11](https://github.com/aman1117/ml/tree/main/agents)). Gate on task
    success, cost per run, steps per run and **zero harmful actions** on the attack suite.
-3. **Statistics, not anecdotes:** 500 tasks × 3 trials = 1,500 runs per candidate. With success
-   around 80%, the standard error of a difference between two such runs is
-   $\sqrt{2 \times 0.8 \times 0.2 / 1500} \approx 1.5$ points, so a 5-point regression is ~3.4
-   standard errors: detectable. At ~12 calls × \$0.0058, a gate costs ~\$100: cheap insurance.
+3. **Statistics, not anecdotes:** 500 tasks × 3 trials = 1,500 runs per candidate, old and new version on
+   the **same** tasks. Those are not 1,500 independent samples: the 3 trials of one task tend to succeed or
+   fail together. With success around 80% and a correlation of 0.5 between trials (assumed), the
+   variance grows by 1 + 2 × 0.5 = 2, and comparing the two totals has a standard error of
+   $\sqrt{2 \times 0.8 \times 0.2 \times 2 / 1500} \approx 2.1$ points. A 5-point regression (80% → 75%) is
+   then 2.4 standard errors, and one in three goes unnoticed. So **average the trials per task and
+   compare the versions task by task** (a paired test): hard tasks are hard for both, that part cancels,
+   and the error falls to ~1 point if the difficulties are the same. At ~12 calls × \$0.0058, a gate costs
+   ~\$100: cheap insurance.
 4. **Canary online:** 5% of runs on the new version via the flag system
    ([36](36-feature-flags.md)), compared on online proxies (completion rate, escalation to humans,
    approval rejection rate, user corrections) with the experiment tooling of
@@ -712,9 +723,9 @@ now in front of everything and its outage is everyone's outage.
 - **Tenant isolation:** caches keyed by tenant (shared prefix caches across tenants leak through
   timing, the side channel of [24](24-llm-serving-platform.md) section 6.2); logs encrypted per
   tenant with envelope keys so deleting a tenant's key crypto-shreds its history
-  ([`envelope.py`](../security/envelope.py)).
+  ([`envelope.hpp`](../security/envelope.hpp)).
 - **Audit:** an append-only, hash-chained log of every call's metadata, policy decisions, approvals
-  and tool executions ([`audit_log.py`](../security/audit_log.py)) answers "who sent customer data to
+  and tool executions ([`audit_log.hpp`](../security/audit_log.hpp)) answers "who sent customer data to
   which provider" and "who approved this refund". Content is stored only where retention allows.
 - **Data residency and retention:** route policies enforce region; zero-retention tenants get
   metadata-only logs and are routed only to provider deployments with matching contracts.
@@ -739,7 +750,7 @@ now in front of everything and its outage is everyone's outage.
 
 - **Measure TTFT and TPOT at the gateway** per (route, provider, model, region), from receipt to the
   first byte flushed to the client, so queueing inside the gateway counts. Percentiles are merged
-  from sketches, not averaged ([`sketches.py`](../observability/sketches.py)).
+  from sketches, not averaged ([`sketches.hpp`](../observability/sketches.hpp)).
 - **Cost per tenant, app and feature** in near real time from the metering stream: tokens split into
   uncached, cached and output, \$ by price table version, fallback rate, cache-hit tokens.
 - **Cardinality discipline:** tenant × route × provider is a few thousand series; end users, prompts
@@ -747,7 +758,7 @@ now in front of everything and its outage is everyone's outage.
   ([`observability`](../observability/) section 6).
 - **Traces per agent run:** one trace with a span per model and tool step (tokens, cost, latency,
   tool outcome), the raw material for the ML repo's "traces → failure taxonomy → new evals" loop.
-- **Burn-rate alerts** on the availability and overhead SLOs ([`slo.py`](../observability/slo.py)), and
+- **Burn-rate alerts** on the availability and overhead SLOs ([`slo.hpp`](../observability/slo.hpp)), and
   budget burn alerts per tenant (spend rate × days left vs budget).
 
 ---
@@ -778,6 +789,7 @@ nested-virtualization instances may cost more).
    `max_tokens` and asking for structured, terse outputs cuts the \$0.0045 per call.
 4. **Self-hosting high-volume routes.** Using [24](24-llm-serving-platform.md)'s numbers (~0.45
    GPU-seconds per 2,000-in/400-out request on a 70B-class model, \$2.50/GPU-hour), a call costs
+   0.45 × \$2.50 ÷ 3,600 = \$0.00031 of busy GPU, so
    ~\$0.00045 at 70% utilization and ~\$0.00125 at 25%: about the small API tier, 10–30x cheaper
    than frontier API calls. Self-host when an open model passes a route's evals **and** you can keep
    it busy, or when data cannot leave; otherwise the utilization trough eats the savings.
@@ -957,9 +969,9 @@ The platform's own infrastructure is a rounding error; argue for it in units of 
    The supply side of 6.2 stops being yours: each customer's key carries the provider's limits, so
    quotas become per-customer mirrors of upstream limits and fallback can only use providers that
    customer has keys for. Provider keys become tenant secrets under per-tenant envelope encryption
-   ([`security`](../security/) `envelope.py`), and isolation is the new hard problem: shuffle-shard
+   ([`security`](../security/) `envelope.hpp`), and isolation is the new hard problem: shuffle-shard
    customers across gateway cells so one abusive tenant hits at most a few cells
-   ([`reliability`](../reliability/) `shuffle_sharding.py`). Your revenue is per call while your cost
+   ([`reliability`](../reliability/) `shuffle_sharding.hpp`). Your revenue is per call while your cost
    is the 4 ms of CPU from section 2, on the order of \$0.0001 of compute per thousand calls, which sets the price floor,
    and any cross-tenant cache is ruled out entirely.
 
@@ -989,7 +1001,7 @@ The platform's own infrastructure is a rounding error; argue for it in units of 
    a 300-step run at \$3/M input costs up to 300 × 100k × \$3/M ≈ \$90 without caching and ~\$17 with 90% of
    each prompt read from cache at a 90% discount: prefix affinity per run is no longer optional. Per-run budgets in \$ and steps are
    mandatory, and the pull request is the human approval: the agent's credentials can open a PR but
-   never merge one ([`security`](../security/) `zanzibar.py`).
+   never merge one ([`security`](../security/) `zanzibar.hpp`).
 
    </details>
 

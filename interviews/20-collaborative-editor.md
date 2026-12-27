@@ -2,7 +2,7 @@
 
 > **Asked at:** productivity and collaboration companies (Google, Microsoft, Notion, Figma, Atlassian, Dropbox), developer tools (GitHub, Replit), any company with shared documents · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`replication`](../replication/) (OT vs CRDT, RGA, Lamport clocks), [`networking`](../networking/) (WebSockets, connection servers, reconnect storms), [`consensus`](../consensus/) (leases, fencing tokens), [`architecture`](../architecture/) (event sourcing, snapshots), [`storage_engines`](../storage_engines/), [`blob_storage`](../blob_storage/)
-> **Prerequisite reading:** [`replication/crdt.py`](../replication/crdt.py) (`RGA`, `ot_transform`), [`networking/ws_fanout.py`](../networking/ws_fanout.py), [`consensus/lock.py`](../consensus/lock.py), [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)
+> **Prerequisite reading:** [`replication/crdt.hpp`](../replication/crdt.hpp) (`RGA`, `ot_transform`), [`networking/ws_fanout.hpp`](../networking/ws_fanout.hpp), [`consensus/lock.hpp`](../consensus/lock.hpp), [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -50,21 +50,28 @@ that merge on reconnect; sharing with viewer/commenter/editor roles.
 | Availability | 99.95% for editing; read-only fallback when the doc's session is unavailable |
 | Scale | ~100 M daily editors; tens of active editors per doc (Google documents that up to 100 people can have a file open to view, comment or edit at the same time; beyond that only the owner and some editors can edit) |
 
+**Reading the targets:** p99 < 300 ms means that for 99 of every 100 edits the others see the change
+in less than 300 ms. 99.95% availability allows about 22 minutes of failure in 30 days.
+
 **Out of scope:** layout/rendering, spreadsheets' formula engine, full-text search (an indexer
 consumes the op log), import/export.
 
 ## 2. Back-of-the-envelope estimates
 
-**Assumptions.** 100 M daily editors; 30 min of editing per editor per day; peak = 2x average;
-while a doc is open a client sends one op batch every ~2 s on average (while typing, Nagle-style:
-send at once if no batch is in flight, otherwise accumulate keystrokes until the ack; idle
-otherwise); 150 B per batch on the wire; 1.3 editors per active doc
-(most docs are edited alone); 0.6 other editors receive each op on average; cursor/presence updates
-throttled to 5/s while moving, 0.5/s average; 5 B documents, 50 KB average snapshot.
+**Assumptions.** 100 M daily editors; 30 min of editing per editor per day; peak = 2x average; while
+a doc is open a client sends one op batch every ~2 s on average (while typing, Nagle-style: send at
+once if no batch is in flight, otherwise accumulate keystrokes until the ack; idle otherwise); 150 B
+per batch on the wire; 1.3 editors per active doc (most docs are edited alone); 0.6 other editors
+receive each op on average; cursor/presence updates throttled to 5/s while moving, 0.5/s average; 5
+billion documents, 50 KB average snapshot.
+
+Why 0.6 and not 0.3: shared documents produce more edits. If 80% of the documents have 1 editor, 10%
+have 2 and 10% have 3, the mean is 1.3 editors, but an average edit is seen by (0.1 x 2 x 1 + 0.1 x
+3 x 2) / 1.3 = 0.6 others.
 
 | Quantity | Computation | Result |
 |---|---|---|
-| Concurrent editors | 100 M x 30 min / 1,440 min = 2.08 M; x 2 | **2.08 M avg, 4.17 M peak** |
+| Concurrent editors | 100 M x 30 min / 1,440 min = 2.08 M (each is there for 30 of the 1,440 minutes of a day); x 2 | **2.08 M avg, 4.17 M peak** |
 | Op batches/s | 2.08 M x 0.5/s; x 2 | **1.04 M avg, 2.08 M peak** |
 | Active documents | 2.08 M / 1.3; x 2 | **1.6 M avg, 3.2 M peak** |
 | Outbound frames/s | acks 1.04 M + broadcasts 1.04 M x 0.6 + presence 2.08 M x 0.5 x 0.6 = 1.04 + 0.62 + 0.62 M | **2.28 M avg, 4.56 M peak** |
@@ -74,7 +81,7 @@ throttled to 5/s while moving, 0.5/s average; 5 B documents, 50 KB average snaps
 | Session server CPU | 2.08 M ops/s x ~20 µs (transform + apply + encode; assumption) | ~42 cores busy |
 | Op log writes | 2.08 M x 150 B; daily: 1.04 M x 86,400 x 150 B | **312 MB/s peak; 13.5 TB/day** |
 | Op log nodes | 2.08 M appends/s x 3 replicas = 6.24 M replica appends/s / ~40k per node (16 vCPU, NVMe, leader + follower work; assumption to replace with a load test) | **~160 nodes** |
-| Snapshots | 5 B x 50 KB | **250 TB** |
+| Snapshots | 5 billion x 50 KB | **250 TB** |
 | Snapshot write rate | 1.04 M ops/s / one snapshot per ~500 ops (6.3) x 50 KB | ~2,080/s, **~104 MB/s** |
 
 **So what.**
@@ -208,7 +215,7 @@ flowchart LR
   (conditional on `rev` and `owner_epoch`), then acks the sender and broadcasts to other editors.
   It also relays presence, which is never persisted.
 - **Op log** is the source of truth (event sourcing: the document is a fold of its ops,
-  [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)); **snapshots** bound replay
+  [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp)); **snapshots** bound replay
   cost; the **history compactor** produces the revision list; the **indexer** feeds search.
 
 **Critical path: two concurrent inserts.**
@@ -238,16 +245,17 @@ sequenceDiagram
     Note over A,B: both clients now read bcats
 ```
 
-Client B received rev 42 while its own batch was still unacked, so it transformed rev 42 against
-its `sent` op: B's local insert at 0 shifts A's insert from index 3 to 4, giving `bcats`. Client A
-has nothing pending and applies rev 43 (insert at 0) as is. Both converge on `bcats`; the server
-needs only the TP1 property because it imposes one order.
+Client B received rev 42 while its own batch was still unacked, so it transformed rev 42 against its
+`sent` op: B's local insert at 0 shifts A's insert from index 3 to 4, giving `bcats`. Client A has
+nothing pending and applies rev 43 (insert at 0) as is. Both converge on `bcats`; the server needs
+only the TP1 property because it imposes one order. TP1 says: doing $a$ and then $b$ adjusted for
+$a$ gives the same text as doing $b$ and then $a$ adjusted for $b$.
 
 ## 6. Deep dives
 
 ### 6.1 The merge algorithm: OT, CRDT, locks or last-writer-wins
 
-Index-based edits don't commute: in [`replication/crdt.py`](../replication/crdt.py), applying random
+Index-based edits don't commute: in [`replication/crdt.hpp`](../replication/crdt.hpp), applying random
 edit pairs in both orders without transformation diverges in **1,990 of 3,000** pairs.
 
 | Option | How it works | Pros | Cons | When |
@@ -257,9 +265,11 @@ edit pairs in both orders without transformation diverges in **1,990 of 3,000** 
 | **OT through a central server** (Jupiter, Google Docs) | Transform each op against concurrent ones; the server's order needs only TP1 | Small ops and metadata; mature; history is a plain op list | Transform functions for every op-type pair (rich text grows them); long offline rebases are costly; correctness without a server needs TP2 | **Online-first editor with a server** |
 | Sequence CRDT (RGA, YATA/Yjs, Automerge) | Unique id per character; inserts reference neighbours; merge is commutative | No central order needed; offline for days; peer-to-peer | Metadata per character and tombstones (compacted by run-length encoding in Yjs); some CRDTs interleave concurrent words | Local-first, P2P, long offline, edge relays |
 
-The module's numbers: OT's TP1 holds on **3,000/3,000** pairs; without a server, three concurrent
-ops break the simple transform's TP2 on **47 of 3,000** triples, which is why practical OT keeps
-a central server. `RGA` converges in **300/300** runs of 3 replicas x 30 concurrent edits.
+The module's numbers: OT's TP1 holds on **3,000/3,000** pairs. That is a test, not a proof: no
+failure in 3,000 tries still allows about 1 failure in 1,000. Without a server, three concurrent ops
+break the simple transform's TP2 on **47 of 3,000** triples, which is why practical OT keeps a
+central server. TP2 says: adjusting a third op for $a$ and then $b$ gives the same op as adjusting
+it for $b$ and then $a$. `RGA` converges in **300/300** runs of 3 replicas x 30 concurrent edits.
 
 **Metadata arithmetic.** A naive per-character CRDT id (8-byte counter + 8-byte replica) is 16 B
 per 1-byte character: a 50 KB document carries ~800 KB of ids plus tombstones for every deleted
@@ -288,8 +298,8 @@ two different ops to `rev 1043` and clients would diverge.
 
 **Choice:** a directory with leases from a Raft-based coordination service, and the decisive
 trick: the **op log append is a compare-and-set** (`rev` must not exist, `owner_epoch` must match),
-exactly the `append(..., expected_version)` of [`architecture/event_sourcing.py`](../architecture/event_sourcing.py)
-and the fencing token of [`consensus/lock.py`](../consensus/lock.py). A paused old owner that wakes
+exactly the `append(..., expected_version)` of [`architecture/event_sourcing.hpp`](../architecture/event_sourcing.hpp)
+and the fencing token of [`consensus/lock.hpp`](../consensus/lock.hpp). A paused old owner that wakes
 up cannot commit: its epoch is stale. The lease only provides liveness; the conditional append
 provides safety.
 
@@ -297,7 +307,7 @@ provides safety.
 only after the append is durable on a replicated log; acking from memory would lose acked ops on
 a crash. Where the quorum lives is the RPO decision (the log is the leader-based consensus store of
 section 4, so a commit is one leader-to-majority round trip). A 3-zone quorum in one region commits in
-~1.5 ms (the "3 zones, 1 region" row of [`consensus/quorum_latency.py`](../consensus/quorum_latency.py))
+~1.5 ms (the "3 zones, 1 region" row of [`consensus/quorum_latency.hpp`](../consensus/quorum_latency.hpp))
 but loses the replication lag's worth of acked ops if the region dies. A quorum over **3 regions
 in one geography** commits in ~25.5 ms ("3 US regions", leader in the middle) and survives a region
 loss with RPO = 0. Local echo means no typist ever waits for that commit, so check the
@@ -311,12 +321,20 @@ client latency p50 15 ms / p99 50 ms):
 | Transform + apply | < 1 ms | 1 ms |
 | Durable commit, 3-region quorum | 26 ms | 45 ms |
 | Owner → gateway → receiver | 16 ms | 51 ms |
-| **Sum** | **~60 ms** | **~293 ms** (sum of per-step p99s: an upper bound) |
+| **Sum** | **~60 ms** | **~293 ms** (sum of per-step p99s: a cautious planning number, not a guarantee) |
 
-It fits the 300 ms SLO, barely, and the table shows why the choice is constrained: a quorum across
-continents (75–160 ms commit) or a sender-side batching timer of 100–200 ms would each break it;
-the one-in-flight rule already doubles the worst case. Cross-continent editors (sender in Europe,
-owner in the US: ~90 ms one way at p99) add up to ~450 ms, inside the 500 ms target.
+By this cautious sum it just fits the 300 ms SLO, and the table shows why the choice is constrained:
+a quorum across continents (75–160 ms commit) or a sender-side batching timer of 100–200 ms would
+each break it; the one-in-flight rule already doubles the worst case. Cross-continent editors
+(sender in Europe, owner in the US: ~90 ms one way at p99) add up to ~450 ms, inside the 500 ms
+target.
+
+**Percentiles do not add up.** The sum is made of seven step p99s (the wait row has three), and each
+is missed by 1% of edits. So up to 7% of edits can miss one of them, and the sum is sure to cover
+only 93% of edits. Usually, though, the steps are not all slow together. Simulating one typist (6
+keys/s) with independent steps gives a p99 of about 150 ms for this design, about 300 ms with the
+cross-continent quorum or a 200 ms timer, and 340 ms with the Cassandra transaction of section 4:
+the same choice wins. Plan with the sum, then measure the real end-to-end p99 (section 10).
 
 **Failover.** The owner dies → its lease expires (say 5 s) → the directory assigns a new owner with
 epoch + 1 → it loads the latest snapshot plus the log tail (≤ 500 ops, milliseconds) → clients
@@ -326,11 +344,13 @@ lease timeout; no acked op is lost and no op is applied twice.
 ### 6.3 Storage: op log, snapshots and history
 
 Opening a doc replays ops since the last snapshot. With a snapshot every $N$ ops, a load replays
-about $N/2$; each snapshot costs $C$; with $r$ loads per appended op, the optimum from
-[`architecture`](../architecture/) is $N^\ast = \sqrt{2C/r}$. Assume a snapshot costs as much as
-~500 op applies (serialize and upload 50 KB) and a session commits ~200 ops per open, so
-$r = 1/200 = 0.005$: $N^\ast = \sqrt{2 \cdot 500 / 0.005} = \sqrt{200{,}000} \approx 447$. Snapshot
-every ~500 ops **and** when the last editor leaves, so the next open replays almost nothing.
+about $N/2$; each snapshot costs $C$; with $r$ loads per appended op, the cost per op is $C/N$ for
+snapshots plus $rN/2$ for replays. A larger $N$ makes the first smaller and the second larger, and
+the sum is smallest where they are equal: $N^\ast = \sqrt{2C/r}$ (derived in
+[`architecture`](../architecture/)). Assume a snapshot costs as much as ~500 op applies (serialize
+and upload 50 KB) and a session commits ~200 ops per open, so $r = 1/200 = 0.005$:
+$N^\ast = \sqrt{2 \cdot 500 / 0.005} = \sqrt{200{,}000} \approx 447$. Snapshot every ~500 ops
+**and** when the last editor leaves, so the next open replays almost nothing.
 
 | History option | Storage per day of edits | Restore granularity | Cost |
 |---|---|---|---|
@@ -360,8 +380,10 @@ receivers transform them through any ops they have applied since. (In a CRDT des
 anchors to a character id instead and needs no transformation.)
 
 **Large audiences.** A company all-hands doc with 20 editors and 5,000 viewers: the owner sends one
-copy per *gateway* that hosts viewers, and gateways fan out locally; the [`networking`](../networking/)
-formula $E[\text{copies}] = S(1 - (1 - p/S)^g)$ caps copies at the number of gateways $S$.
+copy per *gateway* that hosts viewers, and gateways fan out locally: at most 35 copies instead of
+5,000. In general, take $g$ viewers, each online with chance $p$ on one of $S$ gateways. All of them
+miss a given gateway with chance $(1 - p/S)^g$, so the average is
+$E[\text{copies}] = S(1 - (1 - p/S)^g)$, never more than $S$ ([`networking`](../networking/)).
 Viewers get batched updates every ~250 ms and no cursor stream beyond the editors'.
 
 ### 6.5 Offline edits, reconnects and rich text
@@ -376,9 +398,11 @@ user lost edit permission while offline, the server rejects the batch and the cl
 text as a suggestion or a copy.
 
 **Reconnect storms.** A gateway deploy drops ~120k sockets (4.17 M over 35 boxes) at once. With
-lockstep 1 s retries the [`networking`](../networking/) simulation needs 109 s for 50,000 clients
-and burns 2.5 M refused handshakes; exponential backoff with full jitter brings the median client
-back in 5.1 s. Drain gateways gradually and send a "reconnect after" hint.
+lockstep 1 s retries the [`networking`](../networking/) simulation needs 109 s until all 50,000
+clients are back (55.1 s for half of them) and burns 2.5 M refused handshakes. Exponential backoff
+with full jitter (before retry $k$ = 0, 1, 2, ..., wait a random time between 0 and the smaller of a
+cap and $\text{base} \times 2^k$) needs 59.8 s for all and 5.1 s for half. Drain gateways gradually
+and send a "reconnect after" hint.
 
 **Rich text.** Formatting is the second conflict surface: A bolds words 1–5 while B italicizes
 3–8 and C inserts text at 5. Model formatting as **marks** (attribute ranges) whose boundaries
@@ -449,7 +473,8 @@ latency, snapshot lag (ops since last snapshot, p99), transform time per batch.
 
 ## 11. Cost
 
-Approximate on-demand list prices; use for ratios.
+Approximate on-demand list prices; use for ratios. Machines are counted for an average month (730 h)
+and traffic for 30 days (2,592,000 s); the 1.4% difference does not matter here.
 
 | Item | Arithmetic | Monthly |
 |---|---|---|
@@ -497,10 +522,10 @@ CAS still needs it) but would let its quorum sit in one region and drop the \$16
    suggestions, comments and visible cursors are the product's answer to semantic conflicts.
 6. **Local echo buys you synchronous geo-durability.** Because no typist waits for the commit, a
    3-region quorum (~25 ms) costs nothing visible and ~\$16k/month of replication traffic, and makes
-   RPO = 0 survive a region loss; the binding constraint is the remote-visibility budget (6.2), which
-   also forbids sender-side batching timers and cross-continent quorums. Most systems trade
-   durability for latency; this one gets both because the latency that matters is off the
-   critical path.
+   RPO = 0 survive a region loss; the binding constraint is the remote-visibility budget (6.2),
+   which also leaves no room for sender-side batching timers and cross-continent quorums. Most
+   systems trade durability for latency; this one gets both because the latency that matters is off
+   the critical path.
 7. **The client is the hardest replica.** The `sent`/`pending` transform state machine, offline
    rebases and cursor transforms run on millions of untrusted, mixed-version clients you cannot
    hot-fix. Ship protocol versions negotiated per session, fuzz the client and server transforms
@@ -524,7 +549,7 @@ CAS still needs it) but would let its quorum sit in one region and drop the \$16
 
    With a server imposing one order, transforms only need TP1 (two concurrent ops converge either
    way). Without it, ops can be transformed along different paths and must also satisfy TP2, which
-   simple transforms violate (47 of 3,000 triples in [`replication/crdt.py`](../replication/crdt.py))
+   simple transforms violate (47 of 3,000 triples in [`replication/crdt.hpp`](../replication/crdt.hpp))
    and correct ones are notoriously hard. Jupiter and Google Docs chose the server.
 
    </details>

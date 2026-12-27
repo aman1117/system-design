@@ -903,9 +903,9 @@ dpt.erase(page);
 
 **Fuzzy checkpoints.** Writing every dirty page at a checkpoint would stall the system, so ARIES
 writes `BEGIN_CKPT`, keeps working, then writes `END_CKPT` holding copies of the ATT and DPT, and
-points a master record at the begin record. No page is flushed. The log before
-$\min(\text{begin}, \min \text{recLSN}, \text{oldest active transaction's first LSN})$ can never
-be needed again and is truncated (`end_checkpoint`). Background page cleaning is what advances
+points a master record at the begin record. No page is flushed. The log before the
+smallest of three LSNs (the begin record's, the smallest recLSN in the DPT, and the first LSN of the
+oldest active transaction) can never be needed again and is truncated (`end_checkpoint`). Background page cleaning is what advances
 min recLSN.
 
 **Recovery: three passes.**

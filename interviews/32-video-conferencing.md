@@ -2,7 +2,7 @@
 
 > **Asked at:** Zoom, Google (Meet), Microsoft (Teams), Meta, Amazon (Chime), Cisco (Webex), Discord, Slack, Twilio, Cloudflare · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`networking`](../networking/), [`reliability`](../reliability/), [`consensus`](../consensus/), [`blob_storage`](../blob_storage/), [`observability`](../observability/), [`estimation`](../estimation/), [`security`](../security/)
-> **Prerequisite reading:** [`networking`](../networking/) sections 1–4 (counting round trips), 8 (power of two choices), 11 (GSLB and anycast), 14 (scaling WebSockets) and [section 15, real-time media](../networking/README.md#15-real-time-media-webrtc-sfus-simulcast-and-jitter-buffers) (mesh/SFU/MCU, simulcast, ICE/TURN, jitter buffers, congestion control, built in [`networking/rtc.py`](../networking/rtc.py)); [`consensus`](../consensus/) section 13 (leases and fencing); [`estimation`](../estimation/) sections 5 and 9 (Little's law, tail latency)
+> **Prerequisite reading:** [`networking`](../networking/) sections 1–4 (counting round trips), 8 (power of two choices), 11 (GSLB and anycast), 14 (scaling WebSockets) and [section 15, real-time media](../networking/README.md#15-real-time-media-webrtc-sfus-simulcast-and-jitter-buffers) (mesh/SFU/MCU, simulcast, ICE/TURN, jitter buffers, congestion control, built in [`networking/rtc.hpp`](../networking/rtc.hpp)); [`consensus`](../consensus/) section 13 (leases and fencing); [`estimation`](../estimation/) sections 5 and 9 (Little's law, tail latency)
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -70,8 +70,8 @@ integrations, PSTN carrier contracts (mention the gateway).
 **Traffic assumptions.** 100M daily active participants × 2 meetings/day × 40 min = 8 × 10⁹
 participant-minutes/day. Average meeting size 5; 60% of participants send video.
 
-- Average concurrent participants: 8 × 10⁹ ÷ 1,440 min = **5.6M**; peak (business-hours overlap,
-  3x) = **16.7M**.
+- Average concurrent participants: minutes used per day ÷ minutes in a day (Little's law) =
+  8 × 10⁹ ÷ 1,440 min = **5.6M**; peak (business-hours overlap, 3x) = **16.7M**.
 - Concurrent meetings at peak: 16.7M ÷ 5 = **3.3M**; meetings/day: 8 × 10⁹ ÷ (5 × 40) = **40M**.
 
 **Bitrates (typical WebRTC settings; approximations, real encoders adapt continuously).**
@@ -95,7 +95,8 @@ participant-minutes/day. Average meeting size 5; 60% of participants send video.
 
 At $N = 10$ a mesh needs 13.5 Mbps of uplink and 9 encodes per client: beyond many home and mobile
 uplinks and laptop CPUs. The SFU's client cost is **constant** in $N$; its server egress grows
-$O(N^2)$ only if everyone receives everyone, which layout and layer selection prevent.
+$O(N^2)$ only if everyone receives everyone (5 people receiving 4 others each is 20 streams, 10
+people receiving 9 is 90), which layout and layer selection prevent.
 
 **Fleet bandwidth at peak.**
 
@@ -120,15 +121,15 @@ per-box cap of ~3M egress packets/s, and placement balances packets/s as well as
 fleet-average 1.5 Mbps per downlink, one 5-person meeting is ~7.5 Mbps of egress →
 ~2,600 meetings or ~13,000 participants per box.
 
-- Boxes at peak: 25 Tbps ÷ 20 Gbps = **1,250**; with ~30 regions each sized for its own peak, N+1
-  and 70% target load: **~2,000 SFU boxes**.
+- Boxes at peak: 25 Tbps ÷ 20 Gbps = **1,250**; ÷ 70% target load = 1,786; plus one spare in each of
+  ~30 regions, plus ~10% because each region is sized for its own peak hour: **~2,000 SFU boxes**.
 - Real data point: Discord reported (2018) more than 2.6M concurrent voice users on more than 850
   voice servers in 13 regions, with 220 Gbps and 120M packets/s of egress: ~141k packets/s but only
   ~0.26 Gbps per server. Audio-heavy load is **packet-bound**: a 20 ms audio frame is ~50 packets/s
   per stream regardless of bitrate.
 
 **Signaling.** 16.7M concurrent WebSockets; at ~100k connections per signaling server (memory-bound,
-the model of [`networking/ws_fanout.py`](../networking/ws_fanout.py)) → ~170 servers + headroom.
+the model of [`networking/ws_fanout.hpp`](../networking/ws_fanout.hpp)) → ~170 servers + headroom.
 Joins: 40M meetings × 5 ÷ 86,400 ≈ 2,300/s average, ~7,000/s peak, with top-of-the-hour spikes.
 
 **Recording.** 5% of meetings recorded = 2M/day × 40 min; composite at ~1 Mbps = 300 MB each →
@@ -234,7 +235,7 @@ it lives in memory at a single owner (the meeting controller), with snapshots fo
 on the join path touches a disk-backed database except the scheduled-meeting lookup. The directory
 must never map one meeting to two controllers (a split meeting where half the participants cannot
 hear the other half), so ownership is a lease with a fencing epoch ([`consensus`](../consensus/)
-section 13, [`consensus/lock.py`](../consensus/lock.py)): an SFU or client rejects instructions
+section 13, [`consensus/lock.hpp`](../consensus/lock.hpp)): an SFU or client rejects instructions
 carrying an older epoch.
 
 ---
@@ -324,7 +325,8 @@ sequentially, and pre-connect while the user is in the waiting room or the devic
 | **Total** | **~132** |
 
 A cross-region cascade adds the backbone one-way delay (~35–40 ms New York–London; fiber alone is
-~28 ms for ~5,600 km at 2/3 c): ~170 ms. Every stage is a budget line: a TCP fallback, a server-side
+~28 ms, because light in glass covers ~200 km per ms and the distance is ~5,600 km): ~170 ms. Every
+stage is a budget line: a TCP fallback, a server-side
 transcode or a deep jitter buffer each spends tens of milliseconds the design does not have.
 
 ---
@@ -342,7 +344,8 @@ transcode or a deep jitter buffer each spends tens of milliseconds the design do
 
 **Choice:** SFU for every meeting of 3 or more; P2P for 1:1 when ICE finds a direct path, otherwise
 the 1:1 call goes through an SFU (which then is the relay). Assume 30% of meetings are 1:1: they are
-2 × 30% × 40M × 40 min ≈ 0.96 × 10⁹ participant-minutes, 12% of the total; with ~85% connecting
+2 × 30% × 40M × 40 min ≈ 0.96 × 10⁹ participant-minutes, only 12% of the total, because a 1:1 call
+has 2 people and the average meeting 5; with ~85% connecting
 directly, P2P removes ~10% of SFU egress.
 
 **SFU capacity is packets, crypto and memory.** Per forwarded packet the SFU decrypts once on ingress
@@ -356,7 +359,8 @@ a few hundred KB, so 13,000 participants ≈ a few GB of RAM: memory is not the 
 
 **Placement.** A new meeting goes to the participant's nearest region (anycast/GSLB,
 [`networking`](../networking/) section 11), then to a box chosen by **power of two choices** on
-predicted egress (`PowerOfTwoChoices` in [`networking/lb.py`](../networking/lb.py), section 8):
+predicted egress (`PowerOfTwoChoices` in [`networking/lb.hpp`](../networking/lb.hpp), section 8): pick
+two boxes at random and take the less loaded one. That avoids most bad picks, while
 "least loaded" herds every new meeting onto the box that just reported a low number. Scheduled large
 meetings declare their expected size, so the placement reserves capacity or a cascade up front
 instead of discovering it at 10:00:00.
@@ -374,7 +378,8 @@ instead of discovering it at 10:00:00.
 or AV1) where both ends support it. The SFU treats both the same way: a set of (spatial, temporal)
 layers per track.
 
-**Per-subscriber layer selection is a knapsack against the downlink estimate.** Example: a subscriber's
+**Per-subscriber layer selection is a knapsack against the downlink estimate**: fill a bag of limited
+size with the most valuable things, here simply in order of value. Example: a subscriber's
 estimated downlink is 1.2 Mbps, the layout shows one speaker large and 8 thumbnails.
 
 1. Audio first: forward only the 3 loudest speakers (the SFU reads the RFC 6464 audio-level header
@@ -388,7 +393,8 @@ estimated downlink is 1.2 Mbps, the layout shows one speaker large and 8 thumbna
 
 **Congestion control (GCC, the algorithm in libwebrtc).** Receivers report per-packet arrival times
 (transport-wide congestion control feedback); the sender's **delay-based** estimator filters the
-one-way delay gradient (a trendline over recent packet groups) and an overuse detector with an
+one-way delay gradient (the slope of a trendline over recent packet groups: if delay keeps rising, a
+queue is filling somewhere) and an overuse detector with an
 adaptive threshold drives an increase/hold/decrease state machine (decrease to ~85% of the measured
 receive rate). A **loss-based** controller backs it up: increase while loss < 2%, hold between 2% and
 10%, cut in proportion above 10%. The SFU runs this **per downlink** (it is the sender toward each
@@ -401,7 +407,9 @@ layer, and switches only at a keyframe (simulcast, spatial SVC) or a temporal-la
 
 - **Jitter buffer:** adaptive (libwebrtc's NetEQ for audio), sized near a high percentile (~p95–p97)
   of recent delay variation; packets later than the buffer are lost for playout. Too shallow →
-  concealment; too deep → latency. Audio stretches or compresses playout slightly to move the target
+  concealment; too deep → latency. If 19 of 20 packets vary by at most 20 ms and one comes 60 ms late,
+  a 20 ms buffer loses 5% of the audio, and a 60 ms buffer loses nothing but delays every word by 40 ms
+  more. Audio stretches or compresses playout slightly to move the target
   without gaps.
 - **NACK + retransmission** works when RTT is smaller than the jitter buffer headroom: at 40 ms RTT a
   video packet can be resent in time; across an ocean (~80 ms RTT) it often cannot from the far SFU,
@@ -430,11 +438,12 @@ needed mainly for P2P 1:1 calls.
 
 **Relay cost.** A *separate* (third-party or remote) relay forwards its participant's upload to the
 SFU **and** everything it downloads from the SFU, so billed relay egress per relayed participant is
-(1 + (n − 1)) streams, the `deployment="third_party"` formula of `turn_cost_per_month` in
-[`networking/rtc.py`](../networking/rtc.py) (an "up + down = 2 streams" model undercounts by n/2, a
-quarter of the truth in an 8-person call; networking section 15 prices it at \$9k–\$36k/month per
+(1 + (n − 1)) streams, the third-party formula of `turn_cost_per_month` in
+[`networking/rtc.hpp`](../networking/rtc.hpp) (an "up + down = 2 streams" model says 2 where an 8-person
+call pays for 8, too low by a factor n/2 = 4; networking section 15 prices it at \$9k–\$36k/month per
 million meeting-minutes a day for 4-person 1 Mb/s calls at 5–20% relayed). A relay co-located with
-the SFU adds ~0 internet egress (`deployment="colocated"`): the SFU pays the downlink anyway and the
+the SFU adds ~0 internet egress (the colocated case of the same function): the SFU pays the downlink
+anyway and the
 relay↔SFU legs are internal. Here the upload is the 2.18 Mbps simulcast +
 audio and the n − 1 downloaded streams sum to the 1.5 Mbps average downlink. If 10% of
 participants needed a separate relay (an assumption; it varies by market and
@@ -513,7 +522,9 @@ breaks (Zoom's E2EE mode likewise turns off cloud recording and other server-sid
   Opus frame it is 20%, which is why RFC 9605 also defines AES-CTR + HMAC suites with truncated tags
   (down to 4 bytes) suited to audio.
 - **Key distribution:** with MLS, a member add or remove is a commit that costs $O(\log n)$
-  messages and produces a new epoch secret; each sender derives its SFrame key from it. Removing a
+  encrypted keys (the members sit at the leaves of a binary tree; for 1,000 of them it is 10 levels
+  deep, so one change renews ~10 keys, not 1,000)
+  and produces a new epoch secret; each sender derives its SFrame key from it. Removing a
   member must rotate keys so the leaver cannot decrypt future media; a 1,000-person meeting with 5
   joins/s would change epochs 5 times a second, so batch membership changes into one commit every
   ~1–2 s and accept that a joiner hears audio only after the next commit.
@@ -609,9 +620,9 @@ audio ms, freezes, decode time, layer, network type, client version) → 1.7M ev
   ASN, SFU box, codec, TCP vs UDP. Most quality incidents are a slice: one ISP's peering, one client
   release, one box.
 - **Percentiles from sketches**, merged across regions ([`observability`](../observability/) sections
-  4–5, [`observability/sketches.py`](../observability/sketches.py)); burn-rate alerts on join success
+  4–5, [`observability/sketches.hpp`](../observability/sketches.hpp)); burn-rate alerts on join success
   and freeze rate ([`observability`](../observability/) section 12,
-  [`observability/slo.py`](../observability/slo.py)).
+  [`observability/slo.hpp`](../observability/slo.hpp)).
 - **Server dashboards:** egress and packets/s per box, CPU per packet, keyframe request rate, cascade
   link RTT and loss, TURN allocation rate, joins/s per region.
 
@@ -671,9 +682,9 @@ the network edge and peering is the architecture, not an optimization.
 - **The UI is a capacity decision.** Gallery size, thumbnail resolution, hidden-tab behaviour and
   last-N change egress by tens of percent; product and infrastructure teams must own that knob
   together, with \$ per participant-minute on the dashboard.
-- **Bandwidth economics decide build vs buy.** At 25 Tbps, cloud egress list prices would cost ~8x the
-  rest of the system; at small scale, a managed SFU/CPaaS is cheaper than any network team you would
-  hire. Know where the crossover is for your company.
+- **Bandwidth economics decide build vs buy.** At 25 Tbps, cloud egress at list prices would cost ~8x
+  the whole bill of section 11; at small scale, a managed SFU/CPaaS is cheaper than any network team
+  you would hire. Know where the crossover is for your company.
 - **E2EE is a feature trade, not a checkbox.** It removes recording, transcription, PSTN and every
   future server-side AI feature for that meeting; ship it as an explicit mode with the trade-offs
   visible, and invest in on-device alternatives.

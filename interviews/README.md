@@ -12,7 +12,7 @@ practical companion you keep open while you practise.
 > sections 1–5 of this page and [`../principal/`](../principal/README.md) sections 1–7 and 10; read
 > principal sections 8–9 (the worked interview, the three levels) before your first timed mock
 > (the plan puts them in week 8, the week before it).
-> **Used by:** every mock you run with [`../principal/mock_interview.py`](../principal/mock_interview.py).
+> **Used by:** every mock you run with [`../principal/mock_interview.hpp`](../principal/mock_interview.hpp).
 
 ## Files
 
@@ -22,8 +22,8 @@ practical companion you keep open while you practise.
 | [`_template.md`](_template.md) | The blank 16-section skeleton (sections 0–15) every reference doc follows. Copy it for each blank-page attempt. |
 | `01-url-shortener.md` … `43-cluster-scheduler.md` | The 43 reference designs, indexed in [section 7](#7-the-43-problems). |
 | [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md) | The 7-signal scorecard you fill in after every mock. |
-| [`../principal/mock_interview.py`](../principal/mock_interview.py) | Picks a problem, runs the phase clock, prints probes and follow-ups, maps your scores to a level. |
-| [`../principal/estimation_drill.py`](../principal/estimation_drill.py) | Seeded estimation problems with a grader (2x on target, 10x right order of magnitude). |
+| [`../principal/mock_interview.hpp`](../principal/mock_interview.hpp) | Picks a problem, runs the phase clock, prints probes and follow-ups, maps your scores to a level. |
+| [`../principal/estimation_drill.hpp`](../principal/estimation_drill.hpp) | Seeded estimation problems with a grader (2x on target, 10x right order of magnitude). |
 
 ### Suggested order
 
@@ -31,7 +31,7 @@ practical companion you keep open while you practise.
    framework, what is graded, how loops differ, the estimation cheat sheet) and
    [`../principal/`](../principal/README.md) sections 1–7 and 10 (~5 hours).
 2. Learn the section 5 cheat sheet until you can rewrite it from memory; drill with
-   `python principal/estimation_drill.py --seed 11 --quiz`.
+   `./run principal/estimation_drill --seed 11 --quiz`.
 3. When the plan reaches problem 01 (week 7), do it from a blank page with
    [`_template.md`](_template.md), 45 minutes, timer on. Then read
    [`01-url-shortener.md`](01-url-shortener.md) and grade yourself (section 1).
@@ -87,7 +87,7 @@ flowchart LR
 **The grade (15 minutes).** Fill in
 [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md)
 with evidence from your recording, run
-`python principal/mock_interview.py --grade s1,s2,s3,s4,s5,s6,s7` for the level signal, and count
+`./run principal/mock_interview --grade s1,s2,s3,s4,s5,s6,s7` for the level signal, and count
 how many principal-only points from the doc's section 12 you landed unprompted. Section 11 of
 this page has the full rubric.
 
@@ -222,21 +222,27 @@ post with metadata a few hundred bytes; a photo 100 KB to a few MB; an hour of v
 
 ```math
 \text{avg QPS} = \frac{\text{DAU} \times \text{actions/user/day}}{86{,}400}, \qquad
-\text{peak} \approx 2\text{-}3 \times \text{avg}, \qquad
-\text{servers} = \left\lceil \frac{\text{peak}}{\text{per-server QPS} \times \text{utilization}} \right\rceil \times \frac{z}{z-1} + 2
+\text{peak} \approx 2\text{-}3 \times \text{avg}
 ```
 
-The last factor is surviving the loss of one of $z$ zones (1.5x for three zones) plus N+2 spares
+```math
+n = \left\lceil \frac{\text{peak}}{\text{per-server QPS} \times \text{utilization}} \right\rceil, \qquad
+\text{servers} = z \left\lceil \frac{n}{z-1} \right\rceil + 2
+```
+
+$n$ servers carry the peak. If one of $z$ zones is lost, the other $z - 1$ must still hold $n$ (about 1.5x
+for three zones), and N+2 adds two spares: $n$ = 7 gives 3 × ⌈7/2⌉ + 2 = 14
 (details and the brute-force check in [`../estimation/`](../estimation/README.md) section 12).
 **Little's law** $L = \lambda W$: in-flight requests = arrival rate × time in system (2,000 req/s
-at 50 ms needs ~100 concurrent slots). **Utilization:** in an M/M/1 queue the mean time in system
-is $1/(\mu - \lambda)$, so at 80% utilization it is 5x the service time and at 90% it is 10x:
-plan latency-sensitive tiers at 50–70%.
+at 50 ms needs ~100 concurrent slots). **Utilization:** when a server can finish $\mu$ requests per second
+and $\lambda$ arrive, the mean time in an M/M/1 queue (one server, random arrivals), waiting included,
+is $1/(\mu - \lambda)$. That is $1/(1 - \rho)$ service times, with utilization $\rho = \lambda/\mu$: 2x at 50%,
+5x at 80%, 10x at 90% and 100x at 99%, so plan latency-sensitive tiers at 50–70%.
 
 ### 5.2 Latency numbers
 
 The classic table (Dean and Norvig, circulated around 2010) with rough 2020s updates, as printed
-by `python estimation/estimate.py`:
+by `./run estimation/estimate`:
 
 | Operation | Classic | 2020s rough |
 |---|---|---|
@@ -252,7 +258,8 @@ by `python estimation/estimate.py`:
 | Read 1 MB sequentially from HDD | 20 ms | ~5–10 ms |
 | Round trip California ↔ Netherlands | 150 ms | ~140–150 ms measured RTT; the fiber floor is ~90 ms RTT (~45 ms one way) |
 
-Light in fiber covers ~200 km/ms, so the round-trip floor is $2d / 200$ ms: San Francisco ↔
+Light in fiber covers ~200 km/ms, so over $d$ km the round-trip floor is $2d / 200$ ms (there and back, km ÷
+km per ms): San Francisco ↔
 Amsterdam (~8,800 km great circle) ≥ ~88 ms, New York ↔ London (~5,570 km) ≥ 56 ms, typically
 70–80 ms measured; real routes are longer than great circles and add queuing, which is why
 measured RTTs sit roughly 1.3–1.7x above the floor. Quote RTT or one-way explicitly: a synchronous
@@ -265,19 +272,19 @@ current server or cloud instance, simple requests, healthy hit ratios.
 
 | Component | Rough capacity | Usual limit |
 |---|---|---|
-| Stateless web/API server | $10^3$–$10^4$ req/s with real logic; ~$10^5$ for trivial handlers | CPU, downstream calls (repo examples: ~2k/s for a feed service doing ranking and hydration in [05](05-news-feed.md); ~20k/s for a cache-hit redirect in [01](01-url-shortener.md)) |
-| L7 proxy instance | $10^4$–$10^5$ req/s | CPU, TLS handshakes |
-| Redis, one shard | ~$10^5$ simple ops/s; ~$10^6$ pipelined | Single-threaded command execution |
-| Memcached, one box | $10^5$–$10^6$ ops/s | NIC, packets per second |
-| Postgres/MySQL primary, large box | Point reads $10^4$–$10^5$/s; writes ~$10^3$–$10^4$ tx/s | WAL fsync, locks, connections (use a pooler) |
-| Wide-column node (Cassandra-like) | ~$10^4$–$10^5$ writes/s | Compaction, disk |
+| Stateless web/API server | 10³–10⁴ req/s with real logic; ~10⁵ for trivial handlers | CPU, downstream calls (repo examples: ~2k/s for a feed service doing ranking and hydration in [05](05-news-feed.md); ~20k/s for a cache-hit redirect in [01](01-url-shortener.md)) |
+| L7 proxy instance | 10⁴–10⁵ req/s | CPU, TLS handshakes |
+| Redis, one shard | ~10⁵ simple ops/s; ~10⁶ pipelined | Single-threaded command execution |
+| Memcached, one box | 10⁵–10⁶ ops/s | NIC, packets per second |
+| Postgres/MySQL primary, large box | Point reads 10⁴–10⁵/s; writes ~10³–10⁴ tx/s | WAL fsync, locks, connections (use a pooler) |
+| Wide-column node (Cassandra-like) | ~10⁴–10⁵ writes/s | Compaction, disk |
 | Kafka broker | ~100 MB/s ingress (safe planning figure) | NIC, disk; RF 3 triples bytes moved |
-| ZooKeeper / etcd ensemble | ~$10^3$–$10^4$ writes/s *total*; etcd default quota 2 GB | Consensus round trip; metadata only |
-| NVMe SSD | $10^5$–$10^6$ random 4 KB IOPS; 2–7 GB/s sequential | Queue depth |
-| SATA SSD / HDD | ~$10^4$–$10^5$ IOPS, ~0.5 GB/s / ~100–200 IOPS, 100–250 MB/s | Interface / seeks |
+| ZooKeeper / etcd ensemble | ~10³–10⁴ writes/s *total*; etcd default quota 2 GB | Consensus round trip; metadata only |
+| NVMe SSD | 10⁵–10⁶ random 4 KB IOPS; 2–7 GB/s sequential | Queue depth |
+| SATA SSD / HDD | ~10⁴–10⁵ IOPS, ~0.5 GB/s / ~100–200 IOPS, 100–250 MB/s | Interface / seeks |
 | Cloud block volume | e.g. AWS gp3 baseline 3,000 IOPS, 125 MB/s | Provisioned limits |
 | NIC | 10–100 Gb/s = 1.25–12.5 GB/s | Often the real limit for caches and brokers |
-| WebSocket connections | ~$10^5$ per server conservative; $10^6$+ tuned (WhatsApp reported over 2 million on one server in 2012) | Memory per connection, heartbeats |
+| WebSocket connections | ~10⁵ per server conservative; 10⁶+ tuned (WhatsApp reported over 2 million on one server in 2012) | Memory per connection, heartbeats |
 | Object store (S3) | 3,500 writes/s and 5,500 reads/s per prefix (AWS documented) | Key naming; tens of ms per request |
 | DynamoDB partition | 1,000 WCU, 3,000 RCU, ~10 GB (AWS documented) | Hot partition keys |
 | GPU (H100-class) | 80 GB HBM at ~3 TB/s | Decode is bandwidth-bound: each step reads all weights; batching amortizes it |
@@ -292,13 +299,15 @@ current server or cloud instance, simple requests, healthy hit ratios.
 | 99.99% | 52.6 min | 4.32 min | 8.6 s |
 | 99.999% | 5.26 min | 25.9 s | 0.86 s |
 
-Serial dependencies multiply ($0.999^3 \approx 0.997$); redundant replicas help only if their
+Serial dependencies multiply: 999 of 1,000 requests pass each of three 99.9% services, so about 997 pass all
+three ($0.999^3 \approx 0.997$). Redundant replicas fail only when all of them are down: two of 99% give
+$1 - 0.01^2$ = 99.99%, but only if their
 failures are independent ([`../estimation/`](../estimation/README.md) section 10). Availability
 is not durability: "11 nines" is a durability *design target* for object storage, about losing
 data, not about being reachable ([`../blob_storage/`](../blob_storage/)).
 
 Cost anchors (approximate 2024 us-east-1 list prices from
-[`../principal/cost_model.py`](../principal/cost_model.py); re-check before relying on them).
+[`../principal/cost_model.hpp`](../principal/cost_model.hpp); re-check before relying on them).
 These are the **canonical prices** for the reference docs: each doc either uses them or states its
 own assumption next to its cost table.
 
@@ -321,26 +330,26 @@ its failure mode is a staff+ red flag (section 10).
 | Block | Reach for it when | One number | Failure mode to mention | Module |
 |---|---|---|---|---|
 | **DNS / global LB** | Routing users to a region; regional failover | TTL: seconds to minutes (resolvers may cache longer) | Stale records slow failover | [`networking`](../networking/) |
-| **CDN** | Cacheable content, video segments, images, global users | Origin load = (1 − hit ratio) × requests: 95% → 99% cuts origin 5x | Cache-key bugs leaking private data; purge stampeding the origin | [`networking`](../networking/), [`caching`](../caching/) |
-| **Load balancer** (L4 / L7 gateway) | Spreading load; L7 adds routing, TLS, auth, rate limits | L7: $10^4$–$10^5$ req/s per instance | Shared blast radius; gateway retries amplify overload; long-lived connections skew L4 balance | [`networking`](../networking/), [`api_design`](../api_design/) |
+| **CDN** | Cacheable content, video segments, images, global users | Origin load = (1 − hit ratio) × requests: 95% → 99% cuts origin 5x (5 misses per 100 become 1) | Cache-key bugs leaking private data; purge stampeding the origin | [`networking`](../networking/), [`caching`](../caching/) |
+| **Load balancer** (L4 / L7 gateway) | Spreading load; L7 adds routing, TLS, auth, rate limits | L7: 10⁴–10⁵ req/s per instance | Shared blast radius; gateway retries amplify overload; long-lived connections skew L4 balance | [`networking`](../networking/), [`api_design`](../api_design/) |
 | **In-process cache** | Hottest keys and config, sub-µs reads | ~100 ns vs ~200 µs over the network | N copies go stale independently | [`caching`](../caching/) |
-| **Distributed cache** (Redis/Memcached) | Read-heavy data, hot objects, sessions | ~$10^5$ ops/s per Redis shard | Stampede on expiry, stale-set races, hot keys, cold start | [`caching`](../caching/) |
-| **Relational DB** | Transactions, constraints, ad-hoc queries: the default until a number says otherwise | One primary: ~$10^3$–$10^4$ writes/s | Async failover loses acked writes; replica lag; connection exhaustion | [`databases`](../databases/), [`replication`](../replication/) |
+| **Distributed cache** (Redis/Memcached) | Read-heavy data, hot objects, sessions | ~10⁵ ops/s per Redis shard | Stampede on expiry, stale-set races, hot keys, cold start | [`caching`](../caching/) |
+| **Relational DB** | Transactions, constraints, ad-hoc queries: the default until a number says otherwise | One primary: ~10³–10⁴ writes/s | Async failover loses acked writes; replica lag; connection exhaustion | [`databases`](../databases/), [`replication`](../replication/) |
 | **Distributed SQL** (Spanner/CockroachDB-like) | Relational semantics beyond one machine or region | Commit ≥ RTT to a majority | Cross-region latency on every write; hot ranges | [`consensus`](../consensus/) |
 | **Key-value / wide-column** (DynamoDB/Cassandra/Bigtable) | Access by known key at huge scale and write rate | DynamoDB: 1,000 WCU per partition | Hot partitions; limited cross-key transactions; tombstones | [`partitioning`](../partitioning/), [`storage_engines`](../storage_engines/) |
 | **Object store** | Media, files, backups, artifacts | ~\$0.023/GB-month; 3,500 PUT/s per prefix | Tens of ms per request; small-file overhead; lifecycle rules deleting data | [`blob_storage`](../blob_storage/) |
 | **Message queue** (SQS/RabbitMQ-like) | Work distribution, retries, load leveling | Visibility timeout vs processing time | Poison messages, duplicate redelivery, unbounded backlog | [`messaging`](../messaging/) |
 | **Distributed log** (Kafka-like) | Ordered, replayable streams, many consumers, CDC | ~100 MB/s per broker; order only per partition | Consumer lag, rebalance pauses, hot partitions, loss with `acks=1` | [`messaging`](../messaging/) |
-| **Stream processor** (Flink-like) | Windows, joins, real-time counters | Watermark delay = completeness vs latency | Late events, state growth, slow restore | [`stream_processing`](../stream_processing/) |
+| **Stream processor** (Flink-like) | Windows, joins, real-time counters | Watermark = "every event up to this time has probably arrived"; waiting longer is more complete but later | Late events, state growth, slow restore | [`stream_processing`](../stream_processing/) |
 | **Batch / warehouse** | Reconciliation, analytics, backfills | Hours of latency, huge scan throughput | Skewed joins, stragglers | [`stream_processing`](../stream_processing/) |
 | **Search index** (Lucene-like) | Full text, relevance, facets | Refresh ~1 s (near-real-time) | Index lags the source of truth; scatter-gather tail | [`search_geo`](../search_geo/) |
 | **Geo index** (geohash/quadtree/S2/H3) | "Nearby", moving objects | Cell size vs radius; drivers × pings/s | Boundary misses (query neighbors); dense hot cells | [`search_geo`](../search_geo/) |
 | **Time-series DB** | Metrics | ~1–2 bytes/point with Gorilla-style compression | Cardinality explosion from unbounded labels | [`observability`](../observability/) |
-| **Coordination service** (ZooKeeper/etcd) | Leader election, locks, membership, small config | $10^3$–$10^4$ writes/s total; GBs, not TBs | Used as a database; locks without fencing tokens | [`consensus`](../consensus/) |
+| **Coordination service** (ZooKeeper/etcd) | Leader election, locks, membership, small config | 10³–10⁴ writes/s total; GBs, not TBs | Used as a database; locks without fencing tokens | [`consensus`](../consensus/) |
 | **Workflow engine** (Temporal-like) | Multi-step processes with retries and compensations | History size per workflow | Non-deterministic workflow code; compensations that fail | [`architecture`](../architecture/) |
 | **Rate limiter** | Protection, quotas, fairness | Token bucket: rate + burst | Fail open vs closed when its store is down | [`reliability`](../reliability/) |
-| **Sketches** (HLL, count-min, Bloom) | Unique counts, heavy hitters, dedupe at huge scale | HLL: 12 KB for ~0.81% error (Redis) | Approximation leaking into billing paths | [`probabilistic`](../probabilistic/) |
-| **Connection gateway** (WebSocket/SSE) | Chat, presence, live updates, token streaming | ~$10^5$–$10^6$ connections per server | Reconnect storms after a deploy | [`networking`](../networking/) |
+| **Sketches** (HLL, count-min, Bloom) | Unique counts, heavy hitters, dedupe at huge scale | HLL: 12 KB for ~0.81% standard error (Redis; about 2 of 3 counts are within it) | Approximation leaking into billing paths | [`probabilistic`](../probabilistic/) |
+| **Connection gateway** (WebSocket/SSE) | Chat, presence, live updates, token streaming | ~10⁵–10⁶ connections per server | Reconnect storms after a deploy | [`networking`](../networking/) |
 
 **How to choose storage.** Start from the access pattern and the transaction boundary, not a
 brand. A specific requirement (residency, team skills, a managed-service mandate) can override
@@ -437,7 +446,7 @@ failure mode, and you recognise it in minute three of an unfamiliar prompt.
 |---|---|---|---|
 | **Fan-out on write vs read** | Precompute per-user inboxes (fast reads, write amplification) or merge at read (cheap writes, slow reads); hybrid for high-fan-out producers | 05, 06, 07, 27 | [`caching`](../caching/), [`messaging`](../messaging/) |
 | **Hot keys and celebrities** | Local L1 caches, key replication, salted/split writes, request coalescing; the catch is merging the pieces | 01, 05, 13, 14, 21, 25, 27 | [`partitioning`](../partitioning/) |
-| **Idempotency keys** | Store key → result; replay duplicates; reject the same key with a different payload; TTL | 01, 07, 14, 17, 26 | [`api_design`](../api_design/) |
+| **Idempotency keys** | Idempotent = doing it twice has the effect of doing it once ("set to 5" is, "add 1" is not). Store key → result; replay duplicates; reject the same key with a different payload; TTL | 01, 07, 14, 17, 26 | [`api_design`](../api_design/) |
 | **Exactly-once effects** | At-least-once delivery + idempotent consumer (dedupe table, upserts, transactional offsets); never "exactly-once delivery" | 07, 15, 17, 18, 19, 23, 34 | [`messaging`](../messaging/) |
 | **Outbox and CDC** | Event row in the same transaction as the state change; a relay or CDC publishes it (no dual write) | 05, 07, 11, 17, 22, 26 | [`messaging`](../messaging/), [`architecture`](../architecture/) |
 | **Geo-indexing** | Geohash/S2/H3 cells or quadtrees sized to the radius; always search neighbor cells | 12, 13, 27, 41 | [`search_geo`](../search_geo/) |
@@ -455,7 +464,7 @@ failure mode, and you recognise it in minute three of an unfamiliar prompt.
 | **Direct-to-blob upload** | Presigned URLs, multipart/resumable uploads, then an event triggers processing | 10, 11, 27, 28 | [`blob_storage`](../blob_storage/) |
 | **Admission control** | Token buckets, priority queues, per-tenant quotas; shed early with 429/503; retry budgets | 02, 14, 23, 24, 28, 31, 35, 39, 43 | [`reliability`](../reliability/) |
 | **Blast-radius isolation** | Cells, shuffle sharding, per-tenant quotas, staged rollouts | 02, 16, 24, 28, 35, 36 | [`reliability`](../reliability/), [`architecture`](../architecture/) |
-| **Deterministic bucketing** | hash(salt, id) → [0, 1): stable, stateless assignment; monotone percentage rollouts; a fresh salt per experiment or flag so cohorts are independent | 30, 36, 37 | [`architecture`](../architecture/), [`observability`](../observability/) |
+| **Deterministic bucketing** | hash(salt, id) → [0, 1), where 0 is possible and 1 is not: stable, stateless assignment; monotone percentage rollouts; a fresh salt per experiment or flag so cohorts are independent | 30, 36, 37 | [`architecture`](../architecture/), [`observability`](../observability/) |
 | **ANN retrieval** | Embed, index with HNSW or IVF-PQ, search with a recall budget, filter during traversal, rerank the top candidates exactly | 29, 33 | [`search_geo`](../search_geo/) |
 | **Optimistic commits on a log** | Put-if-absent of the next log entry (or compare-and-swap of a pointer); losers re-read, check conflicts, retry | 17, 34, 43 | [`stream_processing`](../stream_processing/), [`consensus`](../consensus/) |
 | **Approximate dedupe** | Bloom filter first (no false negatives), exact check behind it where correctness matters | 09, 18, 22, 40 | [`probabilistic`](../probabilistic/) |
@@ -548,7 +557,7 @@ a staff+ score.
 | 8 | Choosing the database before the access patterns | Data modelling by habit | Write the access-pattern table first; let it pick the partition key and the store |
 | 9 | Unacknowledged single points of failure | Not thinking in failures | Point at each stateful box: how it fails over, what is lost, how long it takes |
 | 10 | "Add replicas" as the answer to every failure | Shallow reliability | Detect, contain, recover, user impact (section 9); slow vs dead |
-| 11 | Retries without backoff, jitter, budgets or idempotency | Will cause the next outage | Bounded retries with jitter at one layer, a retry budget, idempotent endpoints |
+| 11 | Retries without backoff, jitter, budgets or idempotency | Will cause the next outage | Bounded retries at one layer that wait longer each time (backoff) plus a random part (jitter, so 1,000 clients do not return in the same instant), a retry budget, idempotent endpoints |
 | 12 | A cache with no invalidation story or staleness bound | Correctness gap | Say how entries are invalidated, the race you accept, and the bound in seconds |
 | 13 | Ignoring skew: hot keys, celebrities, flash sales | Designs for the average | Ask "what is the hottest key?" and size for it explicitly |
 | 14 | Over-engineering: active-active multi-region for a modest workload | Poor cost judgement | Size to requirements; name the trigger that would justify the next step |
@@ -565,13 +574,13 @@ Mocks are where you find out what you can produce under pressure. **Cadence** in
 README's 24-week plan: one solo mock every other week from week 9 (a mock must draw a problem you
 studied at least two weeks earlier, and the first full practice problem, 01, is in week 7),
 weekly from week 20 (alternating solo and partner mocks), and close to daily in the last two
-weeks before a real loop. `mock_interview.py --upto-week W` draws only from problems the plan has
+weeks before a real loop. `mock_interview.hpp --upto-week W` draws only from problems the plan has
 scheduled by week W (use the current week minus two); `--studied 01,03,25` draws from a list (with
 both, the union), and `--problem N` picks one.
 
 ### 11.1 Solo protocol (timer and recording)
 
-1. `python principal/mock_interview.py --seed <n>` picks a problem and prints the phase clock
+1. `./run principal/mock_interview --seed <n>` picks a problem and prints the phase clock
    (`--minutes 60`, `--problem 17`, `--no-pause` to print it all at once). Do not open the
    reference doc. Record your screen and voice; use the medium your real loop uses.
 2. Talk the whole time. At each phase boundary, answer the printed probe out loud. Stop at the
@@ -605,13 +614,13 @@ signals in
 [`../principal/templates/interview_scorecard.md`](../principal/templates/interview_scorecard.md),
 each scored 1–4 (missed or rescued / adequate with prompting / solid unprompted / changed the
 framing; the per-signal level-4 anchors are in the scorecard).
-`python principal/mock_interview.py --grade 3,3,3,3,3,3,3` grants senior or staff when at most
+`./run principal/mock_interview --grade 3,3,3,3,3,3,3` grants senior or staff when at most
 one signal is one point below its bar and the total meets the bar's total (for staff, never
 technical depth or drive: `4,2,4,2,4,2,4` is senior, `3,2,3,3,4,3,3` is staff); principal needs 4 on
 scope and trade-offs, nothing below 3, and any two other signals at 4 (e.g. `4,3,4,3,4,3,4`).
 Staff+ loops often add a past-project deep dive: rehearse it with
 [`../principal/templates/project_deep_dive.md`](../principal/templates/project_deep_dive.md) and
-`python principal/mock_interview.py --deep-dive`.
+`./run principal/mock_interview --deep-dive`.
 
 **The coverage score** compares your attempt with the reference doc. Score each line 0 (missing),
 1 (present but shallow or late) or 2 (present, quantified, on time):
@@ -648,7 +657,7 @@ hours a week and covers all 43 problems.
 
 | Week | Theme | Problems | Mock | Focus drill |
 |---|---|---|---|---|
-| 1 | Foundations and warm-ups | 01, 04, 21, 02, 25, 36 | 1 solo | Estimation chain under 4 minutes (`estimation_drill.py --quiz`) |
+| 1 | Foundations and warm-ups | 01, 04, 21, 02, 25, 36 | 1 solo | Estimation chain under 4 minutes (`estimation_drill.hpp --quiz`) |
 | 2 | Data and contention | 03, 26, 14, 19, 15, 42 | 1 peer | The trade-off sentence for every choice; access-pattern tables |
 | 3 | Async and streams | 07, 08, 09, 18, 16, 35 | 1 solo | "Exactly-once" as mechanism; event time and watermarks |
 | 4 | Geo, search and media | 13, 22, 10, 11, 27, 41 | 1 peer + 1 solo | Cost: one line of \$ arithmetic per design |
@@ -661,7 +670,7 @@ hours a week and covers all 43 problems.
 | Day | Session (~90 min) |
 |---|---|
 | 1–6 | One problem: 45-minute blank-page attempt, 30-minute comparison, 15-minute scorecard and gap log |
-| 7 | The week's mock (section 11) on a problem drawn by `mock_interview.py` that you did not do this week; then fix the three most common gaps at their source |
+| 7 | The week's mock (section 11) on a problem drawn by `mock_interview.hpp` that you did not do this week; then fix the three most common gaps at their source |
 
 **Adjusting it.** Behind schedule: drop to the eight in section 7 and keep the mocks; mocks
 matter more than coverage. Targeting staff or principal: from week 3 of this pass, always reserve the last

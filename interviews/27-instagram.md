@@ -2,7 +2,7 @@
 
 > **Asked at:** Meta, Google, Amazon, Microsoft, Snap, Pinterest, TikTok/ByteDance, Netflix and most consumer companies · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`blob_storage`](../blob_storage/), [`networking`](../networking/) (CDN), [`caching`](../caching/), [`messaging`](../messaging/), [`partitioning`](../partitioning/), [`databases`](../databases/), [`architecture`](../architecture/), [`reliability`](../reliability/)
-> **Prerequisite reading:** the **feed** half of this problem is [`05-news-feed.md`](05-news-feed.md): read it first, this document does not repeat it. Then multipart uploads, presigned URLs, Haystack/f4, erasure coding and tiers in [`blob_storage`](../blob_storage/) ([`blob_storage/object_store.py`](../blob_storage/object_store.py), [`blob_storage/durability.py`](../blob_storage/durability.py)); CDNs and origin shields in [`networking`](../networking/) ([`networking/cdn.py`](../networking/cdn.py)). Long-form video streaming is [`10-video-streaming.md`](10-video-streaming.md).
+> **Prerequisite reading:** the **feed** half of this problem is [`05-news-feed.md`](05-news-feed.md): read it first, this document does not repeat it. Then multipart uploads, presigned URLs, Haystack/f4, erasure coding and tiers in [`blob_storage`](../blob_storage/) ([`blob_storage/object_store.hpp`](../blob_storage/object_store.hpp), [`blob_storage/durability.hpp`](../blob_storage/durability.hpp)); CDNs and origin shields in [`networking`](../networking/) ([`networking/cdn.hpp`](../networking/cdn.hpp)). Long-form video streaming is [`10-video-streaming.md`](10-video-streaming.md).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -51,6 +51,11 @@ stories that disappear from viewers after 24 h.
 | Availability | 99.99% for viewing; 99.9% for uploading (clients retry) | Viewing is the product |
 | Privacy | Private media never served to non-followers; deletes take effect for viewers within minutes | Trust and law (GDPR) |
 
+**Reading the targets:** p95 < 3 s means that 95 of every 100 photos are published within 3 s. In 30
+days, 99.99% availability allows about 4.3 minutes of failure and 99.9% about 43 minutes. 11 nines
+(99.999999999%) means that an item is lost in a given year with chance 1 in 100 billion: about 0.6
+items a year among one year's 62 billion uploads.
+
 **Out of scope:** feed ranking and fan-out (05), Explore/recommendations, DMs (06),
 notifications (07), live video.
 
@@ -96,7 +101,9 @@ With 3x replication that is ~1.04 EB of raw disk per year of uploads; with erasu
 \text{video: } \frac{500\text{M} \times 900\ \text{s}}{86{,}400} \approx 5.2\text{M concurrent streams};\quad \times 1.5\ \text{Mb/s} \approx 7.8\ \text{Tb/s avg},\ \sim 15.6\ \text{Tb/s peak}
 ```
 
-Total egress ≈ **8.7 Tb/s average** ≈ 1.09 TB/s × 2.59 M s ≈ **2.8 EB per month**.
+(The number of concurrent streams is Little's law: people watching at once = viewing seconds per day
+÷ seconds in a day.) Total egress ≈ **8.7 Tb/s average** ≈ 1.09 TB/s × 2.59 M s ≈ **2.8 EB per
+month**.
 
 **Processing compute**
 
@@ -188,7 +195,7 @@ complete with missing bytes, `422 CHECKSUM_MISMATCH`; per-user upload rate limit
 ## 4. Data model and storage choice
 
 **Metadata** (sharded SQL, like posts in 05; IDs embed the logical shard of the owner, the
-Instagram ID scheme in [`partitioning/ids.py`](../partitioning/ids.py)):
+Instagram ID scheme in [`partitioning/ids.hpp`](../partitioning/ids.hpp)):
 
 ```sql
 CREATE TABLE media (
@@ -341,10 +348,11 @@ sequenceDiagram
 
 ### 6.1 The upload path: from a flaky phone network to durable storage
 
-**The problem.** A 22.5 MB video over a 5 Mb/s mobile uplink takes 22.5 × 8 / 5 = **36 s**. If
-the connection drops with probability ~2% per minute (assumed), a single-stream upload succeeds
-with probability ~0.99; at 1 Mb/s (180 s) only ~0.94; a 300 MB long video at 2 Mb/s (20 min)
-only ~0.67. Restarting from zero after a drop wastes the user's data plan and time.
+**The problem.** A 22.5 MB video over a 5 Mb/s mobile uplink takes 22.5 × 8 / 5 = **36 s**. If the
+connection drops with probability ~2% per minute (assumed), a single-stream upload succeeds only if
+every minute of it survives: $0.98^{0.6} = 0.99$; at 1 Mb/s (180 s) only $0.98^3 = 0.94$; a 300 MB
+long video at 2 Mb/s (20 min) only $0.98^{20} = 0.67$. Restarting from zero after a drop wastes the
+user's data plan and time.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
@@ -377,7 +385,7 @@ posts.
 **Dedupe?** Content addressing by SHA-256 would store a viral meme once. But cross-user dedupe
 leaks information (an upload that completes instantly reveals that someone else already uploaded
 that exact file) and complicates deletion (a refcounted blob is only deleted when the last owner
-deletes it, the GC race in [`blob_storage/object_store.py`](../blob_storage/object_store.py)).
+deletes it, the GC race in [`blob_storage/object_store.hpp`](../blob_storage/object_store.hpp)).
 **Choice:** dedupe only within one user's uploads (retries, re-posts); rely on renditions being
 small and tiering for the rest.
 
@@ -443,8 +451,8 @@ must stay durable. That justifies two tiers:
 | Option | How it works | Storage overhead | Pros | Cons | Use when |
 |---|---|---|---|---|---|
 | 3x replication everywhere | Three full copies | 3.0x | Fast reads and repair | Most expensive | Hot tier (first ~30 days) |
-| **Erasure coding RS(10,4)** | 10 data + 4 parity shards, any 10 rebuild ([`blob_storage`](../blob_storage/) `reed_solomon.py`) | 1.4x | Survives 4 losses at under half the bytes | Degraded reads and repair touch 10 nodes | Warm tier |
-| EC with cross-datacenter XOR | RS within a DC plus XOR across DCs (f4) | ~2.1x incl. DC-loss tolerance | Survives a datacenter loss without 2 full copies | Complex recovery | Warm tier at Meta scale |
+| **Erasure coding RS(10,4)** | 10 data + 4 parity shards, any 10 rebuild: two points fix a line, and in the same way any 10 points fix the curve through all 14 ([`blob_storage`](../blob_storage/) `reed_solomon.hpp`) | 1.4x | Survives 4 losses at under half the bytes | Degraded reads and repair touch 10 nodes | Warm tier |
+| EC with cross-datacenter XOR | RS within a DC plus XOR across DCs (f4) | 1.4 × 1.5 = 2.1x incl. DC-loss tolerance (two blocks and their XOR, in three DCs, cost 1.5x) | Survives a datacenter loss without 2 full copies | Complex recovery | Warm tier at Meta scale |
 | Archive tier (cloud cold storage) | Provider-managed deep archive | provider pricing | Cheapest per GB | Minutes-to-hours retrieval, minimum durations | Originals of old videos |
 
 **The arithmetic for one year of uploads (347 PB logical).** At an assumed \$5 per raw
@@ -465,7 +473,7 @@ regenerate on demand (section 6.2's on-the-fly option, rate-limited). For videos
 mezzanine encoding instead. State the trade-off: future re-encodes with better codecs need a good
 source.
 
-**Durability.** Model it, don't assert it: [`blob_storage/durability.py`](../blob_storage/durability.py)
+**Durability.** Model it, don't assert it: [`blob_storage/durability.hpp`](../blob_storage/durability.hpp)
 computes the annual loss probability from disk failure and repair rates. Repair time (MTTR) is a
 durability knob as large as the code itself: RS(10,4) with a 24 h repair is far more durable than
 with a 7-day repair. Scrub continuously; bit rot is real at this scale.
@@ -479,14 +487,16 @@ immediate, at the cost of key-management infrastructure.
 
 ### 6.4 Serving: CDN, URL design, responsive images and private media
 
-**Hit ratio and origin load.** For an object requested at rate λ at one PoP and kept for time T,
-a TTL cache hits with probability $\lambda T / (1 + \lambda T)$ (`cdn.py`
-in [`networking`](../networking/)). Fresh, popular media at every PoP: λT ≫ 1, near-100% hits. The
-long tail (a two-year-old post viewed once a day worldwide) has λT ≪ 1 at any single PoP: almost
-always a miss. An **origin shield** turns N PoPs' misses for the same object into one origin
-fetch. With an overall 95% edge hit ratio, photo origin traffic is 5% × 0.93 Tb/s ≈ **47 Gb/s**
-and ~58 k req/s at the small-object store, which is what you size Haystack-style machines for
-(by IOPS, not bytes).
+**Hit ratio and origin load.** For an object requested at rate λ at one PoP and kept for time T, a
+TTL cache hits with probability $\lambda T / (1 + \lambda T)$ (`cdn.hpp` in
+[`networking`](../networking/)). One miss starts $T$ seconds in which $\lambda T$ more requests
+arrive and hit. With $\lambda T = 1$ half of the requests hit, with $\lambda T = 99$ it is 99%.
+Fresh, popular media at every PoP: λT ≫ 1, near-100% hits. The long tail (a two-year-old post viewed
+once a day worldwide) has λT ≪ 1 at any single PoP: almost always a miss. An **origin shield** turns
+N PoPs' misses for the same object into one origin fetch. With an overall 95% edge hit ratio, photo
+origin traffic is 5% × 0.93 Tb/s ≈ **47 Gb/s** and ~58 k req/s at the small-object store on average,
+and twice that at peak: 5% × 2.3 M ≈ **116 k req/s**. The peak is what you size Haystack-style
+machines for, by IOPS, not bytes: at ~150 reads/s per disk it needs about 770 disks.
 
 | Decision | Options | Choice and why |
 |---|---|---|
@@ -573,7 +583,7 @@ times higher); compute **~\$22 per core-month** (~\$0.03 per core-hour).
 
 | Item | Arithmetic | \$/month |
 |---|---|---|
-| **Egress** | 2.8 EB = 2.8×10^9 GB × \$0.005 | **14,000,000** |
+| **Egress** | 2.8 EB = 2.8 billion GB × \$0.005 | **14,000,000** |
 | Storage, end of year 1 (hot 3x + warm EC) | 85 PB + 319 PB × 1.4 = 532 PB raw × 1,000 × \$5 | 2,660,000 |
 | Same data on public object storage (comparison) | 347 PB × \$23/TB | 7,980,000 |
 | Video transcoding, eager full ladder | 111 k cores × \$22 | 2,440,000 |
@@ -625,7 +635,7 @@ archive for cold originals, prune unwatched renditions (each year of uploads oth
    matching are not optional add-ons; they shape the pipeline's topology.
 6. **The CDN is a build-vs-buy decision worth more than the rest of the system.** At 2.8 EB/month,
    the gap between a ~\$0.02/GB commercial rate and ~\$0.005/GB for a self-built edge with caches
-   inside ISP networks is 2.8×10^9 GB × \$0.015 ≈ \$42 M/month, more than storage and compute
+   inside ISP networks is 2.8 billion GB × \$0.015 ≈ \$42 M/month, more than storage and compute
    combined. That is why companies at this scale run their own edge and peer directly with ISPs;
    well below this scale the fixed cost of an edge network dominates: buy (and negotiate) instead.
 
@@ -672,11 +682,11 @@ archive for cold originals, prune unwatched renditions (each year of uploads oth
 
    <details><summary>Answer</summary>
 
-   Origin traffic is $(1 - h)$ of the total: photos 0.05 × 0.93 Tb/s ≈ 47 Gb/s becomes 0.10 ×
-   0.93 ≈ 93 Gb/s and ~58 k → ~116 k req/s at the small-object store; video origin traffic
-   doubles from ~390 Gb/s to ~780 Gb/s. A 5-point hit-ratio drop **doubles** origin load, which
-   is why hit ratio is an SLO and why mass evictions (a CDN config change, a new URL scheme) are
-   dangerous.
+   Origin traffic is $(1 - h)$ of the total: photos 0.05 × 0.93 Tb/s ≈ 47 Gb/s becomes 0.10 × 0.93 ≈
+   93 Gb/s and ~58 k → ~116 k req/s at the small-object store; video origin traffic doubles from
+   ~390 Gb/s to ~780 Gb/s. These are averages: at peak everything is 2x, so the store must survive
+   ~232 k req/s. A 5-point hit-ratio drop **doubles** origin load, which is why hit ratio is an SLO
+   and why mass evictions (a CDN config change, a new URL scheme) are dangerous.
 
    </details>
 
@@ -772,10 +782,10 @@ archive for cold originals, prune unwatched renditions (each year of uploads oth
    once. The key service is now the most critical store in the system: at ~170M new keys a day it
    holds about 62 billion keys after a year, its durability must exceed the 11 nines of the media it
    protects (losing a key is losing the photo), and origins fetch keys on every cache miss, about
-   58k/s for photos alone ([`security`](../security/) envelope encryption). CDN copies are
-   plaintext, so deletions also purge by surrogate key (one tag per media id covering every
-   rendition and segment), and the proof is a per-deletion audit record of key destruction and purge
-   acknowledgements.
+   58k/s on average and 116k/s at peak for photos alone ([`security`](../security/) envelope
+   encryption). CDN copies are plaintext, so deletions also purge by surrogate key (one tag per
+   media id covering every rendition and segment), and the proof is a per-deletion audit record of
+   key destruction and purge acknowledgements.
 
    </details>
 
@@ -801,7 +811,7 @@ archive for cold originals, prune unwatched renditions (each year of uploads oth
    <details><summary>What changes</summary>
 
    The numbers of 6.1 turn hostile: a 22.5 MB video takes 15 minutes to upload at 200 kb/s, and at a
-   2% per-minute drop rate a single stream succeeds only $0.98^{15} \approx 74\%$ of the time, so
+   2% per-minute drop rate a single stream succeeds only $0.98^{15} = 0.74$, or 74%, of the time, so
    the client must transcode to a low bitrate before uploading, not just resize photos. On the read
    side a 100 KB feed image takes 4 s, so the 300 ms p75 first-image SLO is meaningless; the
    decision that flips is the rendition ladder and the SLO definition: add very small renditions

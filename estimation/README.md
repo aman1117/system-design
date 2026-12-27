@@ -544,8 +544,8 @@ P(\text{wait} > t) = C(c,a)\,e^{-(c\mu-\lambda)t}
 
 $W_q$ is the *mean* wait; the last formula is about the wait of a single request.
 
-`erlang_c()` computes it through the numerically stable Erlang B recursion
-($B_k = aB_{k-1}/(k + aB_{k-1})$, then $C = B/(1 - \rho(1-B))$) rather than factorials, so it
+`erlang_c()` computes it through the numerically stable Erlang B recursion rather than factorials
+($B_k = aB_{k-1}/(k + aB_{k-1})$, then $C = B/(1 - \rho(1-B))$ at the end), so it
 works for thousands of servers. The check simulates M/M/4 at $\rho$ = 0.8: mean wait 0.729 vs
 formula 0.746, $P(\text{wait})$ 0.596 vs 0.596.
 

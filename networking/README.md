@@ -1918,7 +1918,7 @@ Answer each one out loud in under two minutes, then open the answer.
     - Origin load per traffic step. Reference (`cdn.cpp`'s 500 req/s, 20,000 Zipf(0.9) objects, TTL
       60 s, 10 PoPs per CDN): one CDN **255 req/s**; warm 1%/10%/50% splits **257.5 / 271.6 /
       292.1** (+15% at 50/50, because each CDN pays its own miss per object and TTL: with
-      $f(\lambda)$ misses at rate $\lambda$, $2f(\lambda/2) > f(\lambda)$), plus up to the new CDN's
+      $f(\lambda)$ misses at rate $\lambda$, two halves miss more: $2f(\lambda/2) > f(\lambda)$ always), plus up to the new CDN's
       whole share (5, 50, 250 req/s) for one TTL after each step. Show the origin holds, or add a
       shield/warm-up plan.
     - Metric parity defined (cache hit ratio, p95 time to first byte, error rate per CDN) with

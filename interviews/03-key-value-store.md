@@ -9,11 +9,11 @@
 Everyone draws the same ring. The interviewer is testing whether you know what a quorum actually
 guarantees, where a write goes while a node is down, how deleted data comes back from the dead,
 and what 100 storage nodes cost. You built every mechanism already: the Dynamo-style cluster in
-[`replication/leaderless.py`](../replication/leaderless.py), placement in
-[`partitioning/hashing.py`](../partitioning/hashing.py) and
-[`partitioning/rebalance.py`](../partitioning/rebalance.py), Merkle repair in
-[`replication/merkle.py`](../replication/merkle.py), the node engine in
-[`storage_engines/lsm.py`](../storage_engines/lsm.py).
+[`replication/leaderless.hpp`](../replication/leaderless.hpp), placement in
+[`partitioning/hashing.hpp`](../partitioning/hashing.hpp) and
+[`partitioning/rebalance.hpp`](../partitioning/rebalance.hpp), Merkle repair in
+[`replication/merkle.hpp`](../replication/merkle.hpp), the node engine in
+[`storage_engines/lsm.hpp`](../storage_engines/lsm.hpp).
 
 ---
 
@@ -51,7 +51,7 @@ owned by many teams.
 | Property | Target |
 |---|---|
 | Availability | 99.99% of `QUORUM` writes per region (52.6 min/year); survive loss of one AZ |
-| Latency | p99 get < 10 ms, p99 put < 20 ms in-region (state percentiles: Dynamo's SLA used p99.9) |
+| Latency | p99 get < 10 ms (99 of 100 are faster), p99 put < 20 ms in-region (state percentiles: Dynamo's SLA used p99.9) |
 | Durability | Acknowledged `QUORUM` write survives any single node or AZ loss |
 | Consistency | Eventual, with staleness measured (PBS); explicitly **not** linearizable |
 | Scale | 100 TB logical now, 10x in three years |
@@ -70,7 +70,8 @@ diurnal curves, so its peak ratio is lower than one consumer app's).
 **Storage**
 
 - Logical: $10^{11} \times 1.04\ \text{KB} \approx 100$ TB. Replicated N = 3: 300 TB.
-- Leveled LSM space amp about 1.1x ([`storage_engines`](../storage_engines/) section 10): 330 TB.
+- Leveled LSM space amplification (bytes on disk ÷ bytes of live data) about 1.1x
+  ([`storage_engines`](../storage_engines/) section 10): 330 TB.
 - Bloom filters at 10 bits/key: $10^{11} \times 3 \times 1.25\ \text{B} = 375$ GB, which must fit in RAM cluster-wide.
 - Fill disks to 60% (compaction temporaries, AZ re-replication, growth): $330 / 0.6 = 550$ TB raw.
 - Node: 32 vCPU, 256 GB RAM, 7.5 TB NVMe. $550 / 7.5 = 73.3$, rounded up to 74 nodes.
@@ -78,19 +79,25 @@ diurnal curves, so its peak ratio is lower than one consumer app's).
 **Operations (peak)**
 
 - Client: 1.6M reads/s + 400k writes/s.
-- Replica writes: $400\text{k} \times 3 = 1.2$M/s. Replica reads at R = 2 (one data, one digest): $1.6\text{M} \times 2 = 3.2$M/s.
-- Assume 100k replica ops/s per node at about 70% CPU (validate with a load test): $4.4\text{M} / 100\text{k} = 44$ nodes; with an AZ down survivors carry 1.5x: 66 nodes.
+- Replica writes: $400\text{k} \times 3 = 1.2\text{M}$/s. Replica reads at R = 2 (one data, one
+  digest): $1.6\text{M} \times 2 = 3.2\text{M}$/s.
+- Assume 100k replica ops/s per node at about 70% CPU (validate with a load test):
+  $4.4\text{M} / 100\text{k} = 44$ nodes; with an AZ down two zones carry three shares of load, 1.5x
+  each: 66 nodes.
 
-Storage (74) dominates. Add about four months of growth (10x in 3 years is ~6.6% per month;
-$1.066^4 \approx 1.29$): $74 \times 1.29 = 95.5$, rounded to **96 nodes, 32 per AZ**: 46k ops/s per
-node at peak, 69k with an AZ down.
+Storage (74) dominates. Add about four months of growth (10x in 36 months is a factor
+$10^{1/36} = 1.066$, ~6.6% per month; $1.066^4 \approx 1.29$): $74 \times 1.29 = 95.5$, rounded to
+**96 nodes, 32 per AZ**: 46k ops/s per node at peak, 69k with an AZ down.
 
 **SSD endurance** (most candidates never compute this). Drive writes per day is a daily total, so
 use the **average** write rate (200k/s), not the peak:
 
 - User bytes written per node: $200\text{k} \times 3 \times 1\ \text{KB} / 96 = 600\ \text{MB/s} / 96 = 6.25$ MB/s.
 - With WAL (1x) and leveled compaction (assume ~10x): $6.25 \times 11 \approx 69$ MB/s (peak hours run at 2x that).
-- $69\ \text{MB/s} \times 86{,}400\ \text{s} \approx 5.9$ TB/day on 7.5 TB: **~0.8 drive writes per day**, a thin margin under the ~1 DWPD rating of many read-optimised drives. A write-heavier tenant mix, or compaction amplification nearer 20x, crosses the rating, so wear is a monitored budget, not a solved problem.
+- $69\ \text{MB/s} \times 86{,}400\ \text{s}$ (one day) $\approx 5.9$ TB/day on 7.5 TB: **~0.8 drive
+  writes per day**, a thin margin under the ~1 DWPD rating of many read-optimised drives. A
+  write-heavier tenant mix, or compaction amplification nearer 20x, crosses the rating, so wear is a
+  monitored budget, not a solved problem.
 
 **Network**
 
@@ -157,7 +164,7 @@ POST /v1/tables/carts/items:get
   `RESOURCE_EXHAUSTED` with `retry_after_ms` (tenant quota), `FAILED_PRECONDITION` (CAS mismatch:
   do not blindly retry), `INVALID_ARGUMENT` (value over 1 MB).
 - **Rate limits:** per-tenant token buckets at the coordinator
-  ([`reliability/rate_limiters.py`](../reliability/rate_limiters.py)).
+  ([`reliability/rate_limiters.hpp`](../reliability/rate_limiters.hpp)).
 
 ---
 
@@ -171,21 +178,21 @@ Physical record, one LSM instance **per partition replica** (a move ships its SS
 | Field | Type | Purpose |
 |---|---|---|
 | `internal_key` | `table_id + partition_key + sort_key` | Order inside the engine |
-| `version` | dotted version vector, ≤ 10 entries | Detect concurrency ([`replication/clocks.py`](../replication/clocks.py)) |
+| `version` | dotted version vector, ≤ 10 entries | Detect concurrency ([`replication/clocks.hpp`](../replication/clocks.hpp)) |
 | `write_time` | int64 hybrid logical clock | LWW, TTL, tombstone age |
 | `flags` | tombstone, compressed | Deletes are writes |
 | `expires_at` | int64 | TTL; expired cells dropped by compaction |
 | `value` | bytes, or a value-log pointer if > 4 KB | Key-value separation |
 
 **Metadata** (tables, quotas, the partition map `partition -> replicas` with a monotonically
-increasing epoch) lives in a small Raft-replicated store ([`consensus/raft.py`](../consensus/raft.py)),
+increasing epoch) lives in a small Raft-replicated store ([`consensus/raft.hpp`](../consensus/raft.hpp)),
 not in gossip. Clients cache the map and are corrected by `WRONG_EPOCH`, the `MOVED` pattern in
-[`partitioning/rebalance.py`](../partitioning/rebalance.py).
+[`partitioning/rebalance.hpp`](../partitioning/rebalance.hpp).
 
-**Why LSM:** every write lands on 3 nodes and the LSM turns random writes into sequential ones;
-10 bits/key bloom filters (~1% false positives) keep point reads near one I/O
-([`storage_engines/bloom.py`](../storage_engines/bloom.py)). A B+tree wins only for read-dominated
-update-in-place workloads.
+**Why LSM:** every write lands on 3 nodes and the LSM turns random writes into sequential ones; 10
+bits/key bloom filters (~1% false positives: $(1 - e^{-k/10})^k$ is 0.8% with $k = 7$ hashes) keep
+point reads near one I/O ([`storage_engines/bloom.hpp`](../storage_engines/bloom.hpp)). A B+tree wins
+only for read-dominated update-in-place workloads.
 
 | Access pattern | Operation | Touches | Cost |
 |---|---|---|---|
@@ -221,7 +228,7 @@ flowchart LR
   (offer a thin proxy for the rest).
 - **Coordinator** (any replica of the key) fans out to N, waits for W acks or R replies, resolves
   versions, triggers read repair: `Cluster.put`/`Cluster.get` in
-  [`replication/leaderless.py`](../replication/leaderless.py).
+  [`replication/leaderless.hpp`](../replication/leaderless.hpp).
 - **Hinted handoff** writes a down replica's copy to a healthy node with a hint, replayed later.
 - **Failure detector:** gossip spreads heartbeats; phi accrual turns lateness into suspicion, which
   affects routing only. The authoritative map changes only through the control plane.
@@ -264,22 +271,27 @@ concurrent it returns both as siblings for the client to merge.
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| Ring, 1 token per node | Next token clockwise owns the key | Minimal movement on resize | std/mean load ≈ 0.9 at 10 nodes | Never |
+| Ring, 1 token per node | Next token clockwise owns the key | Minimal movement on resize | std/mean load ≈ 0.9 at 10 nodes (std = typical distance from the mean) | Never |
 | Ring with vnodes | $v$ random tokens per node | std/mean ≈ $1/\sqrt{v}$; failure spreads | Irregular ranges complicate repair and backup | Cassandra-style |
 | Fixed equal partitions, Q ≫ nodes | Hash mod Q; control plane assigns | Exact balance; partition = unit of move, repair, backup, throttle | Q chosen up front; split by doubling | Dynamo after redesign, Riak |
 | Range partitions with splits | Sorted ranges split when big or hot | Global scans; adapts to skew | Hot tail for monotonic keys; split coordinator | Bigtable, Spanner |
 
-**Numbers** ([`partitioning`](../partitioning/) section 4): at 10 nodes, max/mean load is 1.42
-with 16 tokens per node, 1.10 with 256, 1.05 with 1,024. Fixed partitions: $8{,}192 \times 3 =
-24{,}576$ replicas over 96 nodes is exactly 256 each, max/mean 1.00, and a dead node's 256
-partitions rebuild in parallel from surviving replicas spread over all 95 other nodes.
+**Why more tokens help.** One random arc per node is very uneven: for $n$ nodes std/mean is
+$\sqrt{(n-1)/(n+1)}$, 0.90 for 10. With $v$ tokens a node's load is a sum of $v$ random arcs: the sum
+grows like $v$, its spread only like $\sqrt{v}$, so the unevenness shrinks like $1/\sqrt{v}$.
+
+**Numbers** ([`partitioning`](../partitioning/) section 4): at 10 nodes, max/mean load is 1.42 with
+16 tokens per node, 1.10 with 256, 1.05 with 1,024. Fixed partitions: $8{,}192 \times 3 = 24{,}576$
+replicas over 96 nodes is exactly 256 each, max/mean 1.00, and a dead node's 256 partitions rebuild
+in parallel from surviving replicas spread over all 95 other nodes.
 
 **Choice:** fixed partitions, $Q = 8{,}192$, `hash64(partition_key) mod Q`, placed by rule (one
-replica per AZ, one per rack). A power-of-two Q splits by doubling with no key moving to a third
-partition; node adds use the minimal-move `rebalance()`.
+replica per AZ, one per rack). Q splits by doubling with no key moving to a third partition, because
+$h \bmod 2Q$ is either $h \bmod Q$ or that plus $Q$ ($13 \bmod 4 = 1$ and $13 \bmod 8 = 5 = 1 + 4$),
+so each partition divides in two; node adds use the minimal-move `rebalance()`.
 
 **Hot keys** beat any placement. Detect with Space-Saving top-k per node
-([`partitioning/hotkeys.py`](../partitioning/hotkeys.py)); serve read-hot keys from a 1-second
+([`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp)); serve read-hot keys from a 1-second
 coordinator cache; write-hot keys need *client* salting (`key#0..7`, merge on read) because only
 the client knows the merge semantics.
 
@@ -292,15 +304,18 @@ the client knows the merge semantics.
 | Leader per partition, Raft/Multi-Paxos | Commit on majority | Linearizable per key; CAS natural | Unwritable during elections; leader hotspot | Invariants, metadata |
 | Chain replication | Head to tail, read at tail | Strong reads at high throughput | Stalls until an external master reconfigures | Object stores |
 
-**What quorums guarantee.** N = 3, W = 2, R = 2 overlap in $R + W - N = 1$ replica, so absent
-failures a read sees the latest *completed* write: the [`replication`](../replication/) check
-measured 0 misses of 300 with (2, 2) and 74 with (1, 1). It is still **not linearizable** (a
-write in flight is seen by one reader and missed by a later one; failed writes are not rolled
-back; sloppy quorums break the overlap).
+**What quorums guarantee.** N = 3, W = 2, R = 2 overlap in at least $R + W - N = 1$ replica (2 + 2
+picks among 3 replicas must repeat one), so absent failures a read sees the latest *completed*
+write: the [`replication`](../replication/) check measured 0 misses of 300 with (2, 2) and 74 with
+(1, 1). It is still **not linearizable**, that is, it does not always look as if every operation
+happened at one instant between its start and its end: a write that has reached only replica A is
+seen by a reader of A and B, then missed by a *later* reader of B and C. Failed writes are not
+rolled back, and sloppy quorums break the overlap.
 
-**Staleness as a number.** PBS (`leaderless.pbs_consistency`, 1 ms mean hops) measured `ONE`/`ONE`
-reads as 75% fresh at commit, 97.4% after 2 ms, 99.4% after 4 ms; heavy-tailed latency converges
-more slowly. Put that in the SLO and measure it with probe keys.
+**Staleness as a number.** PBS (`leaderless.pbs_consistency`, a simulation with random (exponential)
+hops of 1 ms on average) estimates `ONE`/`ONE` reads as 75% fresh at commit, 97.4% after 2 ms, 99.4%
+after 4 ms; heavy-tailed latency converges more slowly. Put that in the SLO and measure it with
+probe keys.
 
 **Choice:** leaderless by default (the requirement is "writable with an AZ down, no failover
 pauses"), `QUORUM`/`QUORUM`. Tables that opt into CAS run **Paxos per key** for conditional writes
@@ -313,12 +328,12 @@ through Paxos, or a plain write can slip between a CAS read and write.
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
 | LWW on timestamps | Highest timestamp wins | Simple, no siblings | Silently drops concurrent writes; skew drops *later* writes | Whole-object overwrite |
-| Vector clocks + siblings | Incomparable versions both kept | Never loses a write | Clients merge; vectors grow | Dynamo's cart |
+| Vector clocks + siblings | Incomparable versions both kept: [2, 0] and [1, 1] are each ahead in one place | Never loses a write | Clients merge; vectors grow | Dynamo's cart |
 | Dotted version vectors | Version vector plus a dot per sibling | Bounded siblings with many clients | Complexity | Riak 2.0+ |
 | CRDT values | Type-defined merge | Automatic convergence | Only counters, sets, maps, registers | Counters, sets |
 | Consensus per key | One order | No conflicts | Latency, election unavailability | CAS tables |
 
-**Numbers.** `lww_lost_writes` in [`replication/clocks.py`](../replication/clocks.py) counts writes
+**Numbers.** `lww_lost_writes` in [`replication/clocks.hpp`](../replication/clocks.hpp) counts writes
 LWW discards as skew grows; the module's negative control shows LWW with skewed clocks losing
 acknowledged writes. Dynamo truncated vector clocks past a threshold (the paper suggests 10),
 accepting rare false conflicts.
@@ -326,7 +341,7 @@ accepting rare false conflicts.
 **Choice: per table, chosen at creation.** Default LWW on **hybrid logical clocks** (causal on one
 node, within skew of physical time; reject timestamps more than a bound ahead). `merge=siblings`
 tables use dotted version vectors; `counter`/`set` tables use CRDTs from
-[`replication/crdt.py`](../replication/crdt.py). The platform cannot know whether a lost concurrent
+[`replication/crdt.hpp`](../replication/crdt.hpp). The platform cannot know whether a lost concurrent
 write is harmless; the data owner must decide.
 
 ### 6.4 Failures and repair
@@ -339,25 +354,30 @@ write is harmless; the data owner must decide.
 | Re-replication | 75 min/node | Lost disks | 4.5 TB streaming | Second failure during rebuild |
 
 **Detection.** A fixed heartbeat timeout either flaps on GC pauses or is slow on real deaths. Phi
-accrual computes $\varphi = -\log_{10} P(\text{a heartbeat this late})$ from each node's observed
-inter-arrival history; $\varphi = 8$ means one-in-$10^8$ lateness. Suspicion only reroutes; the
-control plane declares death and re-replicates after ~10 minutes, because rebuilding 4.5 TB for a
-node that reboots in 3 minutes wastes 75 minutes of network. Both detectors are built and measured
-in [`replication` section 14](../replication/README.md#14-failure-detection-and-membership-phi-accrual-and-swim)
-([`replication/membership.py`](../replication/membership.py)): on a GC-paused link a fixed 1,100 ms
+accrual asks how unlikely the current silence is: a chance of 1/10 scores 1, 1/100 scores 2, in
+general $\varphi = -\log_{10} P(\text{a heartbeat this late})$, with $P$ from a normal curve fitted
+to the node's recent gaps. So $\varphi = 8$ is a chance of 1 in $10^8$, if gaps really follow that
+curve; real pauses are far more common, which is why false suspicions remain below. Suspicion only
+reroutes; the control plane declares death and re-replicates after ~10 minutes, because rebuilding
+4.5 TB for a node that reboots in 3 minutes wastes 75 minutes of network. Both detectors are built
+and measured in
+[`replication` section 14](../replication/README.md#14-failure-detection-and-membership-phi-accrual-and-swim)
+([`replication/membership.hpp`](../replication/membership.hpp)): on a GC-paused link a fixed 1,100 ms
 timeout raises 361 false suspicions an hour against 17.9 for phi at threshold 8, and SWIM keeps
 detection load at 2 messages per member per period at any cluster size.
 
 **Merkle sizing** ([`replication`](../replication/) section 8): 50,000 keys, depth 14: 1 differing
-key costs 29 hashes and 8 keys shipped; at depth 10 with 3,000 differences it ships 93,926 keys,
-more than the naive 50,000. Size leaves to a handful of keys and repair often.
+key costs 29 hashes (the root plus two children on each of 14 levels, $1 + 2 \times 14$) and 8 keys
+shipped; at depth 10 with 3,000 differences it ships 93,926 keys, more than the naive 50,000: of the
+1,024 leaves only $(1 - 1/1024)^{3000} = 0.05$ hold no difference, and both sides send the other
+95%. Size leaves to a handful of keys and repair often.
 
 **Tombstones.** If a replica missed a delete and the others purge the tombstone before repair
 reaches it, repair copies the old value back: deleted data returns. Rule: **every partition's full
 repair completes within the grace period** (Cassandra's `gc_grace_seconds` defaults to 10 days). A
 7-day cycle over 8,192 partitions is $8{,}192 / 168 \approx 49$ partition repairs per hour. The
 engine-level twin (drop tombstones only at the bottom level) is the negative control in
-[`storage_engines/lsm.py`](../storage_engines/lsm.py) that resurrects 230 keys when broken.
+[`storage_engines/lsm.hpp`](../storage_engines/lsm.hpp) that resurrects 230 keys when broken.
 
 **Choice:** all four, with budgets: 3 h hint window, 7-day repair cycle, 10-day grace, and hint
 replay plus repair capped at a fixed share of disk and network so recovery cannot starve
@@ -373,7 +393,7 @@ production (the metastable recovery storm of [`reliability`](../reliability/) se
 | Bitcask | Log + in-RAM hash of all keys | 1 I/O per get | All keys in RAM; no scans | Small key spaces |
 | LSM + value log | Keys in LSM, values separate | Compaction rewrites only keys | Value-log GC; extra read | Values > few KB |
 
-**Numbers.** [`storage_engines/compare.py`](../storage_engines/compare.py) measures write amp, I/Os
+**Numbers.** [`storage_engines/compare.hpp`](../storage_engines/compare.hpp) measures write amp, I/Os
 per get and space amp on one workload. Bitcask is out: $3 \times 10^{11} / 96 \approx 3.1$ billion
 keys per node at 40–60 B of keydir each is 125–190 GB of the 256 GB RAM. The ~0.8 DWPD of
 section 2 leaves little headroom under a 1-DWPD drive, which argues for tiered compaction or value
@@ -438,11 +458,14 @@ engine for CAS tables behind the same API, made possible by the opaque context.
 | Probe: `ONE` read 10 ms after write sees it | ≥ 99.9% |
 | Oldest full repair per partition | < 7 days (hard limit 10) |
 
-Dashboards: per-node latency histograms (merge DDSketches, never average percentiles:
-[`observability/sketches.py`](../observability/sketches.py)); hints pending and oldest hint;
+Dashboards: per-node latency histograms (merge DDSketches, never average percentiles: with 99 fast
+nodes and one slow one the average p99 looks fine while 1 request in 100 always waits,
+[`observability/sketches.hpp`](../observability/sketches.hpp)); hints pending and oldest hint;
 read-repair rate (rising = some node is dropping writes); pending compaction and L0 files; disk fill
-and SSD wear; top-k partitions; per-tenant throttles. Alerts: multi-window burn rate (14.4x/1 h,
-6x/6 h, [`observability/slo.py`](../observability/slo.py)), repair age > 8 days, disk fill > 75%.
+and SSD wear; top-k partitions; per-tenant throttles. Alerts: multi-window burn rate (errors now ÷
+errors the SLO allows; 14.4x for 1 h spends $14.4/720 = 0.02$ of a 30-day budget, 6x for 6 h spends
+$36/720 = 0.05$, [`observability/slo.hpp`](../observability/slo.hpp)), repair age > 8 days, disk fill >
+75%.
 
 ---
 
@@ -668,12 +691,13 @@ reads; TTLs and archiving cold tables.
    Section 7's independent regional clusters with async replication have RPO = replication lag, so a
    write is now acknowledged only by a local quorum plus at least one replica in another region.
    Every write pays the RTT to the nearest other region: the p99 put < 20 ms target survives only
-   for regions within roughly 1,000 km of each other, and across oceans it becomes 70+ ms and the
-   SLO is restated. With N = 3 in each of three regions, storage triples from 300 TB to 900 TB and
-   cross-region transfer becomes a cost line: 200 MB/s of average write ingress sent to two remote
-   regions is ~1 PB a month. Local `QUORUM` reads can now miss a write acknowledged elsewhere, so
-   state that cross-region reads are eventual, or route read-your-writes to the writer's region
-   ([`replication`](../replication/) section 4).
+   for regions within roughly 1,000 km of each other (light in fibre covers ~200 km per ms, so that
+   is 10 ms there and back before detours and the disk write), and across oceans it becomes 70+ ms
+   and the SLO is restated. With N = 3 in each of three regions, storage triples from 300 TB to 900
+   TB and cross-region transfer becomes a cost line: 200 MB/s of average write ingress sent to two
+   remote regions is ~1 PB a month. Local `QUORUM` reads can now miss a write acknowledged
+   elsewhere, so state that cross-region reads are eventual, or route read-your-writes to the
+   writer's region ([`replication`](../replication/) section 4).
 
    </details>
 
@@ -708,7 +732,7 @@ reads; TTLs and archiving cold tables.
 - **Apache Cassandra:** Lakshman and Malik, "Cassandra: A Decentralized Structured Storage System",
   LADIS 2009 (built at Facebook for inbox search): Dynamo replication with a Bigtable data model;
   hinted handoff, repair, `gc_grace_seconds`, Paxos-based lightweight transactions.
-- **Riak (Basho):** Bitcask backend ([`storage_engines/log_kv.py`](../storage_engines/log_kv.py)),
+- **Riak (Basho):** Bitcask backend ([`storage_engines/log_kv.hpp`](../storage_engines/log_kv.hpp)),
   CRDT data types, dotted version vectors (Preguiça et al., "Dotted Version Vectors: Logical Clocks
   for Optimistic Replication", 2010).
 - **LinkedIn Voldemort:** Sumbaly et al., "Serving Large-scale Batch Computed Data with Project

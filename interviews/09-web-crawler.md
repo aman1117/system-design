@@ -2,7 +2,7 @@
 
 > **Asked at:** Google, Microsoft (Bing), Amazon, Meta, OpenAI-like labs (training data), Databricks · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`messaging`](../messaging/), [`probabilistic`](../probabilistic/) (Bloom, SimHash), [`blob_storage`](../blob_storage/), [`partitioning`](../partitioning/), [`reliability`](../reliability/) (rate limits, backoff), [`networking`](../networking/) (DNS), [`stream_processing`](../stream_processing/) (batch link analysis), [`storage_engines`](../storage_engines/)
-> **Prerequisite reading:** sections 3 and 10 of [`probabilistic/README.md`](../probabilistic/README.md) with [`probabilistic/bloom.py`](../probabilistic/bloom.py) and [`probabilistic/minhash.py`](../probabilistic/minhash.py); the small-file problem in [`blob_storage`](../blob_storage/); queues and partitioning by key in [`messaging`](../messaging/).
+> **Prerequisite reading:** sections 3 and 10 of [`probabilistic/README.md`](../probabilistic/README.md) with [`probabilistic/bloom.hpp`](../probabilistic/bloom.hpp) and [`probabilistic/minhash.hpp`](../probabilistic/minhash.hpp); the small-file problem in [`blob_storage`](../blob_storage/); queues and partitioning by key in [`messaging`](../messaging/).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -54,7 +54,7 @@ deep web behind forms and logins, image and video crawling.
 Assumptions (labelled; change them for your scenario): 10B pages refreshed on a 30-day average;
 average HTML page 100 KB uncompressed, ~25 KB after compression; ~50 outlinks per page;
 50B known URLs in total (most never fetched); mean fetch time 1 s including DNS, connect,
-TLS and transfer.
+TLS and transfer; a day has 86,400 s.
 
 **Fetch rate**
 
@@ -78,21 +78,23 @@ outage, not for traffic spikes.
 L = \lambda W = 6{,}000 \text{ pages/s} \times 1 \text{ s} = 6{,}000 \text{ connections in flight}
 ```
 
-A slow tail (timeouts at 30 s) can double that to ~12,000. An async fetcher holds ~2,000
-connections, so connections need only 6 machines; double that for catch-up after an outage
-(section 2's 1.5x capacity plus slack) and survive a zone loss ($6 \times 2 \times 1.5 = 18$):
-**~18 fetcher machines**. Parsing (~10 ms of CPU per page → 60 vCPU at 6,000 pages/s) runs on a
-separate, modest parser pool.
+($L$ = fetches in progress, $\lambda$ = fetches started per second, $W$ = seconds each one takes.) A
+slow tail (timeouts at 30 s) can double that to ~12,000. An async fetcher holds ~2,000 connections,
+so connections need only 6 machines; the 1.5x for catching up after an outage is already inside the
+6,000 pages/s. Take 2x slack for what this count ignores (TLS, decompression, uneven hosts) and
+survive a zone loss ($6 \times 2 \times 1.5 = 18$): **~18 fetcher machines**. Parsing (~10 ms of CPU
+per page → 60 vCPU at 6,000 pages/s) runs on a separate, modest parser pool.
 
 **Links and dedup checks**
 
 - $333\text{M} \times 50 = 16.7\text{B}$ discovered links/day $= 193{,}000$ URL-seen checks/s.
 - Exact set of 50B URLs as 8-byte fingerprints: 400 GB. Bloom filter at 1% false positives:
-  $9.6 \text{ bits} \times 5 \times 10^{10} = 480$ Gbit = **60 GB** (sizing from
-  [`probabilistic/bloom.py`](../probabilistic/bloom.py)).
-- 64-bit fingerprints at $n = 5 \times 10^{10}$: expected colliding pairs
-  $n^2/2^{65} = 2.5 \times 10^{21} / 3.7 \times 10^{19} \approx 68$. Harmless (68 lost URLs in
-  50B); use 96 bits if you want zero.
+  $-\ln 0.01 / (\ln 2)^2 = 9.6$ bits per URL, $9.6 \times 5 \times 10^{10} = 480$ Gbit = **60 GB**
+  (sizing from [`probabilistic/bloom.hpp`](../probabilistic/bloom.hpp)).
+- 64-bit fingerprints at $n = 5 \times 10^{10}$: about $n^2/2$ pairs, each equal with chance
+  $2^{-64}$, so the expected colliding pairs are
+  $n^2/2^{65} = 2.5 \times 10^{21} / 3.7 \times 10^{19} \approx 68$. Harmless (68 lost URLs in 50B);
+  use 96 bits if you want zero.
 
 **Politeness math** — the constraint that actually binds. The frontier (section 6.1) waits
 $\max(2 \text{ s},\ 10 \times t_{\text{fetch}})$ *after* a fetch completes, so one host's cycle is
@@ -102,7 +104,8 @@ that gap plus the fetch itself. At the 1 s mean fetch time:
 T_{\text{host}} = \max(2,\ 10 \times 1) + 1 = 11 \text{ s} \quad\Rightarrow\quad 3{,}860 \times 11 \approx 42{,}000 \text{ hosts in active rotation}
 ```
 
-(about 1,300 per frontier shard over 32 shards; a 2 s gap alone would suggest only 7,700, which
+(One host gives one page every 11 s, so 3,860 pages/s need 3,860 × 11 hosts taking turns:
+about 1,300 per frontier shard over 32 shards; a 2 s gap alone would suggest only 7,700, which
 is why ignoring the adaptive term under-sizes the frontier ~5x). And a single site with 100M
 pages, even allowed 10 requests/s, takes $10^{8} / 10 = 10^{7}$ s = **116 days** to crawl fully.
 
@@ -148,7 +151,7 @@ message CompleteRequest {
 ```
 
 - `Lease` returns due URLs with a deadline (the visibility timeout of
-  [`messaging/work_queue.py`](../messaging/work_queue.py)); an expired lease puts the URL back,
+  [`messaging/work_queue.hpp`](../messaging/work_queue.hpp)); an expired lease puts the URL back,
   so a crashed fetcher loses nothing.
 - `Complete` is idempotent by `lease_id` and updates the host's next-allowed time; `Enqueue`
   is idempotent by URL fingerprint.
@@ -191,13 +194,13 @@ compression. It is Bigtable's "webtable" layout.
 
 **Why partition by registered domain?** Politeness, robots.txt, DNS and budgets become
 single-shard decisions; the skew of enormous domains is capped by politeness itself. Shards are
-assigned by consistent hashing ([`partitioning/hashing.py`](../partitioning/hashing.py)), so a
+assigned by consistent hashing ([`partitioning/hashing.hpp`](../partitioning/hashing.hpp)), so a
 new shard moves ~1/N of the hosts.
 
 | Access pattern | Rate | Store | Note |
 |---|---|---|---|
 | URL seen? | 193k/s | Per-shard Bloom + batched merge with URL table | section 6.2 |
-| Next due URLs for a host | ~3,900/s leased | Frontier back queues | O(1) pop from a host heap |
+| Next due URLs for a host | ~3,900/s leased | Frontier back queues | O(log hosts) pop from a host heap: twice the hosts, one more step |
 | Robots/DNS for a host | per host per day | Host table, cached on fetchers | 24 h robots cache |
 | Append page | 3,900/s | Buffered WARC file, one PUT per GB | section 6.5 |
 | Exact / near-dup lookup | 3,900/s each | Content index / SimHash tables | section 6.3 |
@@ -232,7 +235,7 @@ storage, publish an event and complete the lease. Parsers extract links and text
 dedup marks duplicates; outlinks are normalized, trap-filtered and checked against the
 seen-set; new URLs go to the URL table and their host's shard. A scheduler re-enqueues known
 URLs whose `next_fetch` has arrived; a weekly batch computes link-based importance (the
-MapReduce machinery of [`stream_processing/mapreduce.py`](../stream_processing/mapreduce.py)).
+MapReduce machinery of [`stream_processing/mapreduce.hpp`](../stream_processing/mapreduce.hpp)).
 
 **Critical path: fetching one URL**
 
@@ -302,7 +305,7 @@ fetching, honour `rel=canonical` and redirects. Assume ~90% of extracted links a
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Exact set in RAM, sharded | 8-byte fingerprints in hash tables | Exact, fast | ~400 GB raw, ~800 GB at 50% load | Small crawls |
-| Bloom filter only | "Maybe seen" treated as seen | 60 GB for 50B URLs at 1%; O(1) | 1% of new URLs dropped, **the same URLs every time** | Breadth crawls tolerant of loss |
+| Bloom filter only | "Maybe seen" treated as seen | 60 GB for 50B URLs at 1%; the same few steps at any size | 1% of new URLs dropped, **the same URLs every time** | Breadth crawls tolerant of loss |
 | Bloom + random read to confirm | Check the URL table on "maybe" | Exact | ~90% of links are already known: ~170k random reads/s | Rarely |
 | Batched sort-merge against disk | Buffer fingerprints, sort, merge with a sorted file | Exact, sequential I/O only | Minutes of delay | Bulk path |
 | **Bloom fast path + batched merge** | "Definitely new" enqueued now; "maybe" goes to the batch | Exact, fresh for new URLs, no random I/O | Two paths to operate | Chosen |
@@ -330,35 +333,49 @@ Mirrors, syndicated articles and pages that differ only in an ad or a timestamp 
 space and fetch budget. Exact duplicates are a SHA-256 lookup in the content index; near
 duplicates need similarity.
 
-**SimHash** ([`probabilistic/minhash.py`](../probabilistic/minhash.py), `simhash`): one
+**SimHash** ([`probabilistic/minhash.hpp`](../probabilistic/minhash.hpp), `simhash`): one
 64-bit fingerprint per page; near-duplicates differ in few bits (Google used Hamming distance
-≤ 3; the module measures near-duplicates at most 7 bits apart, 97% within 3, and unrelated
-documents ~12.6 bits apart, not 32, because pages share common words, so keep the threshold
-tight). The problem is the lookup: "is any of 10B fingerprints within 3 bits of this one?"
+≤ 3). With plain word counts the module measures near-duplicates at most 7 bits apart, 97% within 3,
+but unrelated documents only ~12.6 bits apart. Two random 64-bit strings differ in half their bits,
+32; pages are closer because they share common words. So **weight every word by its rarity** (idf,
+the logarithm of all pages ÷ pages that contain the word): common words then barely vote, and
+unrelated pages move to ~31 bits. Freeze the rarity table together with the fingerprint version,
+because a new table changes every fingerprint. The problem is the lookup: "is any of 10B
+fingerprints within 3 bits of this one?"
 
 **Pigeonhole tables.** Split the 64 bits into blocks; if two fingerprints differ in at most 3
 bits, those bits touch at most 3 blocks, so the remaining blocks are identical. Keep copies of
 the fingerprint table sorted by different block combinations and probe each for an exact
 match on its key:
 
-| Option | How it works | Memory for $N = 10^{10}$ | Work per page | When |
+| Option | How it works | Memory for $N = 10^{10}$ | Work per page (evenly spread keys) | When |
 |---|---|---|---|---|
 | **4 blocks of 16 bits, 4 tables** | ≥ 1 block identical; key = that block | $4 \times 80 = 320$ GB | $4 \times N/2^{16} \approx 610\text{k}$ candidates, a 4.9 MB sequential scan | RAM-bound budgets |
-| 6 blocks, any 3 as key, 20 tables | ≥ 3 blocks identical; $\binom{6}{3} = 20$ tables keyed by ~32 bits | $20 \times 80 = 1.6$ TB | $20 \times N/2^{32} \approx 47$ candidates | Latency-bound, RAM is cheap |
+| 6 blocks, any 3 as key, 20 tables | ≥ 3 blocks identical; $\binom{6}{3} = 20$ ways to choose 3 blocks of 6, so 20 tables keyed by ~32 bits | $20 \times 80 = 1.6$ TB | $20 \times N/2^{32} \approx 47$ candidates | Latency-bound, RAM is cheap |
 | Offline batch | Nightly job groups pages by block keys | No serving RAM | Hours of delay | Index-time dedup only |
 
+**The sizing needs the rarity weights.** A 16-bit key has 65,536 values, so $N/2^{16} = 152{,}000$
+entries share yours only if unrelated fingerprints look like random bits. With plain counts, 12.6 of
+64 bits differ, a chance of 0.2 per bit, so two unrelated pages agree on a whole block with chance
+$0.8^{16} = 0.03$: every probe would scan 300 M entries. The price of the weights is a tighter net: 3
+bits then mean that only about 1% of a page's weight changed ($64 \arccos(0.99) / \pi = 2.9$ bits, the
+angle rule of [`probabilistic`](../probabilistic/) section 10). Even weighted keys are not perfectly
+even, so measure the fullest block before you buy RAM.
+
 **Choice: the 4-table layout**, one 80 GB table per 128 GB machine. Each probe scans
-$152{,}000 \times 8 \text{ B} \approx 1.2 \text{ MB}$ of contiguous memory; at 3,860 pages/s
-that is ~4.7 GB/s per machine, well within memory bandwidth, for ~\$2,900/month instead of
-~\$14,600 for the 20 machines that 1.6 TB of tables needs. Sequential scans are cheap; RAM is
-not. Manku et al. (WWW 2007) analyse this tables-versus-probes trade-off. A near-duplicate is
+$152{,}000 \times 8 \text{ B} \approx 1.2 \text{ MB}$ of contiguous memory; at 3,860 pages/s that is
+~4.7 GB/s per machine, well within memory bandwidth even if skew triples it, for ~\$2,900/month
+instead of ~\$14,600 for the 20 machines that 1.6 TB of tables needs. Sequential scans are cheap;
+RAM is not. Manku et al. (WWW 2007) analyse this tables-versus-probes trade-off. A near-duplicate is
 stored but marked `duplicate_of`, not indexed separately, and its outlinks get lower priority.
 
 ### 6.4 Recrawl policy: freshness is a budget allocation problem
 
-You can afford ~333M fetches/day for 10B pages. Model each page as changing as a Poisson
-process with rate $\lambda$; revisiting every $I$ days, the time-averaged probability that your
-copy is fresh is
+You can afford ~333M fetches/day for 10B pages. Take a page that changes at random, once a day on
+average, and visit it once a day: right after the visit your copy is surely fresh, a day later only
+with chance $e^{-1} = 0.37$, and averaged over the day with 0.63. In general, with $\lambda$ changes
+per day (a Poisson process) the copy is still fresh after $t$ days with chance $e^{-\lambda t}$;
+averaging that over the $I$ days between two visits gives
 
 ```math
 F(\lambda, I) = \frac{1 - e^{-\lambda I}}{\lambda I} \qquad \lambda = 1/\text{day}: I = 1 \Rightarrow 0.63,\ I = 7 \Rightarrow 0.14 \qquad \lambda = 1/30\text{ days}, I = 7 \Rightarrow 0.89
@@ -372,7 +389,7 @@ $\lambda_2 = 1$/day, budget 10 visits/day:
 |---|---|---|---|---|
 | Proportional to change rate | 9, 1 | 0.632 | 0.632 | **0.632** |
 | Uniform | 5, 5 | 0.464 | 0.906 | **0.685** |
-| Best split | 7, 3 | 0.563 | 0.850 | **0.707** |
+| Best split (6, 4 gives 0.701 and 8, 2 gives 0.694) | 7, 3 | 0.563 | 0.850 | **0.707** |
 
 Chasing a page that changes 9 times a day buys little; the same visits keep a slower page
 almost always fresh. The optimum gives very fast-changing pages *fewer* visits than their
@@ -382,14 +399,15 @@ change rate suggests.
 |---|---|---|---|---|
 | Fixed interval | Every page every T days | Simple | Wastes visits on static pages, misses news | Archives |
 | Proportional to change rate | Visit as often as it changes | Intuitive | Provably worse average freshness | Avoid |
-| **Importance-weighted optimal allocation** | Maximize $\sum_i w_i F(\lambda_i, I_i)$ under the budget | Best freshness where it matters | Needs $\lambda$ estimates and weights | Search engines |
+| **Importance-weighted optimal allocation** | Maximize $\sum_i w_i F(\lambda_i, I_i)$ while $\sum_i 1/I_i$ stays within the visits per day you can afford; at the optimum one more visit gains equally much on every page | Best freshness where it matters | Needs $\lambda$ estimates and weights | Search engines |
 | Push-based | Sitemaps `lastmod`, change pings, feeds | No wasted fetches | Only cooperating sites | Always, as an input |
 
-**Choice:** estimate $\lambda_i$ per URL from its fetch history (changes observed over
-visits, with a prior per host and page type), weight by importance (link-based score and
-traffic), and set `next_fetch` from the optimal interval. **Make each visit cheap:**
-`If-None-Match`/`If-Modified-Since` turn an unchanged page into a ~300-byte 304; sitemaps and
-change-notification protocols (IndexNow, 2021) turn polling into push for sites that opt in.
+**Choice:** estimate $\lambda_i$ per URL from its fetch history as (changes seen plus $a$) ÷ (days
+watched plus $b$), where $a$ and $b$ encode the typical rate of its host and page type (several
+changes between two visits look like one, so fast pages are underestimated), weight by importance
+(link-based score and traffic), and set `next_fetch` from the optimal interval. **Make each visit
+cheap:** `If-None-Match`/`If-Modified-Since` turn an unchanged page into a ~300-byte 304; sitemaps
+and change-notification protocols (IndexNow, 2021) turn polling into push for sites that opt in.
 
 ### 6.5 Storing pages: the small-object trap
 
@@ -407,7 +425,7 @@ from the unit of storage.
 
 Each fetcher writes its own WARC file, compresses each record separately (zstd, so one record
 can be range-read) and uploads with a checksum
-([`blob_storage/object_store.py`](../blob_storage/object_store.py)). Only after the upload
+([`blob_storage/object_store.hpp`](../blob_storage/object_store.hpp)). Only after the upload
 succeeds does it publish events and complete leases, so no event points to missing bytes.
 Exact duplicates store a pointer; versions older than 30 days move to an infrequent-access tier.
 
@@ -430,7 +448,7 @@ reassigns them; no two shards ever fetch the same host, so there is nothing to r
 |---|---|---|---|
 | Fetcher crash | Lease deadlines expire | URLs return to host queues; refetch is idempotent | Minutes of delay for those URLs |
 | Frontier shard loss | Health checks | Queue files on replicated disks or rebuilt from the URL table (`next_fetch <= now`); host state reloaded | Its hosts pause minutes |
-| Host returns 5xx / timeouts | Per-host error rate | Exponential backoff per host with jitter ([`reliability/resilience.py`](../reliability/resilience.py)); circuit-breaker the host for hours | That host's freshness only |
+| Host returns 5xx / timeouts | Per-host error rate | Exponential backoff per host with jitter ([`reliability/resilience.hpp`](../reliability/resilience.hpp)); circuit-breaker the host for hours | That host's freshness only |
 | robots.txt returns 5xx (or 404) | Fetch status | 5xx: treat the host as fully disallowed and retry later; 404: everything allowed (RFC 9309) | Host paused / none |
 | Sites start returning 429/403 | Per-host and global rates | Increase delays automatically; alert humans when many hosts block you | Coverage drops |
 | Parser crashes on a page | Consumer errors | Retry once, then dead-letter topic with the blob_ref ([`messaging`](../messaging/)) | One page |
@@ -551,9 +569,10 @@ estimates, push notifications.
 4. **How do you detect near-duplicate pages at 10B scale?**
    <details><summary>Answer</summary>
 
-   64-bit SimHash per page, near duplicates within Hamming distance 3, found with pigeonhole
-   tables: 4 tables sorted by each 16-bit block (320 GB, scan ~152k entries per table) or 20
-   tables keyed by ~32 bits (1.6 TB, ~47 candidates). Exact duplicates are a SHA-256 lookup.
+   64-bit SimHash per page over rarity-weighted words (plain counts leave unrelated pages only ~12.6
+   bits apart and overload the tables), near duplicates within Hamming distance 3, found with
+   pigeonhole tables: 4 tables sorted by each 16-bit block (320 GB, scan ~152k entries per table) or
+   20 tables keyed by ~32 bits (1.6 TB, ~47 candidates). Exact duplicates are a SHA-256 lookup.
 
    </details>
 
@@ -683,7 +702,7 @@ estimates, push notifications.
   2004):** consistent hashing to assign hosts to crawler agents.
 - **Manku, Jain and Das Sarma, *Detecting Near-Duplicates for Web Crawling* (WWW 2007);
   Broder, *On the resemblance and containment of documents* (1997):** SimHash tables and
-  MinHash, built in [`probabilistic/minhash.py`](../probabilistic/minhash.py).
+  MinHash, built in [`probabilistic/minhash.hpp`](../probabilistic/minhash.hpp).
 - **Cho and Garcia-Molina, *Synchronizing a Database to Improve Freshness* (SIGMOD 2000);
   *Effective Page Refresh Policies for Web Crawlers* (ACM TODS 2003):** the freshness model of
   section 6.4.

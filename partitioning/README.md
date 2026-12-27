@@ -1652,8 +1652,8 @@ Answer each one out loud in under two minutes, then open the answer.
     uniqueness check; 122 random bits give $9.4 \times 10^{-14}$ even at $10^{12}$.
 
     **Follow-up:** How many random bits for a one-in-a-billion chance of any collision among
-    $10^{12}$ IDs? — $p \approx n^2/2^{b+1}$, so $2^{b+1} = 10^{24}/10^{-9} = 10^{33}$ and $b
-    \approx 109$ bits; UUIDv4's 122 random bits are enough, 64 are far from it.
+    $10^{12}$ IDs? — $p \approx n^2/2^{b+1}$, so $2^{b+1} = 10^{24}/10^{-9} = 10^{33}$ and
+    $b \approx 109$ bits; UUIDv4's 122 random bits are enough, 64 are far from it.
 
     </details>
 

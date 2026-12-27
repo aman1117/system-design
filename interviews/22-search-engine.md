@@ -2,7 +2,7 @@
 
 > **Asked at:** Google, Meta, X/Twitter, LinkedIn, Microsoft (Bing), Amazon, Databricks, Elastic · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`search_geo`](../search_geo/) (inverted index, BM25, WAND, segments, scatter-gather), [`partitioning`](../partitioning/), [`stream_processing`](../stream_processing/), [`messaging`](../messaging/), [`caching`](../caching/), [`probabilistic`](../probabilistic/) (SimHash), [`reliability`](../reliability/) (hedging, deadlines)
-> **Prerequisite reading:** sections 3–8 of [`search_geo/README.md`](../search_geo/README.md) with [`search_geo/inverted_index.py`](../search_geo/inverted_index.py) and [`search_geo/distributed_search.py`](../search_geo/distributed_search.py); the inverted-index job in [`stream_processing/mapreduce.py`](../stream_processing/mapreduce.py); the fan-out tail in [`estimation`](../estimation/).
+> **Prerequisite reading:** sections 3–8 of [`search_geo/README.md`](../search_geo/README.md) with [`search_geo/inverted_index.hpp`](../search_geo/inverted_index.hpp) and [`search_geo/distributed_search.hpp`](../search_geo/distributed_search.hpp); the inverted-index job in [`stream_processing/mapreduce.hpp`](../stream_processing/mapreduce.hpp); the fan-out tail in [`estimation`](../estimation/).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -48,6 +48,10 @@ queries with date ranges.
 | Availability | 99.95% | Degrade to partial results, not errors |
 | Consistency | Eventual; results may miss the last seconds of posts | Search is a derived view |
 
+**Reading the targets:** p50 < 100 ms, p99 < 300 ms means that half of the queries take less than
+100 ms and 99 of every 100 less than 300 ms. 99.95% availability allows about 22 minutes of failure
+in 30 days.
+
 **Out of scope:** the post store itself, timelines ([05-news-feed.md](05-news-feed.md)),
 typeahead ([08-typeahead.md](08-typeahead.md)), ads ranking.
 
@@ -75,7 +79,7 @@ language, flags, engagement counters) ≈ **~200 B**.
 ```
 
 **Archive.** Sealed segments are recompressed with delta + bit packing (the 3.4–4.4x of
-[`search_geo/inverted_index.py`](../search_geo/inverted_index.py)): ~60 B per post.
+[`search_geo/inverted_index.hpp`](../search_geo/inverted_index.hpp)): ~60 B per post.
 $10^{12} \times 60 \text{ B} = 60$ TB per replica; at ~1.1 TB usable per ~1.9 TB NVMe node (headroom for merges and reloads),
 **~55 nodes per replica**.
 
@@ -119,7 +123,7 @@ Authorization: Bearer <token>
 ```
 
 - **Cursor = `max_id`** for Latest: post ids are time-ordered (Snowflake,
-  [`partitioning/ids.py`](../partitioning/ids.py)), so "the next page" is "older than this id",
+  [`partitioning/ids.hpp`](../partitioning/ids.hpp)), so "the next page" is "older than this id",
   stable under concurrent inserts. For Top, the cursor encodes `(score, post_id)` of the last
   result plus a ranking snapshot id. No offsets: page 50 would make every shard return 1,000
   hits (the `from + size` problem, [`search_geo`](../search_geo/) section 7).
@@ -170,7 +174,7 @@ shard returns only its top k (section 6.1).
 
 | Access pattern | Rate (peak) | Structure | Cost |
 |---|---|---|---|
-| Latest query | ~70% of 16.8k/s | RT segments, newest first, stop at k | Proportional to k / selectivity |
+| Latest query | ~70% of 16.8k/s | RT segments, newest first, stop at k | Proportional to k / s (s = share of posts that match) |
 | Top query | ~30% | RT segments with WAND, then rankers | A few % of matches scored |
 | Archive query | ~2% (date ranges, deep pages) | Archive tier, time-pruned | One time slice at a time |
 | New post | 29k/s | Append to one shard's active segment | O(tokens) |
@@ -209,7 +213,7 @@ bodies and the visibility filter drops anything deleted, blocked or withheld for
 **Ingest path.** Ingesters tokenize, detect language, score spam, and send each post to its
 shard, where a single writer appends it to the active in-memory segment. Every day, sealed
 real-time data is rebuilt into compact archive segments by a batch job (the inverted-index job
-of [`stream_processing/mapreduce.py`](../stream_processing/mapreduce.py) at scale), uploaded to
+of [`stream_processing/mapreduce.hpp`](../stream_processing/mapreduce.hpp) at scale), uploaded to
 object storage and loaded by the archive tier; then the real-time tier drops days older than 7.
 
 ```mermaid
@@ -224,7 +228,7 @@ sequenceDiagram
     F->>F: parse, rewrite, results cache miss
     F->>B: plan, deadline 250 ms
     B->>S: ShardQuery k=50, deadline 120 ms
-    Note over B,S: hedge to a second replica if no reply by the 95th percentile
+    Note over B,S: hedge to a second replica if no reply after 20 ms, about the p99 of one shard
     S-->>B: 16 x 50 hits with cheap scores and features
     B->>R: light ranker on 800, heavy ranker on top 100
     R-->>B: top 40
@@ -261,7 +265,7 @@ sequenceDiagram
 | **Time-tiered** on top of doc partitioning | Recent posts in RAM tier, older in SSD tier, archive sliced by time | Latest queries skip old data; old data stored cheaply | A planner and two tier operations | Social search |
 | Partition by author | `from:` queries hit one shard | Cheap author search | Everything else fans out; celebrity skew | A secondary index for `from:` |
 
-`term_partition_cost` in [`search_geo/distributed_search.py`](../search_geo/distributed_search.py)
+`term_partition_cost` in [`search_geo/distributed_search.hpp`](../search_geo/distributed_search.hpp)
 shows the AND problem: a 3-term query on 8,000 documents already ships ~1 KB of postings, and it
 grows with the corpus; a doc-partitioned shard ships ten hits. During an event every query
 contains the same hashtag, so term partitioning would put the hottest posting list on one
@@ -273,10 +277,11 @@ partitioning by time would create). Time enters one level up: tiers and segments
 ranges, so the planner prunes whole tiers and segments by date.
 
 **Why only k per shard is enough:** a post in the global top k is beaten by at most k−1 posts
-anywhere, so by at most k−1 on its own shard: it is in its shard's top k
-(`merge_top_k`). **Global statistics:** with hash routing and tens of millions of posts per
-shard, local IDF converges; the module's measurement (0/200 identical top-10 lists with local
-stats on 1,000-doc shards) is the small-shard warning, not a problem at this size.
+anywhere, so by at most k−1 on its own shard: it is in its shard's top k (`merge_top_k`). **Global
+statistics:** with hash routing and tens of millions of posts per shard, local IDF converges. (IDF
+says how rare a word is. Among tens of millions of randomly placed posts its share is almost the
+same on every shard.) The module's measurement (0/200 identical top-10 lists with local stats on
+1,000-doc shards) is the small-shard warning, not a problem at this size.
 
 ### 6.2 Real-time indexing: searchable in about a second
 
@@ -286,16 +291,16 @@ stats on 1,000-doc shards) is the small-shard warning, not a problem at this siz
 | **Single-writer, append-only in-memory segments** | One writer thread per shard appends postings; readers scan up to a published max doc id | Visible immediately, no locks, no merges until sealing | Custom code; RAM only; durability comes from Kafka replay | Twitter-scale firehose (Earlybird) |
 | Micro-batch rebuild | Rebuild small index every N seconds | Simple | Seconds-to-minutes staleness, rebuild cost | Low-freshness corpora |
 
-**Choice: single-writer append-only segments**, the Earlybird approach. Doc ids within a
-segment increase with arrival time, and postings are appended at the tail, so a reader that
-walks **from the tail backwards** sees the newest posts first. The writer fills postings and
-forward fields, then publishes the new max doc id with a memory barrier; readers never look
-beyond it, so no locking is needed. Freshness budget: Kafka ~0.1 s + ingester batching
-≤ 0.5 s + append ≈ **1–2 s typical**, well inside the 10 s p99.
+**Choice: single-writer append-only segments**, the Earlybird approach. Doc ids within a segment
+increase with arrival time, and postings are appended at the tail, so a reader that walks **from the
+tail backwards** sees the newest posts first. The writer fills postings and forward fields, then
+publishes the new max doc id with a memory barrier; readers never look beyond it, so no locking is
+needed. Freshness budget: Kafka ~0.1 s + ingester batching ≤ 0.5 s + append ≈ 0.6 s when nothing
+waits, and **1–2 s typical** with some queueing, well inside the 10 s p99.
 
 **Durability without fsync:** the shard is a cache of the Kafka log. On restart a replica
 loads the latest segment snapshot from its peers or object storage and replays Kafka from the
-snapshot's offset ([`stream_processing/checkpoint.py`](../stream_processing/checkpoint.py)
+snapshot's offset ([`stream_processing/checkpoint.hpp`](../stream_processing/checkpoint.hpp)
 shows the snapshot + replay pattern). Because indexing is idempotent by `(post_id, version)`,
 replaying an overlap is harmless.
 
@@ -306,12 +311,13 @@ re-encoded with delta + bit packing, block-max scores computed): the
 ### 6.3 Query execution: early termination and the fan-out tail
 
 **Latest queries terminate early.** Postings are newest-first, so a shard walks backwards in time
-until it has k matches older than the cursor. For a query matching 1% of posts and k = 20, the
-shard covers only the newest ~2,000 posts' worth of time (about a second of one shard's peak
-ingest): a single-term query reads exactly 20 postings, an AND reads each term's postings inside
-that window. A query for `the` (stop words are kept for phrases) stops after ~20 postings. Cost is
-proportional to $k / \text{selectivity}$, independent of index size; the expensive Latest queries
-are the rare-match ones, which may scan back days and touch the archive.
+until it has k matches older than the cursor. For a query matching 1% of posts and k = 20, the shard
+covers only the newest ~2,000 posts' worth of time (about a second of one shard's peak ingest): a
+single-term query reads exactly 20 postings, an AND reads each term's postings inside that window. A
+query for `the` (stop words are kept for phrases) stops after ~20 postings. Cost is proportional to
+$k/s$, where $s$ is the share of posts that match (here $20/0.01 = 2{,}000$ posts), independent of
+index size; the expensive Latest queries are the rare-match ones, which may scan back days and touch
+the archive.
 
 **Top queries skip with WAND.** Each term's (or each block's) maximum score contribution lets
 the shard skip documents that cannot enter the current top k. The module's `top_k_wand` fully
@@ -319,7 +325,8 @@ scored only **13.4%** of 341,553 matching documents on two-term queries; block-m
 128-posting block bounds) skips more. Do not compute exact total hit counts: they force a full
 traversal (the reason Elasticsearch defaults `track_total_hits` to 10,000).
 
-**The tail.** A query is as slow as its slowest shard:
+**The tail.** A query is as slow as its slowest shard. If each shard is slow with chance $p$, and
+independently of the others, all $S$ shards are fast with chance $(1-p)^S$:
 
 ```math
 P(\text{slow}) = 1 - (1 - p)^{S} \qquad p = 1\%,\ S = 16:\ 1 - 0.99^{16} \approx 15\%
@@ -328,17 +335,18 @@ P(\text{slow}) = 1 - (1 - p)^{S} \qquad p = 1\%,\ S = 16:\ 1 - 0.99^{16} \approx
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
 | Wait for all shards | Plain scatter-gather | Complete results | p99 = worst shard (~156 ms simulated at 16 shards) | Batch |
-| **Hedged requests** | Re-send to another replica after a delay near the shard's p95 (20 ms in the simulation) | p99 156 → 35 ms in `simulate_fanout` for ~1.3% extra requests | Extra load, needs idempotent reads | Default |
+| **Hedged requests** | Re-send to another replica after 20 ms, about the shard's p99 (p98.7 in the simulation) | p99 156 → 35 ms in `simulate_fanout` for ~1.3% extra requests | Extra load, needs idempotent reads | Default |
 | **Deadline + partial results** | Answer without shards that miss the deadline; flag `partial` | Bounded latency | Slightly incomplete | Latest during incidents |
 | Fewer, bigger shards | Reduce S | Lower fan-out probability | Longer per-shard work, slower recovery | Tune once |
 | **Results cache** | Cache top results per normalized query, 10–60 s TTL | Skips the fan-out entirely | Staleness; viewer filters after cache | Event spikes (Zipf queries) |
 
-**Choice: all three bold rows.** Hedging after the per-shard p95 (numbers from
-[`search_geo/distributed_search.py`](../search_geo/distributed_search.py) `simulate_fanout`;
-"The Tail at Scale" technique), a 120 ms shard deadline inside a 250 ms query budget, and a
-results cache whose entries are **viewer-independent** (blocks, mutes and country filters are
-applied after the cache, so one entry serves everyone). Request coalescing in the cache
-([`caching/stampede.py`](../caching/stampede.py)) stops a trending query from stampeding all
+**Choice: all three bold rows.** Hedging after 20 ms (numbers from
+[`search_geo/distributed_search.hpp`](../search_geo/distributed_search.hpp) `simulate_fanout`; "The
+Tail at Scale" technique), a 120 ms shard deadline inside a 250 ms query budget, and a results cache
+whose entries are **viewer-independent** (blocks, mutes and country filters are applied after the
+cache, so one entry serves everyone). Hedging earlier, at the shard's p95 of 15.5 ms, would re-send
+the 5% of calls that are slower and improve the p99 only from 35 to 31 ms. Request coalescing in the
+cache ([`caching/stampede.hpp`](../caching/stampede.hpp)) stops a trending query from stampeding all
 shards when its entry expires.
 
 **The cache must not break the freshness and deletion SLOs.** A 60 s TTL on a Latest page would
@@ -352,9 +360,10 @@ entries can keep 30–60 s TTLs because their ranking moves slowly.
 
 ### 6.4 Ranking for Top
 
-Short posts break BM25's assumptions: term frequency is almost always 1 and length
-normalization is noise, so textual relevance mostly says "matches or not". What separates
-results is engagement, recency, author quality and the viewer's network.
+BM25 adds up, for each query word, how rare the word is times how often it appears in the text (with
+less credit for each repeat and in long texts). Short posts break its assumptions: term frequency is
+almost always 1 and length normalization is noise, so textual relevance mostly says "matches or
+not". What separates results is engagement, recency, author quality and the viewer's network.
 
 | Option | How it works | Pros | Cons | When |
 |---|---|---|---|---|
@@ -363,22 +372,22 @@ results is engagement, recency, author quality and the viewer's network.
 | **Multi-stage learned ranking** | Cheap score per shard → light model on ~800 → heavy model on ~100 | Best quality per CPU | Features to serve, training pipeline | Default at scale |
 | Embedding retrieval + fusion | ANN over post embeddings alongside lexical retrieval | Semantic matches | Separate ANN index, freshness | Later addition |
 
-**Choice: multi-stage.** Each shard returns its top 50 by a cheap score
-(BM25 × $2^{-\text{age}/6\text{h}}$ × log engagement); the blender has $16 \times 50 = 800$
-candidates; a gradient-boosted light ranker (~2 µs per candidate → 1.6 ms per query) keeps 100;
-a neural heavy ranker (~50 µs each → 5 ms) orders them. At 16,800 queries/s × 30% Top:
-$5{,}040 \times 6.6 \text{ ms} \approx 33$ vCPU-seconds per second of model math. **Sizing the
-fleet from that number:** assume feature assembly and RPC (de)serialization roughly double it
-(~66 vCPU busy at peak); keep each node ≤ 70% busy even after losing one of three zones, so the
-heavy ranker's queueing tail stays small:
-$66 / 0.7 \times 3/2 \approx 141$ vCPU → **9 nodes of 16 vCPU** (3 per zone; ~46% busy normally,
-~69% with a zone down). The ranker fleet is small next to the shards; it grows ~1.7x (all 28,000
-queries/s instead of the 16,800 cache misses) if Top is personalized and cache hits must be
-reranked too (Variant 4).
-Features that change quickly (engagement counts) come from the shards' forward arrays, which
-a stream of `Engagement` events overwrites in place; slow features (author reputation) come
-from a feature store snapshot. Ranking changes ship behind offline metrics (NDCG on labelled
-queries) and A/B tests, like any launch.
+**Choice: multi-stage.** Each shard returns its top 50 by a cheap score (BM25 ×
+$2^{-\text{age}/6\text{h}}$ × log engagement); the blender has $16 \times 50 = 800$ candidates; a
+gradient-boosted light ranker (~2 µs per candidate → 1.6 ms per query) keeps 100; a neural heavy
+ranker (~50 µs each → 5 ms) orders them. In the cheap score, the factor $2^{-\text{age}/6\text{h}}$
+halves every 6 hours: 1, then 1/2, then 1/16 after a day. At 16,800 queries/s × 30% Top:
+$5{,}040 \times 6.6 \text{ ms} \approx 33$ vCPUs are busy all the time with model math. **Sizing the
+fleet from that number:** assume feature assembly and RPC (de)serialization roughly double it (~66
+vCPU busy at peak); keep each node ≤ 70% busy even after losing one of three zones, so the heavy
+ranker's queueing tail stays small: $66 / 0.7 \times 3/2 \approx 141$ vCPU → **9 nodes of 16 vCPU**
+(3 per zone; ~46% busy normally, ~69% with a zone down). The ranker fleet is small next to the
+shards; it grows ~1.7x (all 28,000 queries/s instead of the 16,800 cache misses) if Top is
+personalized and cache hits must be reranked too (Variant 4). Features that change quickly
+(engagement counts) come from the shards' forward arrays, which a stream of `Engagement` events
+overwrites in place; slow features (author reputation) come from a feature store snapshot. Ranking
+changes ship behind offline metrics (NDCG on labelled queries: 1 is a perfect order, and a good
+result counts less the lower it stands) and A/B tests, like any launch.
 
 ### 6.5 Deletes, suspensions and visibility
 
@@ -406,7 +415,7 @@ Measure deletion latency end to end with a canary post deleted every minute.
 | 10x posts | RAM tier 7 TB | 3-day RAM tier + SSD "warm" tier for days 4–30; more shards |
 | 10x queries | Real-time replicas | Results cache, more replicas (stateless to add: copy segments), cost-based rejection of expensive queries |
 | Live mega-event | One query shape everywhere | Results cache with coalescing; precomputed event pages |
-| Semantic search | Lexical recall gaps | Add an ANN tier over embeddings; fuse with reciprocal rank fusion |
+| Semantic search | Lexical recall gaps | Add an ANN tier over embeddings; fuse with reciprocal rank fusion (each list gives a post 1/(60 + its rank); add them up) |
 | Multi-region | Cross-region latency | Each region holds full replicas of both tiers, fed by mirrored Kafka; freshness + one cross-region hop |
 
 **Web search instead of posts.** The corpus comes from a crawler
@@ -436,7 +445,7 @@ Barroso, Dean and Hölzle's 2003 paper.
 - **Visibility is the core security property:** protected accounts' posts never enter the
   public index; blocks, mutes and country withholding are applied per viewer after caching.
 - **Spam and manipulation:** spam scores at ingest, near-duplicate collapse with SimHash
-  ([`probabilistic/minhash.py`](../probabilistic/minhash.py)) so a copy-paste campaign cannot
+  ([`probabilistic/minhash.hpp`](../probabilistic/minhash.hpp)) so a copy-paste campaign cannot
   fill a page, author quality in ranking.
 - **Expensive queries as DoS:** cap terms, disallow leading wildcards and regex, charge quota
   by cost. **Scraping:** quotas, result caps, signed short-lived cursors.
@@ -449,7 +458,7 @@ Barroso, Dean and Hölzle's 2003 paper.
 |---|---|
 | Indexing latency (canary post every 10 s until searchable) | p99 < 10 s; page at 30 s |
 | Deletion latency (canary delete until gone) | p99 < 60 s |
-| Query latency p50/p99 by mode and tier | 100 / 300 ms; burn-rate alerts |
+| Query latency p50/p99 by mode and tier | 100 / 300 ms; burn-rate alerts (error rate ÷ allowed error rate) |
 | Partial-result rate, hedge rate | < 1% / ~1–2% |
 | Per-shard p99 and GC pauses | Outlier shard alerts |
 | Zero-result rate, CTR, NDCG on a labelled set | Quality dashboards and launch gates |
@@ -645,13 +654,13 @@ replica plus rebuild-from-object-storage for rarely queried old slices).
 
    <details><summary>What changes</summary>
 
-   Archive queries were ~2% and cost bounded by $k / \text{selectivity}$; exact totals were refused
-   because they force a full traversal (6.3). Now the archive's 55 nodes per replica, sized for
-   storage, become query-bound: a full-range count traverses every matching posting in every time
-   slice, with no early termination and no WAND. The decision that flips is the interaction model:
-   counts come from pre-aggregated (term, day) → count tables built by the daily archive job, so a
-   10-year count is a sum of ~3,650 rows per term, while full result sets become asynchronous export
-   jobs over time slices with quotas, not 300 ms interactive queries
+   Archive queries were ~2% and cost bounded by $k/s$; exact totals were refused because they force
+   a full traversal (6.3). Now the archive's 55 nodes per replica, sized for storage, become
+   query-bound: a full-range count traverses every matching posting in every time slice, with no
+   early termination and no WAND. The decision that flips is the interaction model: counts come from
+   pre-aggregated (term, day) → count tables built by the daily archive job, so a 10-year count is a
+   sum of ~3,650 rows per term, while full result sets become asynchronous export jobs over time
+   slices with quotas, not 300 ms interactive queries
    ([`stream_processing`](../stream_processing/)). Boolean combinations cannot be summed from
    per-term counts, so either restrict exact counts to single terms and phrases or run them as batch
    jobs, and say which in the API.
@@ -692,7 +701,7 @@ replica plus rebuild-from-object-storage for rarely queried old slices).
 - **Dean and Barroso, *The Tail at Scale* (CACM 2013):** hedged and tied requests for fan-out.
 - **Broder et al., *Efficient Query Evaluation using a Two-Level Retrieval Process* (CIKM
   2003)** and **Ding and Suel, *Faster Top-k Document Retrieval Using Block-Max Indexes*
-  (SIGIR 2011):** WAND and block-max WAND, built in [`search_geo/inverted_index.py`](../search_geo/inverted_index.py).
+  (SIGIR 2011):** WAND and block-max WAND, built in [`search_geo/inverted_index.hpp`](../search_geo/inverted_index.hpp).
 - **Lucene / Elasticsearch near-real-time search:** refresh, translog, segment merging
   (case study 16.2 in [`search_geo`](../search_geo/)).
 - **Curtiss et al., *Unicorn* (VLDB 2013)** and **LinkedIn, *Did you mean "Galene"?* (2014):**

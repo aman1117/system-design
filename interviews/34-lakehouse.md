@@ -2,7 +2,7 @@
 
 > **Asked at:** Databricks, Snowflake, Google (BigQuery), AWS, Microsoft (Fabric/Synapse), Netflix, Uber, Airbnb, Stripe, any company with a central data platform team · **Difficulty:** ★★★ · **Time:** 45–60 min
 > **Concepts:** [`stream_processing`](../stream_processing/) (lakehouse transaction log, MapReduce/shuffle, joins and skew, exactly-once sinks), [`storage_engines`](../storage_engines/) (column stores, encodings, compaction, tombstones), [`blob_storage`](../blob_storage/) (object storage, consistency, conditional writes, tiers), [`partitioning`](../partitioning/) (partition keys, hot keys, bucketing), [`security`](../security/) (row-level security, credential scoping, crypto-shredding, privacy), [`messaging`](../messaging/) (Kafka, CDC), [`reliability`](../reliability/) (admission control)
-> **Prerequisite reading:** section 6 of [`stream_processing/README.md`](../stream_processing/README.md) with [`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py) (a Delta-style log with put-if-absent, conflict detection, checkpoints, time travel, OPTIMIZE, Z-order, and an Iceberg-style pointer table); sections 2–5 of the same README (MapReduce, Spark, joins and skew); section 11 of [`storage_engines/README.md`](../storage_engines/README.md) (column stores); section 11 of [`blob_storage/README.md`](../blob_storage/README.md) (consistency and conditional writes).
+> **Prerequisite reading:** section 6 of [`stream_processing/README.md`](../stream_processing/README.md) with [`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp) (a Delta-style log with put-if-absent, conflict detection, checkpoints, time travel, OPTIMIZE, Z-order, and an Iceberg-style pointer table); sections 2–5 of the same README (MapReduce, Spark, joins and skew); section 11 of [`storage_engines/README.md`](../storage_engines/README.md) (column stores); section 11 of [`blob_storage/README.md`](../blob_storage/README.md) (consistency and conditional writes).
 
 > **Practice first.** Close this file, set a 45-minute timer and design it on a blank page (or with [`_template.md`](_template.md)). Then read section by section and score yourself with the rubric in section 12.
 
@@ -69,8 +69,8 @@ compressed Parquet per vCPU all-in (decode, filter, join, aggregate; an assumpti
 
 | Quantity | Computation | Result |
 |---|---|---|
-| Events/s | 5 × 10^10 / 86,400 = 578,700/s; × 2 at peak | **579k avg, 1.16 M peak** |
-| Raw ingest | 5 × 10^10 × 500 B = 25 TB/day ÷ 86,400 | **289 MB/s avg**, ~580 MB/s peak |
+| Events/s | 5 × 10¹⁰ / 86,400 = 578,700/s; × 2 at peak | **579k avg, 1.16 M peak** |
+| Raw ingest | 5 × 10¹⁰ × 500 B = 25 TB/day ÷ 86,400 | **289 MB/s avg**, ~580 MB/s peak |
 | Parquet per day | 25 TB / 6 | **~4.2 TB/day** |
 | Events, 2 years | 4.2 TB × 730 | **~3.1 PB** |
 | Whole lake | 3.1 PB + 0.4 PB CDC mirrors + ~0.5 PB derived | **~4 PB** |
@@ -80,13 +80,14 @@ compressed Parquet per vCPU all-in (decode, filter, join, aggregate; an assumpti
 | Table metadata | 3.1 M files × ~1 KB (path, partition, min/max/nulls for ~30 columns) | **~3 GB** per snapshot of the event tables |
 | Commits | 20,000 CDC tables every 5 min (67/s) + ~50 streaming tables every minute | **~70 commits/s** on the catalog, ≤ 1/s per table |
 | Bytes scanned | 400k × 0.5 GB + 90k × 10 GB + 10k × 50 GB = 0.2 + 0.9 + 0.5 PB | **1.6 PB/day** |
-| Query compute | 1.6 × 10^15 B ÷ 5 × 10^7 B/s = 3.2 × 10^7 vCPU-s ÷ 86,400 | **~370 vCPU avg**, ~1,100 at business-hours peak (3x) |
-| GET requests | 1.6 PB ÷ ~8 MB per ranged read | **~2 × 10^8/day** (~2,300/s) |
+| Query compute | 1.6 × 10¹⁵ B ÷ 5 × 10⁷ B/s = 3.2 × 10⁷ vCPU-s ÷ 86,400 | **~370 vCPU avg**, ~1,100 at business-hours peak (3x) |
+| GET requests | 1.6 PB ÷ ~8 MB per ranged read | **~2 × 10⁸/day** (~2,300/s) |
 | Compaction | 4.2 TB/day ÷ 50 MB/s per vCPU | **~23 vCPU-hours/day** |
 
 The Delta Lake paper measured what object stores charge in latency: each read has 5–10 ms of
 base latency and then streams at roughly 50–100 MB/s, so a read must be several hundred KB to
-reach half of peak throughput, and LIST returns at most 1,000 keys per call in tens to hundreds
+reach half of peak throughput (half the time is waiting when size = latency × bandwidth = 10 ms ×
+50 MB/s = 500 KB), and LIST returns at most 1,000 keys per call in tens to hundreds
 of milliseconds. A one-day scan of the uncompacted event tables opens 144,000 files with ~5 ranged GETs
 each (footer plus 4 columns): 720,000 requests, ~7 s of first-byte latency even at 1,000-way
 parallelism and ~\$0.29 per scan at \$0.0004 per 1,000 GETs; compacted, 21,000 requests and
@@ -201,7 +202,7 @@ USING iceberg PARTITIONED BY (bucket(64, user_sk));
 partition values and per-column lower/upper bounds, null counts and row counts; data files are
 Parquet. A Delta table is a directory `_delta_log/` of zero-padded JSON commits (`add`,
 `remove`, `metaData`, `protocol`, `txn`, `commitInfo` actions) with a Parquet checkpoint every
-10 commits; the toy in [`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py)
+10 commits; the toy in [`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp)
 prints one:
 
 ```json
@@ -322,7 +323,7 @@ sequenceDiagram
 | Hudi timeline | Timeline of instants; merge-on-read log files; record-level index | Fast keyed upserts | More moving parts | Upsert-heavy CDC |
 
 **The protocol** (Armbrust et al., section 3.2, implemented in
-[`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py)): (1) read the latest
+[`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp)): (1) read the latest
 version r from the last checkpoint plus newer log records; (2) read the data you need at version
 r; (3) write new data files under unique names, invisible because nothing references them;
 (4) atomically create log record r + 1 (put-if-absent) or swap the catalog pointer (CAS); if
@@ -375,10 +376,12 @@ largest event table, ~3 of the 4.2 TB/day: 3,000 files of 1 GB), a predicate on 
 | Z-order on (`customer_id`, `event_type`) | ~55 | ~55 | 1–2 |
 | `bucket(64, customer_id)` partitions | ~47 | ~3,000 | ~47 |
 
-Z-order interleaves the bits of the columns, so each file covers a compact box in both
-dimensions; a one-column predicate then crosses about $N^{1 - 1/d}$ of $N$ files, here
-$\sqrt{3{,}000} \approx 55$. The toy measures the same shape on 200 files with a 32-wide range
-predicate ([`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py)
+Z-order interleaves the bits of the columns (in binary y = 5 is 101 and x = 3 is 011; taken in turn they
+give 100111 = 39) and sorts by the result, so each file covers a compact box in both
+dimensions. With $d$ columns a one-column predicate then crosses about $N^{1 - 1/d}$ of $N$ files, here
+$\sqrt{3{,}000} \approx 55$: picture the files as a 55 × 55 square, where fixing one column selects one
+row. The toy measures the same shape on 200 files with a 32-wide range
+predicate ([`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp)
 `skipping_table`): random layout reads 99.9% of files for either column; sorted by x reads 3.6%
 for x but 99.8% for y; Z-order reads 16.8% and 12.3%. **Sorting is best for one column and
 useless for others; Z-order is good for both and best for neither.**
@@ -440,9 +443,10 @@ broadcast ≈ $S \cdot W$, shuffle ≈ $S + L$.
 | Co-located (bucketed) join | Both tables pre-bucketed on the key | No shuffle | Layouts must match | Repeated joins on one key |
 
 Example on $W = 200$ workers with the filtered fact side $L = 2$ TB: a 400 MB `customers`
-dimension broadcasts 80 GB and builds a ~1 GB hash table per worker, versus shuffling 2.4 TB:
-broadcast wins 30x. A 40 GB dimension would broadcast 8 TB and need a 40+ GB hash table per
-worker: shuffle. Spark's static broadcast threshold defaults to just 10 MB, and size estimates
+dimension broadcasts 80 GB and builds a ~1 GB hash table per worker, versus shuffling ~2 TB:
+broadcast wins 25x. A 40 GB dimension would broadcast 8 TB and need a 40+ GB hash table per
+worker: shuffle. The two move the same amount when $S \cdot W = S + L$, so at $S = L/(W-1)$, here
+10 GB. Spark's static broadcast threshold defaults to just 10 MB, and size estimates
 after filters are often wrong in both directions, so adaptive execution, which re-plans at runtime
 from actual shuffle sizes, is the safer mechanism.
 
@@ -487,8 +491,8 @@ Producer retries create duplicate events upstream, so silver deduplicates on `ev
 
 **CDC upserts: copy-on-write vs merge-on-read.** Take `orders`: 2 TB in 2,000 files of 1 GB,
 5,000 updates/s, merged every 5 minutes = 1.5 M changed keys per batch. Even if 90% of updates
-hit recent orders, the 10% tail (150k random keys) touches essentially every file
-($1 - (1 - 1/2{,}000)^{150{,}000} \approx 1$).
+hit recent orders, the 10% tail (150k random keys) touches essentially every file: the chance that
+all 150,000 keys miss one given file is $(1 - 1/2{,}000)^{150{,}000} \approx e^{-75}$, practically zero.
 
 | Option | How it works | Write cost per 5-min batch | Read cost | When |
 |---|---|---|---|---|
@@ -525,7 +529,7 @@ process with bucket credentials can read every row.
 **Choice:** catalog-enforced policies with credential vending; human users never hold bucket
 credentials; row filters (`region = user_region()`), column masks (`props['email'] → hash`) and
 tags (`pii`) live in the catalog and are evaluated by the engine the catalog trusts. The negative
-control in [`security`](../security/) (`rls.py`: a query layer without the tenant filter leaks) is
+control in [`security`](../security/) (`rls.hpp`: a query layer without the tenant filter leaks) is
 exactly the bypass that direct bucket access would create. **Lineage** is captured from every
 job's and query's plan (tables and columns read and written), so a `pii` tag propagates to derived
 tables and the erasure job knows every table that contains `user_sk`.
@@ -556,9 +560,11 @@ fire anyway. So **purge-eligible tables stay in Standard**; infrequent access is
 erasure scope (anonymized history, see below, and tables without personal data). The
 alternative, re-clustering cold partitions by `hash(user_sk)` bucket so a purge rewrites only the
 buckets holding erased users, helps only with far more buckets than erasures per pass: ~7,000
-users per 21-day pass, if active that day, hit $1 - e^{-7{,}000/4{,}200} \approx 81\%$ of a day's
-4,200 one-GB bucket files, so it is a weaker lever here.
-**Storage of superseded files** is the other cost: at any moment 7/21 of the table (~1 PB) waits
+users per 21-day pass, if active that day, all miss a given one of the day's 4,200 one-GB bucket files
+with probability $(1 - 1/4{,}200)^{7{,}000} \approx e^{-1.67} \approx 0.19$, so a pass hits 81% of the
+files: a weaker lever here.
+**Storage of superseded files** is the other cost: 1/21 of the table is rewritten per day and the old
+copy waits 7 days, so at any moment 7/21 of the table (~1 PB) waits
 for expiry, ~\$21.7k/month in Standard, which is why the retention window after purge rewrites
 is the lever. And **time travel is in tension with
 erasure:** a snapshot kept for 90 days, or a tag pinned for ML reproducibility, keeps deleted
@@ -651,14 +657,15 @@ infrequent access plus \$10/TB retrieved, \$0.0004 per 1,000 GETs; compute ~\$0.
 | ETL compute | ~116 vCPU consumed (0.5 PB/day), ~200 provisioned (1.7x: skew, retries, nightly window) × \$0.05 × 730 | ~7,300 |
 | Streaming, CDC merges, compaction, maintenance | ~300 vCPU × \$0.05 × 730 | ~11,000 |
 | Kafka and CDC connectors | Estimate | ~12,000 |
-| Object-store requests | ~2 × 10^8 GETs/day × \$0.0004/1,000 × 30 + PUTs | ~2,500 |
+| Object-store requests | ~2 × 10⁸ GETs/day × \$0.0004/1,000 × 30 + PUTs | ~2,500 |
 | Catalog, governance, lineage services | Estimate | ~4,000 |
 | Erasure purge | Rewrite compute ~\$1,200 + ~1.03 PB of superseded files awaiting expiry × \$21/TB ≈ \$21.6k (section 6.5) | ~23,000 |
 | **Total** | | **~\$160,000** |
 
 **Per TB scanned:** 1.6 PB/day × 30 = 48,000 TB/month; query compute alone is
-$(16{,}400 + 7{,}300) / 48{,}000 \approx \$0.50$ per TB, and the whole platform ~\$3.30 per TB
-scanned. For comparison, BigQuery's on-demand list price is \$6.25 per TiB scanned (2023 onward).
+(16,400 + 7,300) ÷ 48,000 ≈ \$0.50 per TB, and the whole platform ~\$3.30 per TB
+scanned. For comparison, BigQuery's on-demand list price is \$6.25 per TiB scanned (2023 onward),
+which is \$5.68 per TB (a TiB is 10% bigger).
 
 **Levers, in order:** (1) take history out of erasure scope, then tier it: anonymizing events
 older than 90 days (if legal agrees) lets 2.7 PB move to infrequent access, saving 2.7 PB ×
@@ -903,7 +910,7 @@ the infrastructure, so build-vs-buy is decided by people and capabilities, not b
   table, time travel, OPTIMIZE to ~1 GB files, Z-ordering, an SSD cache, and the observation that
   around half of Databricks' 2014–2016 support escalations were data corruption, consistency or
   performance problems with cloud-storage table layouts. Built as a toy in
-  [`stream_processing/lakehouse.py`](../stream_processing/lakehouse.py).
+  [`stream_processing/lakehouse.hpp`](../stream_processing/lakehouse.hpp).
 - **Armbrust, Ghodsi, Xin and Zaharia, *Lakehouse: A New Generation of Open Platforms that Unify
   Data Warehousing and Advanced Analytics* (CIDR 2021):** the argument for warehouses' features on
   open files.

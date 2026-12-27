@@ -10,12 +10,12 @@ A metrics system looks like "store numbers with timestamps". The hard parts are 
 careless label multiplies your series count by 1,000; percentiles cannot be averaged; recent data
 must answer in milliseconds while a year of data must be cheap; and the alerting path must keep
 working while the infrastructure it watches is on fire. You built the mechanisms: Gorilla
-compression in [`observability/gorilla.py`](../observability/gorilla.py), mergeable quantile
-sketches in [`observability/sketches.py`](../observability/sketches.py), counters with reset
-detection and the cardinality ladder in [`observability/metrics.py`](../observability/metrics.py),
-burn-rate alerting in [`observability/slo.py`](../observability/slo.py), the LSM shape in
-[`storage_engines/lsm.py`](../storage_engines/lsm.py), and the ring in
-[`partitioning/hashing.py`](../partitioning/hashing.py).
+compression in [`observability/gorilla.hpp`](../observability/gorilla.hpp), mergeable quantile
+sketches in [`observability/sketches.hpp`](../observability/sketches.hpp), counters with reset
+detection and the cardinality ladder in [`observability/metrics.hpp`](../observability/metrics.hpp),
+burn-rate alerting in [`observability/slo.hpp`](../observability/slo.hpp), the LSM shape in
+[`storage_engines/lsm.hpp`](../storage_engines/lsm.hpp), and the ring in
+[`partitioning/hashing.hpp`](../partitioning/hashing.hpp).
 
 ---
 
@@ -61,6 +61,9 @@ burn-rate alerting in [`observability/slo.py`](../observability/slo.py), the LSM
 | Durability | Losing a few seconds of samples on a crash is acceptable; losing blocks is not |
 | Retention | Raw 10 s for 15 days; 5-minute rollups 13 months; 1-hour rollups 5 years |
 
+**Reading the targets:** p99 < 1 s means that 99 of every 100 queries take less than 1 s. In 30
+days, 99.99% availability allows about 4.3 minutes of failure and 99.9% about 43 minutes.
+
 **Out of scope:** logs and traces storage (link: events in [`observability`](../observability/)
 section 8, tracing in section 9), anomaly-detection ML.
 
@@ -72,11 +75,11 @@ section 8, tracing in section 9), anomaly-detection ML.
 container and 2,000 per host (node, runtime, histogram buckets); default scrape interval 10 s;
 churn from deploys replaces 20% of series per day.
 
-**Active series:** $400{,}000 \times 250 + 50{,}000 \times 2{,}000 = 10^8 + 10^8 = 200$M. Plan for
-**200M active series**.
+**Active series:** $400{,}000 \times 250 + 50{,}000 \times 2{,}000 = 10^8 + 10^8 = 200\text{M}$.
+Plan for **200M active series**.
 
-**Samples/s:** $200 \times 10^6 / 10\ \text{s} = 20$M samples/s steady (scrapes are spread, so peak
-≈ 1.2x = 24M/s).
+**Samples/s:** $200\text{M} / 10\ \text{s} = 20\text{M}$ samples/s steady (scrapes are spread, so
+peak ≈ 1.2x = 24M/s).
 
 **Ingest bandwidth:** remote-write batches with snappy compression, assume ~20 B per sample on the
 wire (labels are resent per series per batch): $20\text{M} \times 20\ \text{B} = 400$ MB/s.
@@ -87,24 +90,28 @@ wire (labels are resent per series per batch): $20\text{M} \times 20\ \text{B} =
 
 - Per day: $20\text{M} \times 2\ \text{B} \times 86{,}400 = 3.46$ TB/day.
 - Raw 15 days: $3.46 \times 15 = 52$ TB.
-- 5-minute rollups store (min, max, sum, count) per window: 4 values per 30 raw samples, about $30/4 \approx 7.5$x fewer bytes: $3.46 / 7.5 = 0.46$ TB/day, $\times 395$ days = 182 TB.
+- 5-minute rollups store (min, max, sum, count) per window: 4 values per 30 raw samples, so
+  $30/4 = 7.5$ times fewer bytes if each stored value still costs 2 B: $3.46 / 7.5 = 0.46$ TB/day,
+  $\times 395$ days = 182 TB.
 - Without rollups, 13 months raw would be $3.46 \times 395 = 1{,}367$ TB: rollups cut long-term storage 7.5x and, more importantly, the samples a 30-day query must decode.
 - 1-hour rollups for 5 years: 4 values per 360 raw samples, 90x fewer bytes: $3.46 / 90 = 0.038$ TB/day, $\times 1{,}826$ days ≈ **70 TB**.
 - Total in object storage: $52 + 182 + 70 \approx$ **~300 TB**.
 
 **RAM for the in-memory head:** the module's working assumption is ~4 KiB per active series (2 h of
-chunks + labels + index). $200\text{M} \times 4\ \text{KiB} = 800$ GB per replica; with replication
-factor 3: **2.4 TB of RAM**. Series churn adds: 20% per day creates 40M new series daily, each
-alive in the head for at least its 2-hour block.
+chunks + labels + index). 4 KiB is 4,096 bytes, so $200\text{M} \times 4\ \text{KiB} = 819$ GB per
+replica; round it to 800 GB. With replication factor 3: **2.4 TB of RAM**. Series churn adds: 20%
+per day creates 40M new series daily, each alive in the head for at least its 2-hour block.
 
-**Ingesters:** assume 1M samples/s per ingester (an assumption to load-test). $20\text{M} \times 3 /
-1\text{M} = 60$ ingesters; RAM per ingester $2.4\ \text{TB} / 60 = 40$ GB, so 128 GB machines leave
-room for queries and churn spikes.
+**Ingesters:** assume 1M samples/s per ingester on average: $20\text{M} \times 3 / 1\text{M} = 60$
+ingesters. The hottest of the 60 carries about 1.15x the mean (6.2) and the peak is 1.2x the
+average, so load-test that one ingester survives
+$1\text{M} \times 1.15 \times 1.2 \approx 1.4\text{M}$ samples/s. RAM per ingester
+$2.4\ \text{TB} / 60 = 40$ GB, so 128 GB machines leave room for queries and churn spikes.
 
 **Queries:** 300,000 alert and recording rules every 30 s = 10,000 evaluations/s; 3,000 open
 dashboards × 15 panels / 30 s refresh = 1,500 queries/s. A panel over 1,000 series × 1 hour at 10 s
-decodes $1{,}000 \times 360 = 360$k samples; 1,500/s × 360k = **540M samples/s** decoded if nothing
-is cached.
+decodes $1{,}000 \times 360 = 360{,}000$ samples; 1,500/s × 360,000 = **540M samples/s** decoded if
+nothing is cached.
 
 **So what:**
 
@@ -134,7 +141,7 @@ message Label { string name = 1; string value = 2; }
 
 Responses: `200`; `400` for a sample too far out of order or a per-metric series limit exceeded
 (not retryable: the agent drops and counts); `429` for tenant ingestion rate (retry with backoff
-and jitter, [`reliability/resilience.py`](../reliability/resilience.py)); `5xx` retry. Pushes are
+and jitter, [`reliability/resilience.hpp`](../reliability/resilience.hpp)); `5xx` retry. Pushes are
 idempotent: a duplicate `(series, timestamp, value)` is ignored.
 
 **Query** (Prometheus HTTP API shape):
@@ -163,7 +170,10 @@ query range.
 
 **Series identity:** metric name + sorted label set, e.g.
 `http_requests_total{service="checkout", route="/pay", status="500", pod="checkout-7f9c"}`.
-`series_id = hash64(tenant, sorted labels)`. A sample is `(timestamp_ms int64, value float64)`; a
+`series_id = hash64(tenant, sorted labels)`. Two series can get the same 64-bit id: $n$ ids form
+about $n^2/2$ pairs, and each pair is equal with chance $1/2^{64}$. That is a chance of 0.1% for
+200M live series, but 40M new series a day make 15 billion ids a year, with about 6 equal pairs. So
+when two hashes match, compare the labels too. A sample is `(timestamp_ms int64, value float64)`; a
 native histogram sample holds bucket counts in exponential buckets so histograms from many pods
 merge exactly ([`observability`](../observability/) section 5).
 
@@ -280,6 +290,10 @@ sequenceDiagram
     Note over AM: resolved after the condition clears
 ```
 
+**Burn rate** is the error rate divided by the error rate that the SLO allows. At a burn rate of 1
+the budget of 30 days (720 hours) lasts exactly 30 days. At 14.4, one hour uses $14.4/720 = 0.02$,
+or 2%, of the whole budget, which is worth waking someone up.
+
 ---
 
 ## 6. Deep dives
@@ -308,17 +322,23 @@ per deployment into one ([`stream_processing`](../stream_processing/) windowed a
 | Shard by full series hash, RF 3 quorum | Ring of ingesters; each series to 3 | Even load; survives one ingester or AZ | Every query fans out to all ingesters; 3x RAM | Cortex/Mimir-style |
 | Log first (Kafka), then ingesters consume | Distributors write to partitions; ingesters replay | Ingest decoupled from storage; replay after crashes; RF in the log | A Kafka cluster to run; extra latency | Very large or bursty ingest |
 
-**Numbers.** With 256 tokens per ingester, the hottest ingester carries about 1.1x the mean load
-([`partitioning`](../partitioning/) section 4), so size ingesters so the *hottest* stays under its
-tested capacity. Replication makes the ring cost 3x RAM (2.4 TB); in exchange, losing one AZ loses nothing.
-Shuffle sharding per tenant (each tenant's series land on a subset of, say, 12 ingesters) bounds
-the blast radius of one tenant's cardinality explosion: with 60 ingesters and shards of 12 the
-chance two tenants share their exact shard is negligible ([`reliability/shuffle_sharding.py`](../reliability/shuffle_sharding.py)).
-Shuffle sharding also fixes the **read** side of hashing by series: without it every query for the
-last 2 h fans out to all 60 ingesters, and if each is slow 1% of the time, $1 - 0.99^{60} = 45\%$ of
-queries wait for a straggler; a tenant's shard of 12 makes it $1 - 0.99^{12} = 11\%$, and hedging
-the slowest replica (any 2 of 3 hold each series) removes most of the rest
-([`estimation`](../estimation/) section 9).
+**Numbers.** With 256 tokens per ingester, the hottest of 60 ingesters carries about 1.15x the mean
+load. (The 1.10x in [`partitioning`](../partitioning/) section 4 is for 10 nodes; the largest of
+more random shares is larger.) So size ingesters so the *hottest* stays under its tested capacity.
+Replication makes the ring cost 3x RAM (2.4 TB); in exchange, losing one AZ loses nothing. Shuffle
+sharding per tenant (each tenant's series land on a subset of, say, 12 ingesters) bounds the blast
+radius of one tenant's cardinality explosion: with 60 ingesters and shards of 12 the chance two
+tenants share their exact shard is $1/\binom{60}{12} \approx 7 \times 10^{-13}$
+([`reliability/shuffle_sharding.hpp`](../reliability/shuffle_sharding.hpp)). Partly shared shards are
+normal: two tenants share $12 \times 12/60 = 2.4$ ingesters on average. If one tenant kills its 12
+ingesters, a neighbour loses only the series that have 2 of their 3 replicas on shared ones. Each
+replica is on one with chance 12/60 = 0.2, so that is $3 \times 0.2^2 \times 0.8 + 0.2^3 = 0.10$,
+about 10% of its series. Shuffle sharding also fixes the **read** side of hashing by series: without
+it every query for the last 2 h fans out to all 60 ingesters. If each is slow 1% of the time,
+independently of the others, all 60 are fast with chance
+$0.99 \times 0.99 \times \cdots = 0.99^{60} = 0.55$, so 45% of queries wait for a straggler; a
+tenant's shard of 12 makes it $1 - 0.99^{12} = 0.11$, or 11%, and hedging the slowest replica (any 2
+of 3 hold each series) removes most of the rest ([`estimation`](../estimation/) section 9).
 
 **Choice:** series-hash ring with RF 3, zone-aware (one replica per AZ), quorum 2, shuffle sharding
 per tenant. Move to a log in front of ingesters when ingest bursts or ingester restarts (WAL replay
@@ -333,11 +353,16 @@ of 40 GB) become the dominant incident cause.
 | Head + immutable blocks on local disk | WAL, RAM head, 2-h blocks, compaction | Simple, fast | Retention limited by local disk; per-node | Single Prometheus |
 | Head + blocks in object storage | Same, blocks uploaded; store gateways read them | Cheap, unlimited retention, stateless readers | Object-store latency; needs index caches | Large scale |
 
+**Why the chunks are small:** scrape times 0, 10, 20, 30 have gaps 10, 10, 10, and these gaps change
+by 0 and 0, which costs one bit each (delta-of-delta). The XOR of two equal values is 0, also one
+bit.
+
 **Numbers** ([`observability`](../observability/) section 7): timestamps cost 1.89 bits/point with
-3% jitter; constants 3.11 bits; counters 23.2; integer gauges 5.7; one-decimal gauges 56 (0.1 has
-no finite binary form). So the 2 B/sample assumption depends on the metric mix, and "emit integers"
-is a cost lever you can publish. Rollups cut 13-month storage from 1,367 TB to 182 TB and make a
-30-day query decode $30 \times 288 = 8{,}640$ points per series instead of 259,200.
+3% jitter; constants 3.11 bits; counters 23.2; integer gauges 5.7; one-decimal gauges 56 (0.1 has no
+finite binary form: 10 contains the factor 5, so 1/10 never ends in binary, just as 1/3 never ends
+in decimal). So the 2 B/sample assumption depends on the metric mix, and "emit integers" is a cost
+lever you can publish. Rollups cut 13-month storage from 1,367 TB to 182 TB and make a 30-day query
+decode $30 \times 288 = 8{,}640$ points per series instead of 259,200.
 
 **Choice:** WAL + Gorilla head in ingesters, 2-hour blocks to object storage, compaction to 24-hour
 blocks with replica dedupe, rollups at 5 min and 1 h. Store gateways keep block index headers in
@@ -355,7 +380,7 @@ billions.
 | Per-target sample limit | Agent | A bad scrape is dropped, not ingested |
 | Per-tenant active-series and per-metric series limits | Distributor | The tenant gets 400s; others are unaffected |
 | Label rules (deny `user_id`, `request_id`, raw URLs) | Agent relabel + lint in CI | Prevented before deploy |
-| Top-k series per metric and label | Ingester (Space-Saving, [`partitioning/hotkeys.py`](../partitioning/hotkeys.py)) | Finds the culprit label in minutes |
+| Top-k series per metric and label | Ingester (Space-Saving, [`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp)) | Finds the culprit label in minutes |
 | Series budgets with chargeback | Usage reports | Teams own their cost |
 | Move per-entity questions to events/traces | Product guidance | High cardinality where it is cheap |
 
@@ -372,15 +397,16 @@ costs 4 GB × 3 replicas within minutes; limits must act on *active series*, not
 | Exponential/native histograms or DDSketch | Log-spaced buckets | Mergeable with bounded relative error | More series or a new sample type | Latency SLOs |
 
 The module's negative control shows the average of per-host p99s far from the true fleet p99 when
-one host is degraded ([`observability/sketches.py`](../observability/sketches.py),
-`average_of_quantiles()`); DDSketch keeps relative error ≤ α under merge.
+one host is degraded ([`observability/sketches.hpp`](../observability/sketches.hpp),
+`average_of_quantiles()`); DDSketch keeps relative error ≤ α under merge. With α = 1%, a true 100 ms
+is reported as 99 to 101 ms, because every bucket is the same percentage wide.
 
 **Alerting reliability:**
 
 - **Evaluate rules close to the data**, shard the ruler by rule group, and give it a query path
   that does not share limits with dashboards (a dashboard storm must not delay pages).
 - **Alert on SLO burn rates** with multiwindow pairs (14.4x over 1 h and 5 min; 6x over 6 h and
-  30 min: [`observability/slo.py`](../observability/slo.py)) instead of hundreds of threshold alerts.
+  30 min: [`observability/slo.hpp`](../observability/slo.hpp)) instead of hundreds of threshold alerts.
 - **Independence:** the monitoring stack must not depend on what it monitors. In the November 2020
   us-east-1 Kinesis event, AWS reported that CloudWatch was affected and that updating the Service
   Health Dashboard was delayed because its tooling depended on an impacted service. Run
@@ -389,13 +415,13 @@ one host is degraded ([`observability/sketches.py`](../observability/sketches.py
 
 **The alert path cannot be more available than the write path it reads.** Evaluated centrally, a
 page depends in series on ingest (99.9% SLO), rule evaluation (~99.99%) and Alertmanager plus the
-pager (~99.99%): $0.999 \times 0.9999 \times 0.9999 \approx 99.88\%$, about 10.5 hours of blind
-time a year against the 53 minutes that 99.99% allows. Two fixes, used together:
+pager (~99.99%): $0.999 \times 0.9999 \times 0.9999 \approx 0.9988$, or 99.88%, about 10.5 hours of
+blind time a year against the 53 minutes that 99.99% allows. Two fixes, used together:
 
 | Option | How it works | Availability composition | Cost |
 |---|---|---|---|
-| **Reserved ingest class** | Series referenced by alert and SLO recording rules (assume ~2%: 4M series, 400k samples/s) go through their own distributors and a dedicated, shuffle-sharded ingester pool with its own limits; bulk tenants never share it | Reserved ingest 99.995% × HA rulers 99.999% × Alertmanager with two pager providers 99.998%: $0.99995 \times 0.99999 \times 0.99998 \approx 99.992\%$ | ~6 extra ingesters (~\$4,400/month): RAM is $4\text{M} \times 4\ \text{KiB} \times 3 \approx 49$ GB |
-| **Agent-side evaluation** | Each cluster's agent evaluates a few critical rules (host/cluster down, SLO burn) on its local samples and sends alerts straight to Alertmanager; the central ruler evaluates the same rules, and Alertmanager dedupes the identical fingerprints | Two evaluators in parallel: $1 - 0.001 \times 0.001 \approx 99.9999\%$ if independent, so what remains in series is Alertmanager + pager (99.998% with two providers): ~99.998% overall | Agent CPU; rules must be self-contained per cluster (no cross-cluster joins) |
+| **Reserved ingest class** | Series referenced by alert and SLO recording rules (assume ~2%: 4M series, 400k samples/s) go through their own distributors and a dedicated, shuffle-sharded ingester pool with its own limits; bulk tenants never share it | Reserved ingest 99.995% × HA rulers 99.999% × Alertmanager with two pager providers 99.998%: $0.99995 \times 0.99999 \times 0.99998 \approx 0.99992$, or 99.992% | ~6 extra ingesters (~\$4,400/month): RAM is $4\text{M} \times 4\ \text{KiB} \times 3 \approx 49$ GB |
+| **Agent-side evaluation** | Each cluster's agent evaluates a few critical rules (host/cluster down, SLO burn) on its local samples and sends alerts straight to Alertmanager; the central ruler evaluates the same rules, and Alertmanager dedupes the identical fingerprints | Two evaluators in parallel: $1 - 0.001 \times 0.001 = 0.999999$, or 99.9999%, if independent, so what remains in series is Alertmanager + pager (99.998% with two providers): ~99.998% overall | Agent CPU; rules must be self-contained per cluster (no cross-cluster joins) |
 
 Parallel paths only help for failures they don't share: a network partition between the cluster
 and Alertmanager takes both down, which is why the dead man's switch lives out of band.
@@ -415,7 +441,7 @@ band.
 | 10x queries | Querier CPU, store-gateway I/O | Results cache, query sharding by series hash, more recording rules |
 | Many regions | Cross-region ingest is slow and costly | **Ingest and store per region**; global queries fan out to regions (Monarch-style hierarchy) and merge; alerts evaluated in-region |
 | Retention beyond 5 years (compliance) | Rollup sets keep growing (~14 TB per extra year of 1-hour rollups) | Lifecycle old rollups to archive storage; keep SLO counters, not every series |
-| High-cardinality demand | Teams want per-customer metrics | Wide events in a columnar store ([`observability/events.py`](../observability/events.py)) |
+| High-cardinality demand | Teams want per-customer metrics | Wide events in a columnar store ([`observability/events.hpp`](../observability/events.hpp)) |
 
 ---
 
@@ -533,7 +559,7 @@ integers.
 - Alerting that depends on the same region and services it monitors.
 - Hundreds of threshold alerts instead of SLO burn-rate alerts.
 - Forgetting counter resets (naive `last - first`, see `increase()` in
-  [`observability/metrics.py`](../observability/metrics.py)).
+  [`observability/metrics.hpp`](../observability/metrics.hpp)).
 
 ---
 
@@ -543,10 +569,12 @@ integers.
 
    <details><summary>Answer</summary>
 
-   A quantile is not linear: the fleet p99 depends on the full distribution of each host weighted
-   by its traffic. One degraded host with 5% of traffic can push the fleet p99 far above the mean of
-   per-host p99s, or vice versa. Store mergeable histograms (fixed or exponential buckets, DDSketch),
-   sum the buckets, then compute the quantile.
+   A quantile is not linear: the fleet p99 depends on the full distribution of each host weighted by
+   its traffic. One degraded host with 5% of traffic can push the fleet p99 far above the mean of
+   per-host p99s, or vice versa. Example: 19 hosts always answer in 10 ms and one always in 1,000
+   ms. The mean of the 20 p99s is 59.5 ms, but 5% of all requests take 1,000 ms, so the fleet p99 is
+   1,000 ms. Store mergeable histograms (fixed or exponential buckets, DDSketch), sum the buckets,
+   then compute the quantile.
 
    </details>
 
@@ -656,21 +684,22 @@ integers.
    <details><summary>What changes</summary>
 
    That is 1 billion series in total, but the duty cycle decides the load: at an assumed ~4 hours
-   online per day only $10^9 \times 4/24 \approx 167$M series are live at once, pushing
-   $167\text{M}/60 \approx 2.8$M samples/s, a seventh of today's 20M/s. The load is all identity,
-   no volume, and its driver is **churn**: every device's series appear and go quiet every day, so
-   ~1B series are created per day versus today's 40M (25x), and each stays in the head for its
-   online hours plus ~2–3 h until the next block cut drops it. The head therefore holds roughly
-   $10^9 \times 6.5/24 \approx 270$M series, ~1.1 TB per replica at ~4 KiB (3.3 TB at RF 3), more
-   than today's 800 GB for a seventh of the samples, and every 2-hour block indexes ~250M series
-   ($10^9 \times 6/24$) that each hold at most 120 samples × 2 B = 240 B of data, so per-series overhead is
-   ~17x the data. The decision that flips is "device" as a label
-   in series identity: pre-aggregate fleet series by (model, firmware, region) in a stream job for
-   dashboards and alerts ([`stream_processing`](../stream_processing/)), and write per-device
-   samples to a columnar store sorted by (metric, device_id, time), where a device lookup is a range
-   scan and an offline device costs nothing ([`storage_engines`](../storage_engines/)). The
-   cardinality limits of 6.4 (which must count series *created* per hour, not just active) then
-   protect the aggregate path instead of rejecting the fleet.
+   online per day only $10^9 \times 4/24 \approx 167\text{M}$ series are live at once, pushing
+   $167\text{M}/60 \approx 2.8\text{M}$ samples/s, a seventh of today's 20M/s. The load is all
+   identity, no volume, and its driver is **churn**: every device's series appear and go quiet every
+   day, so ~1B series are created per day versus today's 40M (25x), and each stays in the head for
+   its online hours plus ~2–3 h until the next block cut drops it. The head therefore holds roughly
+   $10^9 \times 6.5/24 \approx 270\text{M}$ series, ~1.1 TB per replica at ~4 KiB (3.3 TB at RF 3),
+   more than today's 800 GB for a seventh of the samples. A device that is online for 4 h touches a
+   2-hour block if it came online in the 4 + 2 = 6 h before the block ends, so every block indexes
+   $10^9 \times 6/24$ = 250M series. Each holds at most 120 samples × 2 B = 240 B of data, so
+   per-series overhead is ~17x the data. The decision that flips is "device" as a label in series
+   identity: pre-aggregate fleet series by (model, firmware, region) in a stream job for dashboards
+   and alerts ([`stream_processing`](../stream_processing/)), and write per-device samples to a
+   columnar store sorted by (metric, device_id, time), where a device lookup is a range scan and an
+   offline device costs nothing ([`storage_engines`](../storage_engines/)). The cardinality limits
+   of 6.4 (which must count series *created* per hour, not just active) then protect the aggregate
+   path instead of rejecting the fleet.
 
    </details>
 
@@ -678,16 +707,17 @@ integers.
 
    <details><summary>What changes</summary>
 
-   The baseline spends the budget several times over: a 10 s scrape interval, the 30 s
-   ingest-to-queryable p99, a 30 s rule interval, the `for:` duration and Alertmanager's 30 s group
-   wait each exceed 10 s alone. The decision that flips is evaluating rules by querying storage: tee
-   samples at the distributor into a streaming evaluator that keeps each rule's window state
-   incrementally and fires as samples arrive, so alerting no longer waits for queryability
-   ([`stream_processing`](../stream_processing/)). Scrape only the alerted series at 1–2 s (all 200M
-   series at 1 s would be 200M samples/s, 10x today's ingest) and shrink group wait on that route.
-   The multiwindow burn-rate pair of 6.5 cannot react in 10 s through its 5-minute window, so fast
-   threshold rules page and burn-rate alerts keep guarding the budget, and the streaming path's own
-   lag becomes an SLI watched by meta-monitoring ([`observability`](../observability/)).
+   The baseline spends the budget several times over. A 10 s scrape interval alone adds 0 to 10 s.
+   The 30 s ingest-to-queryable p99, a 30 s rule interval, the `for:` duration and Alertmanager's 30
+   s group wait can each take more than 10 s. The decision that flips is evaluating rules by
+   querying storage: tee samples at the distributor into a streaming evaluator that keeps each
+   rule's window state incrementally and fires as samples arrive, so alerting no longer waits for
+   queryability ([`stream_processing`](../stream_processing/)). Scrape only the alerted series at
+   1–2 s (all 200M series at 1 s would be 200M samples/s, 10x today's ingest) and shrink group wait
+   on that route. The multiwindow burn-rate pair of 6.5 cannot react in 10 s through its 5-minute
+   window, so fast threshold rules page and burn-rate alerts keep guarding the budget, and the
+   streaming path's own lag becomes an SLI watched by meta-monitoring
+   ([`observability`](../observability/)).
 
    </details>
 
@@ -715,7 +745,7 @@ integers.
 - **Facebook Gorilla:** Pelkonen et al., "Gorilla: A Fast, Scalable, In-Memory Time Series Database",
   VLDB 2015. Delta-of-delta timestamps and XOR value compression, about 1.37 bytes per point on
   average, recent data kept in memory in front of a slower long-term store
-  ([`observability/gorilla.py`](../observability/gorilla.py)).
+  ([`observability/gorilla.hpp`](../observability/gorilla.hpp)).
 - **Google Monarch:** Adams et al., "Monarch: Google's Planet-Scale In-Memory Time Series Database",
   VLDB 2020: regional zones, in-memory storage, push-based collection, hierarchical query
   evaluation across zones; successor to Borgmon.
