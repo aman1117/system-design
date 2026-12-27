@@ -42,6 +42,7 @@
 #include "common/hash.hpp"
 #include "common/json.hpp"
 #include "common/random.hpp"
+#include "common/stats.hpp"
 
 namespace architecture {
 
@@ -415,11 +416,15 @@ inline double chi_square(const std::vector<int>& counts) {
     return sum;
 }
 
-/// The value that chi_square exceeds with probability p when the counts are fair, by the
-/// Wilson-Hilferty approximation; df = number of bins - 1 and z = 3.09 is p = 0.001.
-inline double chi2_critical(int df, double z = 3.09) {
-    const double a = 2.0 / (9 * df);
-    return df * std::pow(1 - a + z * std::sqrt(a), 3);
+/// The value that chi_square exceeds with probability p when the counts are fair (df = number of bins - 1).
+/// The probability only falls when the value grows, so halve the interval until it is found.
+inline double chi2_critical(int df, double p = 0.001) {
+    double low = 0, high = 10.0 * df + 100;
+    for (int i = 0; i < 100; ++i) {
+        const double middle = (low + high) / 2;
+        (chi2_sf(middle, df) > p ? low : high) = middle;
+    }
+    return high;
 }
 
 /// How many of the users user-0 .. user-(n-1) fall into each of `bins` equal slices of [0, 1).

@@ -509,8 +509,8 @@ action. (5) Review admission, subject to queue capacity.
 **Thresholds are money.** Take amount $A$, dispute fee $F$ and merchant gross margin $m$, and compare
 both mistakes with the right decision. A fraud that is allowed costs the goods, $(1 - m)A$, and the
 fee $F$. (The price $A$ goes back to the card holder, but after a block it would never have come in.) A
-good payment that is blocked costs the margin $mA$. So allowing costs $p\,((1 - m)A + F)$ on average and
-blocking $(1 - p)\,mA$. Block when the first exceeds the second:
+good payment that is blocked costs the margin $mA$. So allowing costs $p((1 - m)A + F)$ on average and
+blocking $(1 - p)mA$. Block when the first exceeds the second:
 
 ```math
 p\,\big((1 - m)A + F\big) > (1 - p)\,m A \iff p\,(A + F) > mA \iff p > p^{*} = \frac{mA}{A + F}
