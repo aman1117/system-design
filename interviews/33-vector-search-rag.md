@@ -374,7 +374,7 @@ sequenceDiagram
 
 The companion repo measures the IVF trade-off on 100,000 vectors
 ([`rag/index.hpp`](https://github.com/aman1117/ml/blob/main/rag/index.hpp)): recall@10 0.78 at
-`nprobe` 1 (34x faster than exact) and 0.97 at `nprobe` 64; PQ with 16 bytes per 128-d vector
+`nprobe` 1 (about 125x faster than exact) and 0.97 at `nprobe` 64; PQ with 16 bytes per 128-d vector
 alone gives recall 0.46, and rescoring its top 100 with exact vectors recovers 0.98. On uniform
 random vectors IVF collapses (0.16 at `nprobe` 8): ANN works because embeddings are clustered.
 The DiskANN paper reports > 5,000 queries/s with < 3 ms mean latency and 95%+ 1-recall@1 (the first

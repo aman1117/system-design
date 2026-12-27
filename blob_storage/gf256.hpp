@@ -16,7 +16,7 @@
 /// and reduces the result modulo an irreducible polynomial of degree 8, here
 /// x^8 + x^4 + x^3 + x^2 + 1 (0x11d). Because 0x11d is also *primitive*, the powers 2^0, 2^1, ...,
 /// 2^254 of the element 2 (the polynomial "x") are all 255 non-zero bytes. So every non-zero a is
-/// 2^log(a), and a * b = 2^(log a + log b): two table lookups and one addition. Division and
+/// 2^log(a), and a * b = 2^(log a + log b): three table lookups and one addition. Division and
 /// inverses follow, and they make it possible to solve a linear system of bytes, which is what
 /// decoding an erasure code means.
 ///

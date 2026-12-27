@@ -828,7 +828,7 @@ archive for cold originals, prune unwatched renditions (each year of uploads oth
 - **Instagram's early stack.** Instagram Engineering, *What Powers Instagram: Hundreds of
   Instances, Dozens of Technologies*, 2011: Django on AWS, PostgreSQL, Redis and Memcached, photos
   stored in Amazon S3 and served through a CDN, asynchronous work through a task queue.
-- **Instagram IDs and sharding.** Instagram Engineering, *Sharding & IDs at Instagram*, 2012: IDs
+- **Instagram IDs and sharding.** Instagram Engineering, *Sharding & IDs at Instagram*, 2011: IDs
   generated in PostgreSQL with time, logical shard and sequence bits; the scheme used for
   `media_id` here (case study in [`partitioning`](../partitioning/)).
 - **Instagram's move to Facebook's data centers.** Instagram Engineering, 2014: the migration of

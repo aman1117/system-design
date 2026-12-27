@@ -242,9 +242,9 @@ $k = -\frac{m}{n} \ln u$, and
 \ln p = k \ln(1 - u) = -\frac{m}{n} \cdot \ln u \cdot \ln(1 - u)
 ```
 
-Swapping $u$ and $1 - u$ changes nothing, and the product $\ln u \cdot \ln(1 - u)$ falls to 0 at
-both ends, so it is largest, and $p$ smallest, in the middle: $u = 1/2$. The best filter is **half
-full**, with
+Swapping $u$ and $1 - u$ changes nothing, and the product $\ln u \cdot \ln(1 - u)$ has only one peak
+([proof](https://github.com/aman1117/math/blob/main/sketches/README.md#bloom-filters)). So it is largest,
+and $p$ smallest, in the middle: $u = 1/2$. The best filter is **half full**, with
 
 ```math
 k^{*} = \frac{m}{n}\ln 2, \qquad p = 2^{-k^{*}} = 0.6185^{\,m/n}, \qquad \frac{m}{n} = \frac{-\ln p}{(\ln 2)^2} = 1.44 \log_2\frac{1}{p}

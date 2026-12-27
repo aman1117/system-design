@@ -1169,7 +1169,7 @@ inside the tenant: Slack moved some tables from workspace-sharding to channel-sh
 - **Trade-off / what it cost:** a row can never change logical shard; 1,024 IDs per shard per ms.
 - **Lesson for your interviews:** "Many logical shards on few machines from day one; resharding
   then moves whole logical shards and never rewrites keys."
-- **Source:** "Sharding & IDs at Instagram", Instagram Engineering blog, 2012.
+- **Source:** "Sharding & IDs at Instagram", Instagram Engineering blog, 2011.
 
 ### 14.6 Vitess at YouTube, and Slack's move off workspace sharding
 

@@ -97,7 +97,7 @@ share of all blocks that really are fraud (146k of 292k = 50%).
 | Long-window state (30 d) | 65M × 30 × 10 = 1.95 × 10¹⁰ entity-events × ~100 B | **~2 TB: SSD-backed KV** |
 | Decision log | 65M × 4 KB (300 features, versions, reasons) | **260 GB/day, 95 TB/year** |
 | Fraud attempted | 0.3% × 65M = 195k/day × \$60 | **\$11.7M/day** |
-| Fraud that gets through | 25% × 195k = 48,750/day × (\$60 + \$15 dispute fee) | **\$3.7M/day ≈ \$110M/month**, mostly borne by merchants |
+| Fraud that gets through | 25% × 195k = 48,750/day × (\$60 refunded + \$15 dispute fee) | **\$3.7M/day ≈ \$110M/month**, mostly borne by merchants |
 | Legitimate attempts blocked | 146k fraud blocks at 50% precision → 146k good customers × \$60 | **\$8.8M/day** of good *volume* declined (some retry and succeed); at the 30% retail margin of 6.4 the merchants' lost margin is **~\$2.6M/day** |
 | Labels per day | ~49k fraud disputes (the fraud you *missed*) + early warnings + ~2k reviewer verdicts | ~50k positives/day, weeks late |
 | Training set | 60 days × (50k positives + 1% of 65M negatives = 650k) = 42M rows × 4 KB | **~170 GB**: trains in hours |
@@ -112,11 +112,12 @@ share of all blocks that really are fraud (146k of 292k = 50%).
    architecture of the feature store (6.1): synchronous in-memory counters for windows up to a
    day, a streaming job feeding an SSD store for 30 days.
 3. **False declines equal fraud prevented in volume, not in cost.** At 50% precision the system
-   blocks \$8.8M/day of fraud and \$8.8M/day of good sales. Blocked fraud saves ~\$11M/day (amount
-   plus the \$15 dispute fee); a declined good sale costs its margin, ~\$2.6M/day at 30% (plus the
-   platform's fee and the customer's goodwill), and up to ~\$7.9M/day for 90%-margin digital goods.
-   So the threshold is a money decision that depends on amount and merchant margin (6.4), not an
-   ML hyperparameter.
+   blocks \$8.8M/day of fraud and \$8.8M/day of good sales. A blocked fraud saves the goods and the
+   \$15 dispute fee (the price itself was never earned): at a 30% margin 146k × (\$42 + \$15) =
+   ~\$8.3M/day. A declined good sale costs its margin, ~\$2.6M/day (plus the platform's fee and the
+   customer's goodwill). For 90%-margin digital goods it is the other way round: the same blocks save
+   only 146k × (\$6 + \$15) = ~\$3.1M/day and cost ~\$7.9M/day. So the threshold is a money decision
+   that depends on amount and merchant margin (6.4), not an ML hyperparameter.
 4. **Labels are few, late and only for what you allowed.** The training set is tiny (170 GB);
    label *timing* and *selection* are the constraints (6.2, 6.3).
 5. **People and losses dominate cost.** ~60 reviewers and \$110M/month of fraud dwarf an
@@ -505,21 +506,27 @@ block, not overridable. (2) The model's calibrated probability $p$. (3) Merchant
 tighten anything and loosen only within platform limits. (4) The expected-cost policy chooses the
 action. (5) Review admission, subject to queue capacity.
 
-**Thresholds are money.** With amount $A$, dispute fee $F$ and merchant gross margin $m$, allowing
-costs $p(A + F)$ in expectation and blocking costs $(1 - p)mA$ (the margin on a good sale lost).
-Block when the first exceeds the second:
+**Thresholds are money.** Take amount $A$, dispute fee $F$ and merchant gross margin $m$, and compare
+both mistakes with the right decision. A fraud that is allowed costs the goods, $(1 - m)A$, and the
+fee $F$. (The price $A$ goes back to the card holder, but after a block it would never have come in.) A
+good payment that is blocked costs the margin $mA$. So allowing costs $p\,((1 - m)A + F)$ on average and
+blocking $(1 - p)\,mA$. Block when the first exceeds the second:
 
 ```math
-p(A + F) > (1 - p)\,m A \iff p\,(mA + A + F) > mA \iff p > p^{*} = \frac{mA}{mA + A + F}
+p\,\big((1 - m)A + F\big) > (1 - p)\,m A \iff p\,(A + F) > mA \iff p > p^{*} = \frac{mA}{A + F}
 ```
 
 | Merchant and amount | $mA$ | $p^{\ast}$ |
 |---|---|---|
-| Retail, \$60, margin 30%, fee \$15 | 18 | 18 / (18 + 75) = **0.19** |
-| Digital goods, \$60, margin 90% | 54 | 54 / (54 + 75) = **0.42** |
-| Retail, \$1,000, margin 30% | 300 | 300 / (300 + 1,015) = **0.23** |
+| Retail, \$60, margin 30%, fee \$15 | 18 | 18 / 75 = **0.24** |
+| Digital goods, \$60, margin 90% | 54 | 54 / 75 = **0.72** |
+| Retail, \$1,000, margin 30% | 300 | 300 / 1,015 = **0.30** |
 
-High-margin merchants should block *less*: a lost sale costs them more. The rule only works with
+High-margin merchants should block *less*: a lost sale costs them more and a stolen copy costs them
+little. (The common shortcut counts the whole price as lost and gets 0.19, 0.42 and 0.23. It blocks
+too much, most of all for digital goods.
+[Expected loss](https://github.com/aman1117/math/blob/main/decisions/README.md#expected-loss) works the
+first two rows through.) The rule only works with
 **calibrated** probabilities, so calibration per merchant segment is monitored like latency (the
 ML repo's [evals module](https://github.com/aman1117/ml/tree/main/evals) section 10). A
 **challenge** fits between the two: with legitimate abandonment $c$ (say 10%) and liability for
@@ -752,7 +759,7 @@ payments declined (\$8.8M/day of sales volume; ~\$79M/month of lost merchant mar
    usable and every merchant question answerable. Anything you forget to log costs ~120 days of
    history before a model can use it.
 2. **Thresholds are a P&L decision, owned by product and risk, not by the model team.**
-   $p^{\ast} = mA/(mA + A + F)$ moves with margin and amount; calibration is therefore an SLO, and ten
+   $p^{\ast} = mA/(A + F)$ moves with margin and amount; calibration is therefore an SLO, and ten
    points of precision (50% → 60%) are worth \$2.9M/day of good sales (~\$0.9M/day of margin) here.
 3. **Time is the enemy twice.** Features seconds late miss bursts, labels weeks late bias
    training toward "new attacks are safe". The answer is architectural: synchronous short

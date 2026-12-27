@@ -778,7 +778,8 @@ beyond them, and a badly indexed one falls over far below.
 - **Lesson for your interviews:** "Many more logical shards than machines, and the shard id inside
   the primary key so routing needs no lookup" ([`../partitioning/`](../partitioning/),
   [`../interviews/04-unique-id-generator.md`](../interviews/04-unique-id-generator.md)).
-- **Source:** *Sharding & IDs at Instagram*, Instagram Engineering blog, 2012.
+- **Source:** *Sharding & IDs at Instagram*, Instagram Engineering blog, September 2011 (the copy on
+  Medium is dated 2012).
 
 ### Notion: sharding a PostgreSQL monolith by workspace (2021)
 

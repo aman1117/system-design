@@ -430,7 +430,7 @@ constexpr int mul_slow(int a, int b) {
 }
 ```
 
-**Log tables make it two lookups.** `0x11d` is *primitive*: the powers $2^0, \dots, 2^{254}$ are
+**Log tables make it three lookups** (two logarithms and one power). `0x11d` is *primitive*: the powers $2^0, \dots, 2^{254}$ are
 all 255 non-zero bytes, and $2^{255} = 1$ starts the list again, so exponents add modulo 255. The
 first ones are 1, 2, 4, 8, 16, 32, 64, 128, 29, 58, 116, 232 (`./run blob_storage/gf256` prints
 them): after 128 comes $x^8$, which reduces to 29. So every non-zero $a = 2^{\log a}$ and
@@ -1251,7 +1251,7 @@ Answer each one out loud in under two minutes, then open the answer.
    Mod 256 has zero divisors ($2 \times 128 = 0$), so 2 has no inverse and systems can be
    unsolvable. GF($2^8$) treats bytes as polynomials over GF(2): add = XOR, multiply modulo an
    irreducible polynomial (0x11d). Because 0x11d is primitive, log/exp tables make multiply and
-   divide two lookups.
+   divide three lookups (two logs, one exp) and an addition.
 
    **Follow-up:** Why GF($2^8$) and not GF($2^{16}$) or a prime field? — One element per byte means
    no packing, and the tables fit in cache (512-byte exp, 256-byte log, 64 KB for full multiply
