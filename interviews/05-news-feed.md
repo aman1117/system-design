@@ -31,7 +31,7 @@ the World Cup final.
 
 | Question | Why it matters |
 |---|---|
-| Asymmetric follow (Twitter, Instagram) or symmetric friendship (Facebook)? | Asymmetric graphs have accounts with 10^8 followers; symmetric graphs are capped (Facebook caps friends at 5,000), which changes the fan-out problem completely |
+| Asymmetric follow (Twitter, Instagram) or symmetric friendship (Facebook)? | Asymmetric graphs have accounts with 10⁸ followers; symmetric graphs are capped (Facebook caps friends at 5,000), which changes the fan-out problem completely |
 | Chronological or ranked? | Ranked feeds need candidate generation, features and a model in the read path, and break naive pagination |
 | How fresh must the feed be? | "Within seconds" forbids batch jobs; "within a minute" for celebrities permits pull-on-read |
 | Edits, deletes, blocks, private accounts? | Deletes and privacy must apply to feeds already materialized; this decides where filtering happens |
@@ -91,9 +91,9 @@ Reads outnumber writes 57,900 / 2,315 = **25:1**, and each read returns 20 posts
 ```
 
 The average hides the tail. One account with 100 M followers posting 10 times a day is
-10^9 inserts/day = 11.6 k/s on average *for one account*, delivered as 100 M-insert bursts. If
+10⁹ inserts/day = 11.6 k/s on average *for one account*, delivered as 100 M-insert bursts. If
 the top 1,000 accounts average 20 M followers and post 5 times a day, they generate
-1,000 × 20 M × 5 = 10^11 inserts/day ≈ **1.16 M/s**, 2.5x the 463 k/s average-based figure.
+1,000 × 20 M × 5 = 10¹¹ inserts/day ≈ **1.16 M/s**, 2.5x the 463 k/s average-based figure.
 The average of a product is not the product of the averages: nine users with 10 followers who post
 once and one with 1,000 followers who posts ten times make 10,090 inserts, while the averages (109
 followers, 1.9 posts) predict 2,071. The most-followed accounts also post the most, so total fan-out
@@ -104,9 +104,9 @@ is dominated by the head of the distribution. Celebrities are the problem, not t
 | Item | Arithmetic | Result |
 |---|---|---|
 | Post row | id 8 B + author 8 B + created 8 B + text ~140 B avg (UTF-8) + media refs, flags, counters ~100 B | ~300 B |
-| Posts per year | 2×10^8 × 365 × 300 B = 21.9 TB; × 3 replicas | **~66 TB/year** |
-| Follow graph | 10^9 users × 200 edges = 2×10^11 edges; two directions × 16 B (two ids) = 6.4 TB; × 2 index overhead × 3 replicas | **~38 TB** |
-| Media | 20% of posts carry 1 MB of renditions: 2×10^8 × 0.2 × 1 MB | 40 TB/day, see [`27-instagram.md`](27-instagram.md) |
+| Posts per year | 2×10⁸ × 365 × 300 B = 21.9 TB; × 3 replicas | **~66 TB/year** |
+| Follow graph | 10⁹ users × 200 edges = 2×10¹¹ edges; two directions × 16 B (two ids) = 6.4 TB; × 2 index overhead × 3 replicas | **~38 TB** |
+| Media | 20% of posts carry 1 MB of renditions: 2×10⁸ × 0.2 × 1 MB | 40 TB/day, see [`27-instagram.md`](27-instagram.md) |
 
 **Timeline cache (the number that shapes the design)**
 
@@ -142,7 +142,7 @@ plus two spare boxes (N+2) per zone: 145 × 1.5 + 3 × 2 ≈ **224 boxes** (the 
 on demand.
 
 **So what.** (1) Reads dominate 25:1, so precompute: the read path must be a few cache
-lookups. (2) Push costs ~200 inserts per post on average but 10^8 for one celebrity post, so the
+lookups. (2) Push costs ~200 inserts per post on average but 10⁸ for one celebrity post, so the
 design is a **hybrid**, and section 6.1 derives the threshold. (3) The ids-only timeline cache
 fits in ~13 TB of RAM; cache *layout* is a 5x cost lever. (4) Hydration (10 M lookups/s) and
 media egress (~370 Gb/s), not the timeline itself, are the dominant read costs.
@@ -170,7 +170,7 @@ Idempotency-Key: 7c1e9a52-4f0b-4c1f-9d7e-2b8b51f0a3d1
 The key is stored with a request fingerprint as in [`api_design/idempotency.hpp`](../api_design/idempotency.hpp):
 a retry replays the stored 201; the same key with a different body gets 422; a concurrent
 duplicate gets 409. Post IDs are 64-bit, time-ordered and returned as **strings** (JavaScript
-loses integers above 2^53).
+loses integers above 2⁵³).
 
 **Load the home feed**
 
@@ -382,7 +382,7 @@ time, a load meets a slow one with chance $1 - 0.99^4 = 0.04$: the fan-out-tail 
 
 | Option | How it works | Pros | Cons | Use when |
 |---|---|---|---|---|
-| **Push** (fan-out on write) | On post, append the id to every follower's timeline | Reads are one key lookup; latency independent of followee count | Write amplification = follower count; 10^8 inserts for a celebrity post; wasted work for inactive followers | Most authors; read-heavy products |
+| **Push** (fan-out on write) | On post, append the id to every follower's timeline | Reads are one key lookup; latency independent of followee count | Write amplification = follower count; 10⁸ inserts for a celebrity post; wasted work for inactive followers | Most authors; read-heavy products |
 | **Pull** (fan-out on read) | On read, fetch recent posts of every followee and merge | No write amplification; always fresh; deletes trivially honored | Read cost = followees × lookups; 200-way scatter-gather per load, tail latency grows with fan-out | Small scale, or when you have an in-memory index per user (Facebook Multifeed, LinkedIn FollowFeed) |
 | **Hybrid** | Push for normal authors, pull for authors above a follower threshold; merge at read | Bounds write amplification and read fan-out | Two code paths; merge logic; threshold tuning | Asymmetric graphs at scale (Twitter-like) |
 | **Per-edge selective** | Decide push or pull per (producer, consumer) pair by comparing the producer's post rate with the consumer's read rate | Minimizes total cost provably: the total is a sum with one separate term per edge, so the cheaper choice on every edge gives the cheapest sum (Feeding Frenzy, SIGMOD 2010) | Per-edge state and complexity | Refinement once the hybrid exists |
@@ -520,7 +520,7 @@ whichever shard holds it runs hot regardless of how many shards you add.
 | Hot-key replicas `post:{id}#r` | Write r copies, read a random one | Spreads one key over r shards | r writes per update | Hot keys that change often |
 | Leases + stale-while-revalidate | First misser fills; others wait or get stale | No stampede on expiry | Waiters see fill latency | Every look-aside fill ([`caching/stampede.hpp`](../caching/stampede.hpp)) |
 
-**Counters.** Like counts on a viral post take ~10^4 writes/s on one row. Write likes to a
+**Counters.** Like counts on a viral post take ~10⁴ writes/s on one row. Write likes to a
 sharded counter (`likes:{post}#{0..15}`, salted as in [`partitioning/hotkeys.hpp`](../partitioning/hotkeys.hpp))
 or to a log aggregated every second by a stream job ([`stream_processing`](../stream_processing/));
 the displayed count is approximate by design ("1.2K").
@@ -638,7 +638,7 @@ the post ids (2.4x less timeline RAM).
 
 1. **Operations are not equal: count keys, not ops.** Push wins on raw operation count for
    almost every edge (posts/day ≪ loads/day), yet celebrities must be pulled, because pull
-   reads converge on one cacheable key while push writes scatter across 10^8 keys. Saying
+   reads converge on one cacheable key while push writes scatter across 10⁸ keys. Saying
    this, with the L1 arithmetic, is the single clearest principal signal.
 2. **The timeline is a cache, so design for its loss.** If you can rebuild everything from posts
    and graph, you can store timelines in cheap volatile RAM with no backups, restart freely and
@@ -656,7 +656,7 @@ the post ids (2.4x less timeline RAM).
 
 ## 13. Common mistakes and red flags
 
-- Pure fan-out on write "with Kafka to absorb it": ignores that one celebrity post is 10^8
+- Pure fan-out on write "with Kafka to absorb it": ignores that one celebrity post is 10⁸
   writes and a minute of the whole fleet.
 - Pure fan-out on read with a 200-way scatter-gather on every load and no per-user index: the
   p99 of the slowest of 200 lookups is your feed latency ($1 - 0.99^{200} = 0.87$: 87% of loads meet
@@ -675,7 +675,7 @@ the post ids (2.4x less timeline RAM).
 
    Fan-out only affects future posts, so backfill: on follow, append the followee's last N posts
    (from `recent:{author}` or the posts DB) into the follower's timeline, merged by id. It is one
-   small async job per follow (follows are ~10^3–10^4/s), idempotent because appends dedupe by
+   small async job per follow (follows are ~10³–10⁴/s), idempotent because appends dedupe by
    post id. On unfollow, don't scrub the timeline: filter at read time using the `following`
    set (or a small "recently unfollowed" set), and let entries age out.
 
@@ -764,7 +764,7 @@ the post ids (2.4x less timeline RAM).
     100 M × 16 B = 1.6 GB of timeline RAM per copy. Pull: one append to `recent:{author}`;
     then each of the followers' feed loads does one extra lookup, almost all served from a
     1-second L1 on each of ~224 feed servers, so the cache sees ~220 fetches/s for that key.
-    The pull model converts 10^8 scattered writes into one hot read that caching handles.
+    The pull model converts 10⁸ scattered writes into one hot read that caching handles.
 
     </details>
 

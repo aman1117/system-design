@@ -1172,7 +1172,7 @@ Answer each one out loud in under two minutes, then open the answer.
    correlated failures (shared deploys, config, retry storms) break the parallel formula.
 
    **Follow-up:** The two replicas share a config push pipeline. Re-estimate. — Add a
-   common-cause term: P(both down) ≈ 0.01^2 + c, where c is the fraction of time a shared cause
+   common-cause term: P(both down) ≈ 0.01² + c, where c is the fraction of time a shared cause
    (a bad push) takes both down. Once c exceeds 0.0001, about 4 minutes a month, it dominates
    the double failure. Stagger pushes so one bad push hits one replica.
 

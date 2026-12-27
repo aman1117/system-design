@@ -78,8 +78,8 @@ Section 6.4 fixes this.
 **Concurrent connections:** 30% × 500 M = **150 M** WebSockets at peak.
 
 **Connection servers.** With the `ws_fanout.hpp` assumptions (64 GB box, half for connections,
-32 KB per connection, 10^6 file descriptors, 70% target): 64 GB is $64 \cdot 2^{20}$ KB, so half of it
-holds 1.05 M connections, the descriptors cap that at 10^6, and
+32 KB per connection, 10⁶ file descriptors, 70% target): 64 GB is $64 \cdot 2^{20}$ KB, so half of it
+holds 1.05 M connections, the descriptors cap that at 10⁶, and
 $\min(64 \cdot 2^{20} \cdot 0.5/32,\ 10^6) \times 0.7 = 700\text{k}$ connections per box (N+2 = two
 spare boxes):
 
@@ -98,9 +98,9 @@ Say this out loud and load-test it.
 
 | Item | Arithmetic | Result |
 |---|---|---|
-| Text, server-side history | 2×10^10 × 200 B = 4 TB/day; × 365 = 1.46 PB/year; × 3 replicas | **4.38 PB/year** |
+| Text, server-side history | 2×10¹⁰ × 200 B = 4 TB/day; × 365 = 1.46 PB/year; × 3 replicas | **4.38 PB/year** |
 | Text, store-and-forward (delete on delivery) | ~231 k/s × 200 B × mean residence ~10 min for the undelivered tail (assume); Little's law: amount present = arrival rate × time each item stays | **~30 GB** resident, plus 30-day undelivered tail |
-| Media | 2×10^9 × 100 KB = 200 TB/day; × 365 | **73 PB/year** (blob storage) |
+| Media | 2×10⁹ × 100 KB = 200 TB/day; × 365 | **73 PB/year** (blob storage) |
 | Session registry | 150 M sessions × ~100 B; ~700 k lookups/s at ~70 k per node | 15 GB, spread over ~10 Redis primaries for the lookups, not for the memory |
 
 **Bandwidth:** text 463 k × 200 B = 93 MB/s = **0.74 Gb/s** at peak (negligible); media upload
@@ -109,7 +109,7 @@ Say this out loud and load-test it.
 **So what.** (1) Size the real-time tier on **memory per connection**, not QPS. (2) Message
 bandwidth is tiny; **media** dominates bytes and goes to [`blob_storage`](../blob_storage/) via
 presigned uploads, never through gateways. (3) **Presence** dominates frames unless made lazy.
-(4) The **retention model** is a ~10^5 swing in text storage and decides whether you run a
+(4) The **retention model** is a ~10⁵ swing in text storage and decides whether you run a
 petabyte-scale database at all.
 
 ## 3. API design

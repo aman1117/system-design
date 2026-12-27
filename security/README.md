@@ -798,7 +798,7 @@ the wrapped DEK with the ciphertext. `EnvelopeStore` adds the multi-tenant level
 
 ![Bytes touched and wall-clock time of a key rotation](images/envelope_rotation.svg)
 
-**What to look at:** left, re-encrypting grows with the data (red, read + write: 2 × 10^14 bytes at
+**What to look at:** left, re-encrypting grows with the data (red, read + write: 2 × 10¹⁴ bytes at
 100 TB), re-wrapping object DEKs with the object count (orange, 64 B per 1 MiB object: 6 GB,
 ~33,000× less), re-wrapping tenant keys is flat (green, 64 KB for 1,000 tenants); stars are the
 measured toy store. Right, a model of 100 TB, which is 100 TB / 1 MiB = $9.5 \times 10^7$ objects.
@@ -1747,9 +1747,9 @@ Answer each one out loud in under two minutes, then open the answer.
     consistency (zookies), caching, nesting limits, latency SLO, migration from per-service ACLs.
     Success criteria:
     - Check QPS and tuple storage estimated step by step. Reference: 20 M daily users × 30
-      document opens × ~5 checks per open (the doc, its folder, list filtering) = 3 × 10^9
+      document opens × ~5 checks per open (the doc, its folder, list filtering) = 3 × 10⁹
       checks/day ≈ 35k/s average, **~100k/s at a 3x peak**; 100 M users × 200 documents ×
-      ~5 tuples (owner, shares, parent) = **10^11 tuples ≈ 10 TB** at ~100 bytes with indexes,
+      ~5 tuples (owner, shares, parent) = **10¹¹ tuples ≈ 10 TB** at ~100 bytes with indexes,
       before replication. For the same assumptions you should land within ±50%.
     - Names the consistency trade-off (zookies vs always-fresh checks) with the latency it costs.
     - A nesting or fan-out limit with the dispatch count it bounds (section 8's table).
@@ -1764,11 +1764,11 @@ Answer each one out loud in under two minutes, then open the answer.
     - KMS calls per second at peak computed from the key hierarchy and cache TTLs, against a
       stated quota. Reference: with section 12's root → tenant key → DEK hierarchy, only tenant
       keys go to the KMS; 1,000 tenants × 200 servers each caching an unwrapped tenant key for
-      5 minutes is at most 1,000 × 200 / 300 s ≈ **670 calls/s**, vs ~10^5 reads/s if every
+      5 minutes is at most 1,000 × 200 / 300 s ≈ **670 calls/s**, vs ~10⁵ reads/s if every
       object's DEK were unwrapped by the KMS.
     - \$/month for the KMS and the re-wrap jobs, with the arithmetic and price assumptions
       (e.g. ~\$1 per key-month and ~\$0.03 per 10,000 requests, AWS KMS list prices in 2024):
-      670/s × 2.6 M s ≈ 1.7 × 10^9 requests ≈ **\$5k/month**, plus \$1 for the root key (or \$1k if
+      670/s × 2.6 M s ≈ 1.7 × 10⁹ requests ≈ **\$5k/month**, plus \$1 for the root key (or \$1k if
       each of the 1,000 tenants brings its own KMS key). A root rotation re-wraps 1,000 tenant
       keys, not 5 PB (section 12: 320 bytes for 5 keys).
     - Blast radius of one leaked tenant key (that tenant: ~5 TB on average) and of one leaked

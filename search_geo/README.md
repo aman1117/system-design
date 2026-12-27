@@ -804,7 +804,7 @@ are fixed at build (recall ceiling, memory, build time); pgvector defaults to $m
 searches until a rebuild, and Lucene builds one graph *per segment* (section 6), so queries
 visit every segment's graph and merges rebuild graphs in CPU. Measure recall against brute
 force on sampled real queries and alarm on it like any SLO. **When not to use HNSW:** vectors
-that do not fit in RAM (IVF-PQ or a disk graph such as DiskANN), small corpora (10^5 vectors
+that do not fit in RAM (IVF-PQ or a disk graph such as DiskANN), small corpora (10⁵ vectors
 scan in milliseconds, exactly), or mostly highly selective filters (section 8.5).
 
 ### 8.4 IVF and product quantization
@@ -1738,7 +1738,7 @@ Answer each one out loud in under two minutes, then open the answer.
     (recall 1.0 here, at 5x the cost), or, for very selective filters, pre-filter the allowed
     ids and scan them exactly; let a planner choose per query from the filter's cardinality.
 
-    **Follow-up:** The filter is a tenant id; 50,000 tenants range from 10 to 10^8 vectors. —
+    **Follow-up:** The filter is a tenant id; 50,000 tenants range from 10 to 10⁸ vectors. —
     Partition by tenant instead: flat indexes for small tenants packed together, an HNSW per
     large one, so selectivity is never tiny and isolation is structural
     ([`../interviews/33-vector-search-rag.md`](../interviews/33-vector-search-rag.md)).

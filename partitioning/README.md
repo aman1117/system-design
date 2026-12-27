@@ -75,7 +75,7 @@ one finishes in a second or two.
 
 **The problem.** A single database server has hard ceilings: disk (a few tens of TB of fast
 local NVMe is a big box), RAM for the working set (hundreds of GB to a few TB), write throughput
-(one WAL, one buffer pool, one set of cores: order of 10^4 to 10^5 small transactional writes
+(one WAL, one buffer pool, one set of cores: order of 10⁴ to 10⁵ small transactional writes
 per second for a well-tuned relational box) and blast radius (when it is down, everyone is down).
 Replication ([`../replication/`](../replication/)) copies the whole dataset to more machines: it
 multiplies **read** throughput and availability, but every replica still stores **all** the

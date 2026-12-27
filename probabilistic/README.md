@@ -42,7 +42,7 @@ Each header holds all the logic and is meant to be read; the program of the same
 | `hll.hpp`, `hll.cpp` | `HyperLogLog`: registers, raw / classic / Ertl estimators, merge, sparse mode, intersection. |
 | `sampling.hpp`, `sampling.cpp` | Algorithm R, Algorithm L (skips), A-Res weighted sampling, `merge_weighted`, `biased_sample` (negative control). |
 | `minhash.hpp`, `minhash.cpp` | `shingles`, `jaccard`, `MinHash`, `LSHIndex`, `candidate_probability`, `simhash`, `hamming`, synthetic near-duplicates. |
-| `sizing.hpp`, `sizing.cpp` | The interview calculator: bits per item, HLL precision, CMS dimensions, the 10^9-item memory table. |
+| `sizing.hpp`, `sizing.cpp` | The interview calculator: bits per item, HLL precision, CMS dimensions, the 10⁹-item memory table. |
 | `probabilistic_check.cpp` | 37 checks in under a second against brute force, formulas and guarantees, with negative controls (one hash for all k, identity hashing, arithmetic-mean HLL, biased reservoir, cuckoo delete hazard). |
 | `hll_visual.cpp` | A 16-register HyperLogLog step by step: hash bits, register, rho, estimate, duplicate, merge. |
 | `make_figures.cpp` → `images/` | Draws the nine figures from the module's own code. |
@@ -70,8 +70,8 @@ Everything is deterministic: the numbers quoted below are what you will see.
 ## 1. Why approximate: the memory/accuracy trade
 
 **The problem.** A web crawler has fetched 10 billion URLs and must decide, for each newly
-discovered link, whether it has seen it before. An exact set of 10^10 URLs at ~80 bytes each is
-~800 GB; even a half-full hash table of 64-bit fingerprints is ~150 GiB (10^10 × 8 bytes / 0.5 =
+discovered link, whether it has seen it before. An exact set of 10¹⁰ URLs at ~80 bytes each is
+~800 GB; even a half-full hash table of 64-bit fingerprints is ~150 GiB (10¹⁰ × 8 bytes / 0.5 =
 160 GB). A Bloom filter with a 1% false-positive rate needs 9.6 bits per URL, 11.2 GiB, and fits
 in one machine's RAM. The price: 1 in 100 genuinely new URLs is wrongly skipped as "seen", which
 for a crawler means a slightly lower coverage, a trade almost every crawler happily makes.
@@ -93,9 +93,9 @@ the counters or hashes that a sketch keeps. J is the similarity of two sets, fro
 | How similar are A and B? | the full sets | MinHash / SimHash (+ LSH) | ±√(J(1−J)/k) |
 | What is the p99? (quantiles) | all values, sorted | t-digest / DDSketch / KLL | rank or relative error ε ([`../observability/`](../observability/)) |
 
-Computed by `./run probabilistic/sizing` for 10^9 items:
+Computed by `./run probabilistic/sizing` for 10⁹ items:
 
-![Memory for 10^9 items: exact vs sketch](images/memory.svg)
+![Memory for 10⁹ items: exact vs sketch](images/memory.svg)
 
 **What to look at:** the x-axis is logarithmic. Counting distinct items exactly costs
 14.9 GiB (64-bit hashes in a hash table at 50% load); a HyperLogLog with 0.81% error costs
@@ -104,7 +104,7 @@ is 1.1 GiB, ~13× smaller than the fingerprint table, and nothing can beat the f
 $\log_2(1/p)$ bits per item (1.2 GiB at 0.1%). The reason, roughly: one more bit per item can at
 best halve the chance that a stranger is mistaken for a member, so reaching 1 in 1,000 takes
 $\log_2 1000 \approx 10$ halvings, 10 bits. A Count-Min sketch with error ≤ 1,000 events out
-of 10^9 is 72.6 MiB vs 3.0 GiB for an exact map of 10^8 keys. MinHash still needs 477 GiB for
+of 10⁹ is 72.6 MiB vs 3.0 GiB for an exact map of 10⁸ keys. MinHash still needs 477 GiB for
 a billion documents, which is why SimHash (7.5 GiB) exists.
 
 Three properties make sketches more than "small hash tables", and interviewers probe all three:
@@ -186,8 +186,8 @@ probability about $1 - e^{-n^2/2^{b+1}}$. The classic example: 23 people make 25
 $1 - e^{-253/365} = 0.50$, so two of them share a birthday half of the time. From
 `./run probabilistic/hashing`: with 32-bit fingerprints, 100,000 keys already collide with
 probability 0.688; with 64-bit fingerprints, a billion keys collide with probability 0.0267. So
-"store 64-bit hashes instead of URLs" is an almost exact dedupe. Up to ~10^9 items you probably
-see no collision at all. At 10^10 expect about $n^2/2^{65} \approx 2.7$ of them: three URLs in ten
+"store 64-bit hashes instead of URLs" is an almost exact dedupe. Up to ~10⁹ items you probably
+see no collision at all. At 10¹⁰ expect about $n^2/2^{65} \approx 2.7$ of them: three URLs in ten
 billion are wrongly skipped, which is fine for a crawler and not for payments.
 
 **Adversarial keys.** If users choose the keys (URLs, headers), a fast hash with a public
@@ -252,7 +252,7 @@ k^{*} = \frac{m}{n}\ln 2, \qquad p = 2^{-k^{*}} = 0.6185^{\,m/n}, \qquad \frac{m
 
 (The numbers are $0.6185 = 2^{-\ln 2}$, $1.44 = 1/\ln 2$ and, below, $0.4805 = (\ln 2)^2$.)
 
-**Sizing, worked.** 10^9 URLs at $p = 0.01$: $m/n = -\ln(0.01)/0.4805 = 9.59$ bits per item,
+**Sizing, worked.** 10⁹ URLs at $p = 0.01$: $m/n = -\ln(0.01)/0.4805 = 9.59$ bits per item,
 $k = 9.59 \times 0.693 = 6.6 \to 7$ hashes, $m = 9.59 \times 10^9$ bits = 1.12 GiB. Each
 additional 4.8 bits per item divides the FPR by 10. The item size does not matter: a Bloom
 filter of 2 KB documents costs the same as one of 8-byte IDs. Measured by
@@ -457,8 +457,8 @@ set, near the floor, ideal for immutable SSTables or shipped blocklists.
 
 ## 6. Count-Min sketch and Count sketch
 
-**The problem.** "How many times was this ad clicked in the last minute?" for 10^8 ads at
-10^6 events per second. An exact hash map of counters is gigabytes and must be sharded; what
+**The problem.** "How many times was this ad clicked in the last minute?" for 10⁸ ads at
+10⁶ events per second. An exact hash map of counters is gigabytes and must be sharded; what
 you usually need is accurate counts for the *frequent* items and "small" for the rest.
 
 **The mechanism** (Cormode & Muthukrishnan 2005). A table of $d$ rows × $w$ counters, one
@@ -495,7 +495,7 @@ Worked: $\varepsilon = 0.001$ and $\delta = 0.01$ give $w = 2{,}719$, $d = 5$: 1
 KiB at 4 bytes each, for *any* number of distinct items. (Why the factor $e$? Any $c > 1$ works,
 with $w = c/\varepsilon$ and $d = \ln(1/\delta)/\ln c$. The number of counters $w \cdot d$ is
 smallest where $c/\ln c$ is, at $c = e$.) The error is **additive**, $\varepsilon N$, and never
-negative: with $N = 10^9$ events it is at most $+10^6$, perfect for an ad with 10^7 clicks and
+negative: with $N = 10^9$ events it is at most $+10^6$, perfect for an ad with 10⁷ clicks and
 meaningless for one with 50. Count-Min answers questions about heavy items.
 
 **Count sketch** (Charikar, Chen, Farach-Colton 2002) adds a random sign $s_r(x) = \pm 1$ per row:
@@ -628,7 +628,7 @@ stream is uniform (nothing is above $N/k$ and the summary is noise).
 
 ## 8. HyperLogLog
 
-**The problem.** "How many distinct users visited each of our 10^5 pages today?" An exact
+**The problem.** "How many distinct users visited each of our 10⁵ pages today?" An exact
 set per page holds every user ID; summing across pages, regions and days multiplies it.
 Distinct counting is also not additive: per-hour uniques don't sum to per-day uniques, so you
 can't pre-aggregate counts, only *sets*, or sketches of sets that merge like sets.
@@ -674,7 +674,7 @@ harmonic one (theory 3.25%). LogLog (Durand & Flajolet 2003) averaged the regist
 
 **Sizing, worked.** With a 64-bit hash and $p = 14$: $m = 16{,}384$ registers, $\rho \le 51$
 fits in 6 bits, $16{,}384 \times 6 / 8$ = **12 KiB**, standard error $1.04/128 = 0.0081$, or 0.81%
-(1.96 × 0.81% = ±1.6% at 95% confidence), for 10^3 or 10^12 items alike: Redis's `PFCOUNT` (case
+(1.96 × 0.81% = ±1.6% at 95% confidence), for 10³ or 10¹² items alike: Redis's `PFCOUNT` (case
 study 13.3). Four times the memory halves the error: $p = 16$ is 48 KiB for 0.41%.
 
 ![HyperLogLog standard error vs number of registers](images/hll_error.svg)
@@ -723,7 +723,7 @@ relative error explodes; use MinHash (section 10) or theta sketches (section 11)
 **Sparse representation.** With 1,000 items at most 1,000 of 16,384 registers are non-zero.
 `HyperLogLog(14, seed, true)` starts sparse: it keeps the non-zero registers in a map until more
 than $m/4$ are set, 3,880 bytes instead of 12,288. Redis and HLL++ do the same (HLL++ also raises
-the precision to $p' = 25$ while sparse). It matters for one HLL *per key*: 10^8 pages × 12 KiB
+the precision to $p' = 25$ while sparse). It matters for one HLL *per key*: 10⁸ pages × 12 KiB
 dense is 1.1 TiB.
 
 **When not to use it.** When counts must be exact (billing on unique users, legal reporting);
@@ -923,7 +923,7 @@ exactly-once delivery or deduplication by (shard, minute) ([`../stream_processin
 
 | Design | Sketch | Why |
 |---|---|---|
-| [Web crawler](../interviews/09-web-crawler.md) | Bloom filter (seen URLs), SimHash/MinHash (near-dup pages) | 10^10 URLs don't fit in RAM; a false positive skips one page |
+| [Web crawler](../interviews/09-web-crawler.md) | Bloom filter (seen URLs), SimHash/MinHash (near-dup pages) | 10¹⁰ URLs don't fit in RAM; a false positive skips one page |
 | [Ad click aggregator](../interviews/18-ad-click-aggregator.md) | HLL (unique users per ad), CMS + heap / Space-Saving (top ads) | per-minute sketches merge into any window; billing stays exact |
 | [Typeahead](../interviews/08-typeahead.md) | Count-Min + heap / Space-Saving over a sliding window | trending without a counter per query |
 | [Metrics and monitoring](../interviews/16-metrics-monitoring.md) | HLL for series cardinality, DDSketch/t-digest for latency | mergeable across hosts and time |
@@ -990,7 +990,7 @@ real-time dashboard."
 
 - **Context:** Google computes distinct counts over enormous datasets; BigQuery exposes
   `APPROX_COUNT_DISTINCT` and mergeable `HLL_COUNT` sketches based on HLL++.
-- **Problem:** The original HLL's 32-bit hash collides near 10^9 items, its mid-range estimate
+- **Problem:** The original HLL's 32-bit hash collides near 10⁹ items, its mid-range estimate
   is biased (section 8), and small sketches waste memory.
 - **What they did:** A 64-bit hash; empirical bias correction (measured bias tables,
   nearest-neighbour interpolation) up to about 5m; a sparse representation with higher
@@ -1078,7 +1078,7 @@ real-time dashboard."
 - **Sketch parameters are a schema.** Hash function, seed, $p$, $w$, $d$, $m$, $k$ are part of
   the data format; changing any one makes old and new sketches unmergeable. Persist them next
   to the bytes and version them.
-- **Know when the sketch loses.** 10^8 keys with a mean of 50 members cost 1.1 TiB as dense
+- **Know when the sketch loses.** 10⁸ keys with a mean of 50 members cost 1.1 TiB as dense
   HLLs vs ~40 GB as exact 64-bit sets: use sparse modes, smaller $p$, or exact sets below a
   threshold. (Take the mean, not the median: a few huge keys can hold most of the members.)
 - **Rollups must be idempotent or deduplicated.** OR and max tolerate replays; sums
@@ -1183,7 +1183,7 @@ Answer each one out loud in under two minutes, then open the answer.
    Not from a plain one. Use a counting Bloom filter (4× memory; deleting a never-added item
    corrupts it), a cuckoo or quotient filter, or rebuild from the source of truth.
 
-   **Follow-up:** 10^9 items, 0.1% FPR, with deletes: counting Bloom or cuckoo, and how much
+   **Follow-up:** 10⁹ items, 0.1% FPR, with deletes: counting Bloom or cuckoo, and how much
    memory? — Counting Bloom: 4 x 14.4 = 57.6 bits per item, 6.7 GiB. Cuckoo with 4-slot buckets:
    about 13.6 bits, 1.6 GiB, two cache lines per lookup. Cuckoo wins, but plan the headroom:
    inserts start failing near 95% load and it cannot grow in place.
@@ -1212,7 +1212,7 @@ Answer each one out loud in under two minutes, then open the answer.
    0.09%. The paper's "below 3%" is for semi-sorted buckets, which save one bit per item
    (section 5).
 
-   **Follow-up:** The set is static: a 10^7-URL blocklist shipped to every client at 0.1%. — Use
+   **Follow-up:** The set is static: a 10⁷-URL blocklist shipped to every client at 0.1%. — Use
    an XOR or binary fuse filter: about $1.13 \log_2(1000) = 11.3$ bits per item, 14 MB, vs 18 MB
    for Bloom and ~17 MB for cuckoo, and three memory reads per query. It cannot take inserts, so
    ship a new filter per release plus a small Bloom delta for urgent additions.
@@ -1309,7 +1309,7 @@ Answer each one out loud in under two minutes, then open the answer.
     estimate is $\alpha_m m^2 / \sum 2^{-M_j}$ (harmonic mean), error $1.04/\sqrt{m}$; duplicates
     change nothing.
 
-    **Follow-up:** Why must the hash be 64-bit at 10^9 items? — With 32 bits, $10^9$ items map to
+    **Follow-up:** Why must the hash be 64-bit at 10⁹ items? — With 32 bits, $10^9$ items map to
     only about $2^{32}(1 - e^{-10^9/2^{32}}) = 0.89 \times 10^9$ distinct hash values (the balls
     in bins of section 8: this is the number of non-empty bins), an 11% undercount no estimator
     can fix, and $\rho$ saturates at $32 - p$. HLL++ moved to a 64-bit hash for exactly this
@@ -1334,7 +1334,7 @@ Answer each one out loud in under two minutes, then open the answer.
     $1.04/\sqrt{m} \le 0.01$ needs $m \ge 10{,}816$: $p = 14$, 12 KiB (0.81%). 0.1% needs
     $m \ge 1.08 \times 10^6$: $p = 21$, about 1.5 MiB. Error halves per 4× memory.
 
-    **Follow-up:** You need 1% error per page for 10^8 pages; how much memory? — Dense:
+    **Follow-up:** You need 1% error per page for 10⁸ pages; how much memory? — Dense:
     $10^8 \times 12$ KiB = 1.1 TiB. But most pages have few visitors: sparse encoding costs a
     few bytes per non-zero register, and exact sets are cheaper below ~1,000 members, so a
     tiered layout (exact, then sparse, then dense) costs a small fraction of that; measure the
@@ -1549,7 +1549,7 @@ Answer each one out loud in under two minutes, then open the answer.
    (0.19% → ~0.09%, as the paper reports); a rebuild into 2x the buckets from the source of
    truth loses 0 keys and lands at ~48% load.
 10. **Design:** write a one-page design doc (use the templates in [`../principal/`](../principal/))
-    for "unique viewers per video per day for 10^9 videos", with sketch choice, memory, merge
+    for "unique viewers per video per day for 10⁹ videos", with sketch choice, memory, merge
     path, accuracy SLO and the exact fallback.
     Success criteria:
     - Memory arithmetic shown both ways and a tiered layout (exact set → sparse → dense) sized
@@ -1570,7 +1570,7 @@ Answer each one out loud in under two minutes, then open the answer.
     Success criteria:
     - Every sketch is placed (ingest, rollup, serving) with its parameters ($p$, $w \times d$,
       $k$) and memory per key and window. Reference: a dense $p = 14$ HLL per ad per minute is
-      12 KiB × 10^6 ads × 1,440 = **17.7 TB/day**, so keep minute sketches only for the active
+      12 KiB × 10⁶ ads × 1,440 = **17.7 TB/day**, so keep minute sketches only for the active
       window (or sparse) and roll up to hours; a Count-Min for top ads at $\varepsilon = 10^{-4}$,
       $\delta = 10^{-3}$ is $w = 27{,}183$, $d = 7$: ~760 KB at 4-byte counters per window.
     - Rollups are keyed by (shard, window) and overwrite; the doc says why sums (Count-Min) need

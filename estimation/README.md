@@ -38,7 +38,7 @@ against a simulation.
 | `estimate.hpp` | Units and formatters (`human_bytes`, `human_time`, `human_bits`) with their inverse `parse_quantity`; the classic and 2020s latency tables; `min_rtt_ms` (light in fiber); rules of thumb with their error; `servers_needed` (utilization target, N+2, and two zone-loss policies: survivors stay at the target, or may reach an `emergency_util`); `usl`/`usl_peak` (Amdahl and the Universal Scalability Law); `Calc`, a recorded estimate, and three worked examples (`twitter_like`, `chat_app`, `video_site`). |
 | `queue_sim.hpp` | `Dist` (exponential, deterministic, Erlang, hyperexponential, lognormal with a chosen cv); closed forms `mm1`, `erlang_c`, `mmc_wq`, `mg1_wq` (Pollaczek-Khinchine), `kingman_wq` and the inverse `max_load_for_slo`; two simulators: `fcfs_waits` (Lindley's recursion) and `event_sim` (event heap, FIFO/LIFO, integrates n(t) for Little's law). |
 | `tail.hpp` | `Leaf` (lognormal body + rare slow mode), `p_any_slow`, `fanout_quantile`, `fanout_sim`, `hedged_sim` (independent copies), `cluster_sim` (20 FCFS servers, hedging with an optional budget, the effective load `rho_eff` and per-slice latency so you can watch a hedge storm's backlog grow), and the naive p99 estimators used as negative controls. |
-| `availability.hpp` | The nines (`downtime`), `series`/`parallel`/`k_of_n`, block diagrams evaluated by formula (`availability`) and over all 2^n states (`brute_force`), `steady_state`, durability (`mttdl_exact`, `mttdl_approx`, `simulate_mttdl`) and correlated loss (`p_loss_random` vs `p_loss_copysets`). |
+| `availability.hpp` | The nines (`downtime`), `series`/`parallel`/`k_of_n`, block diagrams evaluated by formula (`availability`) and over all 2ⁿ states (`brute_force`), `steady_state`, durability (`mttdl_exact`, `mttdl_approx`, `simulate_mttdl`) and correlated loss (`p_loss_random` vs `p_loss_copysets`). |
 | `estimate.cpp`, `queue_sim.cpp`, `tail.cpp`, `availability.cpp` | The programs: each prints the tables of the header with the same name. |
 | `estimation_check.cpp` | 32 checks in under a second: every formula in this README vs simulation or brute force, and three negative controls (p99 from the mean, a shared dependency, unbudgeted hedging). |
 | `queue_visual.cpp` | Terminal walkthrough: an M/M/1 queue event by event, a Gantt chart, Little's law checked on that run, the hockey stick, pooling. |
@@ -168,16 +168,16 @@ tell whether the measurement makes sense.
 **The problem:** half of all estimation errors are unit errors: bits vs bytes, GB vs GiB, per day vs
 per second, peak vs average. `estimate.hpp` makes units explicit and its check proves the formatters
 and parser round-trip (`parse_quantity(human_bytes(x)) == x` within 0.48% for 9,000 random values
-from 1 ns to 10^21 bytes: three significant digits).
+from 1 ns to 10²¹ bytes: three significant digits).
 
 | Power | Approx | Name | Typical thing of that size |
 |---|---|---|---|
-| 2^10 | 10^3 | KiB (≈ KB) | a short JSON document |
-| 2^20 | 10^6 | MiB (≈ MB) | a photo |
-| 2^30 | 10^9 | GiB (≈ GB) | an hour of HD video |
-| 2^40 | 10^12 | TiB (≈ TB) | one large HDD |
-| 2^50 | 10^15 | PiB (≈ PB) | a large data warehouse |
-| 2^60 | 10^18 | EiB (≈ EB) | a hyperscale object store |
+| 2¹⁰ | 10³ | KiB (≈ KB) | a short JSON document |
+| 2²⁰ | 10⁶ | MiB (≈ MB) | a photo |
+| 2³⁰ | 10⁹ | GiB (≈ GB) | an hour of HD video |
+| 2⁴⁰ | 10¹² | TiB (≈ TB) | one large HDD |
+| 2⁵⁰ | 10¹⁵ | PiB (≈ PB) | a large data warehouse |
+| 2⁶⁰ | 10¹⁸ | EiB (≈ EB) | a hyperscale object store |
 
 **Sizes worth memorising:** an int64 or timestamp 8 B; a UUID 16 B (36 chars as text); IPv4 4 B,
 IPv6 16 B; a short post with metadata a few hundred bytes; a photo 100 KB–few MB; an hour of
@@ -188,16 +188,16 @@ video at 5 Mb/s 2.25 GB.
 
 | Rule | Exact value | Error of the rule |
 |---|---|---|
-| 1 day ≈ 10^5 s | 86,400 s | **+15.7%** |
-| 1 year ≈ 3 × 10^7 s | 31,536,000 s | −4.9% |
-| 2^10 ≈ 10^3 | 1,024 | −2.3% |
-| 2^30 ≈ 10^9 (GiB vs GB) | 1,073,741,824 | −6.9% |
-| 2^40 ≈ 10^12 (TiB vs TB) | 1,099,511,627,776 | −9.1% |
+| 1 day ≈ 10⁵ s | 86,400 s | **+15.7%** |
+| 1 year ≈ 3 × 10⁷ s | 31,536,000 s | −4.9% |
+| 2¹⁰ ≈ 10³ | 1,024 | −2.3% |
+| 2³⁰ ≈ 10⁹ (GiB vs GB) | 1,073,741,824 | −6.9% |
+| 2⁴⁰ ≈ 10¹² (TiB vs TB) | 1,099,511,627,776 | −9.1% |
 | 1 M requests/day ≈ 12 QPS | 11.57 QPS | +3.7% |
 
-"1 day ≈ 10^5 s" is 16% off: fine (other assumptions are worse) but worth saying. The GiB/GB gap
-grows with each power: 7% at giga, 9% at tera, 13% at exa. The reason: 2^10 is 1.024 × 10^3, and
-every further step multiplies by 1.024 again. A TiB is 2^40 = (2^10)^4 bytes, which is 1.024^4 =
+"1 day ≈ 10⁵ s" is 16% off: fine (other assumptions are worse) but worth saying. The GiB/GB gap
+grows with each power: 7% at giga, 9% at tera, 13% at exa. The reason: 2¹⁰ is 1.024 × 10³, and
+every further step multiplies by 1.024 again. A TiB is 2⁴⁰ = (2¹⁰)⁴ bytes, which is 1.024⁴ =
 1.0995 TB, so a TB is 1 − 1/1.0995 = 9% smaller.
 
 **Percent or percentage points?** Going from 80% to 85% busy adds 5 percentage *points*. In percent
@@ -207,7 +207,7 @@ it is 85/80 − 1 = 6.25% more load. This README says "points" when it means poi
 Multiply by 8. A "10 Gb NIC" moves at most 1.25 GB/s; 1 PB/day of egress is 1e15 × 8 / 86,400 ≈
 **93 Gb/s** average. `human_bits()` takes bytes/s and prints bits/s so you can't forget.
 
-**Requests per day to QPS:** divide by 86,400 (or 10^5 in your head): 1 M/day ≈ 12 QPS,
+**Requests per day to QPS:** divide by 86,400 (or 10⁵ in your head): 1 M/day ≈ 12 QPS,
 100 M/day ≈ 1,160 QPS, 1 B/day ≈ 11,600 QPS, 10 B/day ≈ 116,000 QPS.
 
 **Peak vs average.** Human traffic is diurnal: the busiest hour is typically 2–3× the daily
@@ -235,7 +235,7 @@ flowchart LR
     E --> I["Cache<br/>hot fraction of working set"]
 ```
 
-Then **sanity-check**: compare with something you know (one server does ~10^3–10^5 simple
+Then **sanity-check**: compare with something you know (one server does ~10³–10⁵ simple
 requests/s; one SSD stores a few TB; one NIC moves ~10–100 Gb/s), and **name the dominant
 cost** (storage, egress, or compute): that's where design effort should go.
 
@@ -1004,7 +1004,7 @@ failures ($\mu \gg \lambda$), so the last term is far bigger than the others, an
 $\text{MTTF}^2/(2 \cdot \text{MTTR})$.
 
 `mttdl_exact()` implements the recursion (all terms are positive, so nothing cancels and it stays
-accurate when MTTF/MTTR is 10^5, where a generic linear solver loses all precision). The check
+accurate when MTTF/MTTR is 10⁵, where a generic linear solver loses all precision). The check
 confirms it against Monte Carlo (80.0 vs 79.0 for MTTF 5, MTTR 1) and the approximation (5.55e9
 years in both).
 
@@ -1020,11 +1020,11 @@ Gibson, FAST 2007) found annual replacement rates of typically 2–4%, so take A
 
 (Annual probability of losing one replica group, independent failures.) A loss that comes once per
 MTTDL on average hits a given year with probability $1 - e^{-T/\text{MTTDL}}$, where $T$ is one
-year. For tiny values that is about $T/\text{MTTDL}$: 1 / (5.55 × 10^9) = 1.8 × 10^−10. Repair speed
+year. For tiny values that is about $T/\text{MTTDL}$: 1 / (5.55 × 10⁹) = 1.8 × 10⁻¹⁰. Repair speed
 is as powerful as replica count: with 3 replicas MTTDL scales as $1/\text{MTTR}^2$, so repairing in
 1 hour instead of 24 buys almost 3 nines, which is why stores re-replicate from hundreds of peers in
 parallel. And multiply by the number of groups: the *expected* chunks lost per year is $N \cdot p$
-whatever the correlation, so 10^9 chunks at 1.8e-10 lose ~0.2 chunks a year.
+whatever the correlation, so 10⁹ chunks at 1.8e-10 lose ~0.2 chunks a year.
 
 **Correlated failures dominate.** Power events, rack switches and bad firmware take out many
 machines at once; Google's study of its storage fleet (Ford et al., OSDI 2010) found that such
@@ -1046,13 +1046,13 @@ of a 1,000-node cluster (10 nodes) dies at once.
 **What to look at:** left, annual loss probability of a replica group vs MTTR: each extra
 replica shifts the curve down by roughly MTTF/MTTR (3–5.5 orders of magnitude here), and each
 10× faster repair gains $r-1$ decades. Right, the chance that 10 or 20 simultaneous node
-failures destroy some chunk: random placement (solid) saturates at 1 beyond ~10^6 (20 failures)
-to ~10^7 (10 failures) chunks, copysets (dashed) stay flat at 2.4e-4 and 2.3e-3. The trade-off:
+failures destroy some chunk: random placement (solid) saturates at 1 beyond ~10⁶ (20 failures)
+to ~10⁷ (10 failures) chunks, copysets (dashed) stay flat at 2.4e-4 and 2.3e-3. The trade-off:
 copysets lose data far less often, but lose a whole group at once and repair from fewer peers.
 The check verifies both formulas by simulation (5 of 30 nodes failing: 0.109 vs 0.116 and 0.510
 vs 0.523 random, 0.023 vs 0.025 copysets).
 
-**"Eleven nines" of durability** (Amazon S3's public design target) means ~10^-11 annual loss
+**"Eleven nines" of durability** (Amazon S3's public design target) means ~10⁻¹¹ annual loss
 per object: with 10 million objects, one loss every 10,000 years *under the model*. Getting there
 takes erasure coding across failure domains, fast parallel repair, checksums and scrubbing
 ([`../blob_storage/`](../blob_storage/)), plus backups against what no model captures: a
@@ -1310,9 +1310,9 @@ databases, stateful services, GPU fleets.
 ## 15. Practical tips, debugging and common interview mistakes
 
 - **Write assumptions next to the numbers** and keep one or two significant digits, in powers
-  of ten: 2 × 10^8 users × 10 = 2 × 10^9 requests/day ≈ 2 × 10^4 QPS.
-- **Sanity-check against anchors:** a server does 10^3–10^5 simple req/s, an NVMe SSD a few
-  GB/s and 10^5+ IOPS, a 10 Gb/s NIC ~1 GB/s.
+  of ten: 2 × 10⁸ users × 10 = 2 × 10⁹ requests/day ≈ 2 × 10⁴ QPS.
+- **Sanity-check against anchors:** a server does 10³–10⁵ simple req/s, an NVMe SSD a few
+  GB/s and 10⁵+ IOPS, a 10 Gb/s NIC ~1 GB/s.
 - **Budget latency per hop, but never add p99s.** Means add up over sequential hops; percentiles
   don't. Take a 200 ms p99 SLO over 4 hops of 50 ms each. If every hop meets its 50 ms only at the
   p99, a request meets at least one slow hop with probability $1 - 0.99^4$ = 3.9%, not 1%. Hold each
@@ -1334,7 +1334,7 @@ Answer each one out loud in under two minutes, then open the answer.
 1. [Senior] Convert 1 billion requests per day to average and peak QPS.
    <details><summary>Answer</summary>
 
-   10^9 / 86,400 ≈ 11,600 QPS (≈ 10^4 with the 10^5 s/day rule, 14% low). Diurnal peak ×2–3 ≈ 23–35k
+   10⁹ / 86,400 ≈ 11,600 QPS (≈ 10⁴ with the 10⁵ s/day rule, 14% low). Diurnal peak ×2–3 ≈ 23–35k
    QPS; for event-driven traffic say so and use a larger factor.
 
    **Follow-up:** Your product is global, not one region. How does the peak factor change? —
@@ -1547,7 +1547,7 @@ Answer each one out loud in under two minutes, then open the answer.
     do?
     <details><summary>Answer</summary>
 
-    First the arithmetic: 0.9995^20 ≈ 99.0% (~87 h/year down) if failures are independent and
+    First the arithmetic: 0.9995²⁰ ≈ 99.0% (~87 h/year down) if failures are independent and
     nothing degrades gracefully, so the target is impossible as designed. Then the levers: make
     most dependencies soft (cache with stale-if-error, queue writes, hide a feature), require
     99.99% from the few that stay hard, add redundancy where a dependency fails independently, and
@@ -1590,7 +1590,7 @@ Answer each one out loud in under two minutes, then open the answer.
     <details><summary>Answer</summary>
 
     With many chunks, almost every r-node subset holds some chunk, so losing any r nodes loses
-    data (10 of 1,000 nodes, 10^6 chunks: 51%). Copysets cut that to 0.024%, at the cost of
+    data (10 of 1,000 nodes, 10⁶ chunks: 51%). Copysets cut that to 0.024%, at the cost of
     slower repair and bigger, rarer losses.
 
     **Follow-up:** Copysets make loss rarer but bigger. When would you still choose random
@@ -1709,7 +1709,7 @@ Answer each one out loud in under two minutes, then open the answer.
    Which fan-out row fails, by how much, and when is the union bound good enough?
    <details><summary>Observed</summary>
 
-   One line fails: "P(fan-out hits a slow leaf) == 1 - (1 - p)^n", with n = 100 at 63.2% simulated
+   One line fails: "P(fan-out hits a slow leaf) == 1 - (1 - p)ⁿ", with n = 100 at 63.2% simulated
    vs 100.0% from the bound; n = 1 and n = 10 are within tolerance (the exact value at n = 10 is
    9.6%, the bound 10.0%). The bound counts the overlap of two slow leaves twice. There are
    $n(n-1)/2$ pairs of leaves, and both leaves of a pair are slow with probability $p^2$, so the
@@ -1722,7 +1722,7 @@ Answer each one out loud in under two minutes, then open the answer.
    <details><summary>Observed</summary>
 
    Two lines fail: "MTTDL: absorbing Markov chain == Monte Carlo" (9.2 vs 79.0 in the accelerated
-   case) and "MTTDL ~ MTTF^3 / (3 MTTR^2)" (91.7 years vs 5.55e9 years at AFR 2%, MTTR 24 h). The
+   case) and "MTTDL ~ MTTF³ / (3 MTTR²)" (91.7 years vs 5.55e9 years at AFR 2%, MTTR 24 h). The
    term is the time spent climbing back up after a repair wins the race: without it the model
    assumes every failure is followed by the next one, i.e. repair never happens, which is why the
    result collapses to roughly the sum of the three failure times.
@@ -1785,7 +1785,7 @@ Answer each one out loud in under two minutes, then open the answer.
     make soft (cached, async, degradable) to reach 99.95%.
     Success criteria:
     - The all-hard baseline is computed and matches `brute_force()` exactly (12 independent
-      services at 99.95% each give 0.9995^12 = **99.40%**, ~52 h/year down, before any sharing).
+      services at 99.95% each give 0.9995¹² = **99.40%**, ~52 h/year down, before any sharing).
     - At least one shared dependency is modelled once (not as independent copies) and its effect
       quantified.
     - The final design reaches ≥ 99.95% in the model, and each soft call names its degraded

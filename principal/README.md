@@ -1138,10 +1138,10 @@ Answer each one out loud in under two minutes, then open the answer.
    100M/day ÷ 86,400 ≈ 1,157/s, ×3 ≈ 3.5k/s peak. 100 GB/day × 365 ≈ 36.5 TB, ×3 replicas ≈ 110
    TB/year. Modest; the fan-out (×200 ≈ 700k inserts/s peak) is the hard part.
 
-   **Follow-up:** Followers are Zipf-distributed and big accounts post more. Is ×200 still right? — No: the average hides the head. If the top 1,000 accounts average 20M followers and post 5 times a day, they alone generate 10^11 inserts/day (~1.2M/s), more than the average-based figure, which is why you size fan-out for the head and pull the celebrities (`../interviews/05-news-feed.md` section 2).
+   **Follow-up:** Followers are Zipf-distributed and big accounts post more. Is ×200 still right? — No: the average hides the head. If the top 1,000 accounts average 20M followers and post 5 times a day, they alone generate 10¹¹ inserts/day (~1.2M/s), more than the average-based figure, which is why you size fan-out for the head and pull the celebrities (`../interviews/05-news-feed.md` section 2).
 
    </details>
-6. [Senior] Why is "1 day ≈ 10^5 s" fine, and which errors are not?
+6. [Senior] Why is "1 day ≈ 10⁵ s" fine, and which errors are not?
    <details><summary>Answer</summary>
 
    It is 16% off and changes no decision. Not fine: errors of 8x and more, such as bits vs bytes
@@ -1452,7 +1452,7 @@ Answer each one out loud in under two minutes, then open the answer.
    (compare with [`../interviews/24-llm-serving-platform.md`](../interviews/24-llm-serving-platform.md)).
    Reference, with interview 24's numbers: 4.6M output tokens/s on average at its planning point
    of ~1,450 output tokens/s per GPU is ~3,200 GPUs before peak headroom; at an assumed
-   \$2.50/GPU-hour that is \$2.50 / (1,450 x 3,600 / 10^6) ≈ \$0.48 per million output tokens.
+   \$2.50/GPU-hour that is \$2.50 / (1,450 x 3,600 / 10⁶) ≈ \$0.48 per million output tokens.
    Success: the drill reproduces these to 1% from the same inputs, and the check recomputes them.
 10. **Design: an ADR.** Your team must choose self-hosted Kafka vs a managed service. Use
     `build_vs_buy()` and `tradeoff_matrix.hpp`, and fill in a copy of `templates/adr.md`

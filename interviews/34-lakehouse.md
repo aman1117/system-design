@@ -547,7 +547,7 @@ day they were active, so a monthly batch touches nearly every file of the 3.1 PB
 | Rewrite per request | `DELETE` with copy-on-write for each user | Simple | Each request rewrites a large part of the table | Small tables |
 | **Batched deletes with deletion vectors + periodic purge** | Daily `DELETE` writes bitmaps (rows invisible at once); rolling rewrite of files with deleted rows; then expire snapshots | Cheap daily; bounded purge | Physical deletion only after rewrite + expiry | Fact tables |
 | **PII in a separate identity table** | Events carry a surrogate `user_sk`; names, emails and phones only in `identity.users` | Erasure of direct identifiers is one row, in seconds | Pseudonymous data may still be personal data: legal must agree what remains | Design-time, always |
-| Crypto-shredding | Encrypt per-user fields with per-user keys; delete the key ([`security`](../security/) section 12) | Erases copies everywhere, including backups | Encrypted columns cannot be filtered or compressed; keys for 10^8–10^9 users | Free-text PII, backups |
+| Crypto-shredding | Encrypt per-user fields with per-user keys; delete the key ([`security`](../security/) section 12) | Erases copies everywhere, including backups | Encrypted columns cannot be filtered or compressed; keys for 10⁸–10⁹ users | Free-text PII, backups |
 
 **Choice: all three bold rows.** Delete the identity row immediately; add `user_sk` to the
 erasure queue, applied daily with deletion vectors to every personal table, bronze change logs

@@ -33,7 +33,7 @@ bill).
 | Which channels: mobile push, in-app inbox, email, SMS, web push, WhatsApp? | Each has different providers, costs, payload limits and failure modes |
 | Who calls us: one product, or a platform for dozens of internal teams? | A platform needs quotas, template ownership and centrally enforced policy |
 | Categories and their latency: security codes, transactional (order shipped), social (someone replied), marketing? | Seconds for a login code; minutes are fine for a digest; marketing is throttled on purpose |
-| Bulk campaigns? To how many users, how fast? | 10^8-recipient bursts are the capacity and isolation problem |
+| Bulk campaigns? To how many users, how fast? | 10⁸-recipient bursts are the capacity and isolation problem |
 | Must notifications respect local time, quiet hours, frequency caps? | Requires per-user scheduling and state |
 | Delivery and open tracking? | Requires a feedback pipeline and an analytics store |
 
@@ -403,7 +403,7 @@ or a redelivered queue job ([`messaging/work_queue.hpp`](../messaging/work_queue
 timeouts) finds the key and skips. Producer-level duplicates are already removed by the
 idempotency key at intake.
 
-**How big is the window?** If a sender crashes once per ~10^7 sends and provider timeouts with
+**How big is the window?** If a sender crashes once per ~10⁷ sends and provider timeouts with
 unknown outcome occur on ~0.1% of requests, at-least-once produces **up to** ~0.1% duplicates
 (a timed-out request that the provider did deliver, then retried). That number, not the crash
 rate, is what to quote and to monitor (duplicate rate per channel from device-side or open

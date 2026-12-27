@@ -201,7 +201,7 @@ waves run out: 1,000 tasks on 400 workers is 2.5 waves, and half a wave still ta
 task-time, so 3 waves are needed and the speed-up is at best 1,000 / 3 = 333 (324 here, not 400).
 With 5% slow machines it bends early: 67x on 100 workers, 182x on 400; backups restore 91x and
 320x. Right, job time jumps as soon as *1%* of machines is slow: with 100 machines at least one is
-slow 1 - 0.99^100 = 63% of the time, and one task that lands on it in the last wave finishes 5x
+slow 1 - 0.99¹⁰⁰ = 63% of the time, and one task that lands on it in the last wave finishes 5x
 late and delays the whole job; backups flatten the curve. The paper saw the same at scale: its 1 TB sort
 took 44% longer with backup tasks disabled.
 
@@ -254,8 +254,8 @@ partitioning sends all of a key's rows to one reducer, a straggler that backup t
 ![Skewed join partition sizes](images/join_skew.svg)
 
 **What to look at:** 50,000 Zipf(1.1) clicks joined over 16 reducers. Zipf(1.1) means that the
-i-th most active user clicks in proportion to 1 / i^1.1, so user 1 has about twice as many clicks
-as user 2 (2^1.1 = 2.1). With plain
+i-th most active user clicks in proportion to $1 / i^{1.1}$, so user 1 has about twice as many clicks
+as user 2 ($2^{1.1} = 2.1$). With plain
 `hash(user_id) mod 16` (red) the biggest reducer gets **11,288** records against a mean of
 **3,188** (max/mean **3.54**): the job runs ~3.5x longer than a balanced one. Salting the 8
 hottest keys 16 ways (blue) cuts the maximum to 6,135 (**1.92**); not 1.0, because the 9th, 10th
@@ -1357,7 +1357,7 @@ Answer each one out loud in under two minutes, then open the answer.
 
     **Follow-up:** Product asks for one day of allowed lateness on a 10-million-key job with
     1-minute windows. What does it cost, and what do you offer instead? — About 1,440 open
-    windows per key: 10^7 x 1,440 x 32 B ≈ 460 GB of state. Offer a short L plus a side output
+    windows per key: 10⁷ x 1,440 x 32 B ≈ 460 GB of state. Offer a short L plus a side output
     feeding a late-data correction job (or the nightly batch) that writes deltas to the same
     table.
 

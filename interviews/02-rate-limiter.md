@@ -464,7 +464,7 @@ points), adaptive limits driven by backend health. Each step is independent and 
 - **Identity before limits:** limits keyed on a client-chosen value (an `X-User-Id` header) are
   bypassable. Key on authenticated identity, API key, or network attributes the client cannot
   forge (the TCP source address as seen by your edge, not `X-Forwarded-For` from the client).
-- **IP keys:** NAT puts thousands of users behind one IPv4 address; IPv6 gives one user 2^64
+- **IP keys:** NAT puts thousands of users behind one IPv4 address; IPv6 gives one user 2⁶⁴
   addresses. Limit IPv4 per /32 with generous limits and IPv6 per /64 (or /56), and prefer
   authenticated keys whenever available.
 - **Credential stuffing:** per-account limits (exact, sliding log), per-IP and per-subnet limits,
