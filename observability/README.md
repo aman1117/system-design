@@ -382,9 +382,9 @@ late (640 of the 718 deltas-of-deltas were 0; one late scrape disturbs three in 
 Values decide everything: repeats cost 1 bit (green, right), so constants and integer gauges
 compress 41x and 23x, counters 5.5x. A gauge with **one decimal** is nearly as bad as noise (56 vs
 60 bits): just as 1/3 = 0.333... never ends in decimal, 0.1 never ends in binary, so 40.3 and 40.4
-differ in almost every mantissa bit. The paper's 1.37 bytes (11 bits, dashed) reflects Facebook's
-integer-heavy production mix. Practical rule: **emit integers** (bytes, milliseconds) and round
-gauges to whole units.
+differ in 23 of the 52 mantissa bits, spread over 45 places. The paper's 1.37 bytes (11 bits,
+dashed) reflects Facebook's integer-heavy production mix. Practical rule: **emit integers** (bytes,
+milliseconds) and round gauges to whole units.
 
 **The rest of a TSDB.** Prometheus' TSDB (like Gorilla and M3DB) adds a write-ahead log, an
 in-memory head of ~2 hours of chunks, immutable 2-hour blocks compacted into larger ones (an

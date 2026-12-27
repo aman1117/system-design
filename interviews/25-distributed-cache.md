@@ -239,7 +239,7 @@ $10!/(3! \times 3! \times 2! \times 2!) = 25{,}200$.
 | `hash mod N` | Node = hash % N | Trivial | Adding one node to 10 moves 91% of keys (a key stays only if hash mod 10 = hash mod 11, 1 time in 11): a fleet-wide cold start | Never for a cache that scales |
 | Ring + vnodes | Tokens on a ring, client walks clockwise | Minimal movement: about $1/(N+1)$ of the keys | Statistical balance; harder to reason about ranges | Memcached clients (ketama) |
 | **Fixed slots** | 16,384 slots, explicit slot → node map | Exact balance by moving slots; resumable migrations; small map | A map to distribute and version | **Our choice** (Redis Cluster model) |
-| Rendezvous / jump hash | Highest-weight node per key / jump function | No tokens to store | Jump needs numbered nodes; both rehash on removal | Static sets, replica selection |
+| Rendezvous / jump hash | Highest-weight node per key / jump function | No tokens to store, minimal movement | Rendezvous tries every node for every key; jump can only add or remove the *last* bucket (taking out a middle one moves most keys) | Small or numbered sets, replica selection |
 
 **Routing.** Smart clients talk to owners directly (no extra hop) and handle `MOVED`/`ASK`
 redirects when their map is stale, exactly the epoch-checked routing in

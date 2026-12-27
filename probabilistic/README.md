@@ -837,11 +837,11 @@ check (`check_similarity`, 200 pairs per point) keeps every point within 4σ.
 
 **SimHash** (Charikar 2002) is the cosine cousin with an 8-byte fingerprint: each feature
 votes ±its weight on each of 64 bits according to its own hash; the fingerprint is the sign of
-each total. Each bit differs with probability $\theta/\pi$ ($\theta$ = angle between feature
+each total. Each bit differs with probability about $\theta/\pi$ ($\theta$ = angle between feature
 vectors): each bit asks on which side of a random plane through the origin a vector lies, and such
-a plane separates two arrows that are $\theta$ apart in $\theta/\pi$ of all directions. So
-near-duplicates differ in a few bits; Google used Hamming distance ≤ 3 (case
-study 13.7). It is 64× smaller than a 128 × 4-byte MinHash.
+a plane separates two arrows that are $\theta$ apart in $\theta/\pi$ of all directions. (The ±1 votes
+only behave like evenly spread directions when a page has many features, as real pages do.) So
+near-duplicates differ in a few bits; Google used Hamming distance ≤ 3 (case study 13.7). It is 64× smaller than a 128 × 4-byte MinHash.
 
 ![MinHash accuracy and SimHash distances](images/similarity.svg)
 
@@ -1134,8 +1134,8 @@ Answer each one out loud in under two minutes, then open the answer.
    <details><summary>Answer</summary>
 
    Minimise $p = (1 - e^{-kn/m})^k$ over $k$. With $u = e^{-kn/m}$, the share of clear bits,
-   $\ln p = -\frac{m}{n} \ln u \cdot \ln(1 - u)$. That is symmetric in $u$ and $1 - u$, so the
-   optimum is $u = 1/2$ (half the bits set): $k = (m/n)\ln 2$ and $p = 2^{-k} = 0.6185^{m/n}$.
+   $\ln p = -\frac{m}{n} \ln u \cdot \ln(1 - u)$. That is symmetric in $u$ and $1 - u$ and has a
+   single lowest point, so the optimum is $u = 1/2$ (half the bits set): $k = (m/n)\ln 2$ and $p = 2^{-k} = 0.6185^{m/n}$.
    Measured at 10 bits per item: 0.85–0.93% for k = 6–8, 9.65% for k = 1.
 
    **Follow-up:** $k^{\ast} = 6.64$ must be an integer; what does rounding cost? — Little for one
