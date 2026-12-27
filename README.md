@@ -31,7 +31,7 @@ Each module README names the lessons it needs.
 | What | How much |
 |---|---|
 | Concept modules, each built from scratch and checked | 19 |
-| C++20 without dependencies | 361 files, ~79k lines |
+| C++20 without dependencies | 362 files, ~79k lines |
 | Check assertions, including negative controls | 816, in 22 module checks, run by CI with GCC, Clang and Visual C++ |
 | Build-mode targets (blank them, rebuild them, get graded) | 99, each proven graded in CI |
 | Figures generated from the simulations | 175 |
