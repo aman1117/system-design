@@ -1,5 +1,6 @@
 #include "common/args.hpp"
 
+#include <cmath>
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
@@ -70,7 +71,7 @@ double Args::real(const std::string& name, double fallback, const std::string& h
     const std::string s = value_of(name, repr(fallback), help);
     char* end = nullptr;
     const double v = std::strtod(s.c_str(), &end);
-    if (s.empty() || *end) fail(name + " needs a number, got '" + s + "'");
+    if (s.empty() || *end || (!std::isfinite(v) && std::isfinite(fallback))) fail(name + " needs a number, got '" + s + "'");
     return v;
 }
 std::string Args::str(const std::string& name, const std::string& fallback, const std::string& help) {

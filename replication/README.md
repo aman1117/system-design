@@ -1056,7 +1056,7 @@ same incarnation, so here, as in memberlist, only the suspect's own refutation c
 
 | Property | Paper's analysis | Measured here |
 |---|---|---|
-| First detection of a crash | $1 / (1 - (1 - \frac{1}{n-1})^{n-1}) \to e/(e-1) \approx 1.58$ periods, independent of $n$ | 1.61 periods at $n = 16$ over 300 crashes (formula 1.55); 1.53–1.61 for $n$ = 8 to 256 in the figure (300 crashes per size) |
+| First detection of a crash | $1 / (1 - (1 - \frac{1}{n-1})^{n-1}) \to e/(e-1) \approx 1.58$ periods, almost independent of $n$ | 1.61 periods at $n = 16$ over 300 crashes (formula 1.55); 1.53–1.61 for $n$ = 8 to 256 in the figure (300 crashes per size) |
 | P(probe of a live member fails), when each message arrives with probability $q$ | $(1 - q^2)(1 - q^4)^k$ | 10% loss, $k = 3$: 0.68% (65 of 9,600) vs 0.77%; $k = 1$: 6.5%; $k = 0$: 19% |
 | Spread of an update to everyone | after $\lambda \ln n$ periods all but $n^{2 - 2\lambda}$ members have it | 2.15 periods at $n = 16$, 4.37 at 128, 5.09 at 256 (figure, 300 crashes per size): +0.68 to +0.96 per doubling, vs $\ln 2 = 0.69$ for $\ln n$, so it grows like $\ln n$ |
 | Messages per member per period | constant (one ping, one ack, on average) | 2.00 at every $n$ from 8 to 256 (all-to-all: $n - 1$) |
@@ -1701,7 +1701,7 @@ Answer each one out loud in under two minutes, then open the answer.
     marks the target Suspect and piggybacks that on its pings and acks. Per-probe false suspicion
     is $(1-q^2)(1-q^4)^k$: 19% with $k = 0$ at 10% loss, 0.77% with $k = 3$. Incarnation numbers
     let a slow member refute: under 10% loss basic SWIM removed 22 of 32 healthy members in 150
-    periods, with suspicion none. Detection ~1.58 periods at any size, spread grows like $\ln n$, 2
+    periods, with suspicion none. Detection ~1.58 periods in every large group (1.55 for 16), spread grows like $\ln n$, 2
     messages per member per period. Costs: removal waits for the suspicion timeout (~16 periods
     at $n = 32$) and views are only weakly consistent.
 
