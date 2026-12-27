@@ -500,12 +500,13 @@ costs LRU ~8 points against the scan-resistant policies. The loop of 1,100 keys 
 cache is LRU's worst case: each key is evicted just before it is needed, so every recency-based
 policy (and ARC and in-cache LFU) scores exactly 0%, while W-TinyLFU's admission filter keeps most
 of the loop resident (86.5%, Belady 90.9%), and S3-FIFO's ghost queue sends returning loop keys
-straight to M (82.1%). On a loop of $n$ keys no policy can exceed $(C-1)/(n-1)$, here $999/1{,}099$
-= 90.9%: one slot is always taken by the key just used, and only the other $C - 1$ can hold keys
-until their next turn. Right, hit ratio per 1,500 requests on the shifting-hot-set trace: at every
-phase change (dotted) all policies dip, but LFU (brown) never recovers, because the previous phases'
-winners hold counts the new hot keys can't beat; it ends ~25 points below the others. ARC and
-S3-FIFO adapt fastest here; W-TinyLFU recovers once its sketch halves.
+straight to M (82.1%). On a loop of $n$ keys no policy that first stores every key it reads can
+exceed $(C-1)/(n-1)$, here $999/1{,}099$ = 90.9%: one slot is always taken by the key just used, and
+only the other $C - 1$ can hold keys until their next turn. Right, hit ratio per 1,500 requests on
+the shifting-hot-set trace: at every phase change (dotted) all policies dip, but LFU (brown) never
+recovers, because the previous phases' winners hold counts the new hot keys can't beat; it ends ~25
+points below the others. ARC and S3-FIFO adapt fastest here; W-TinyLFU recovers once its sketch
+halves.
 
 **How to choose, in practice:** LRU (or CLOCK) for small caches with recency-driven traffic;
 W-TinyLFU or S3-FIFO when you control the cache library and want the best general-purpose hit
@@ -558,11 +559,11 @@ non-stack policies you must simulate each size.
 **3. Che's approximation: a formula, no trace.** Under independent requests, LRU behaves as if every
 key stayed in the cache for exactly $T$ requests after its last access. This **characteristic time**
 $T$ follows from the size. A request is for key $i$ with probability $p_i$, so the chance that key
-$i$ is requested at least once within $T$ requests is $1 - e^{-p_i T}$ (a key that gets one request
-in 1,000, watched for 1,000 requests: $1 - e^{-1}$ = 63%). Add these chances up over all keys and
-you have the expected number of *different* keys within $T$, which must fill the cache. And a
-request hits if its key was also requested within the last $T$, so the hit ratio is the same chance,
-averaged over the keys with their probabilities $p_i$:
+$i$ is requested at least once within $T$ requests is about $1 - e^{-p_i T}$, if $p_i$ is small (a
+key that gets one request in 1,000, watched for 1,000 requests: $1 - e^{-1}$ = 63%). Add these
+chances up over all keys and you have the expected number of *different* keys within $T$, which must
+fill the cache. And a request hits if its key was also requested within the last $T$, so the hit
+ratio is the same chance, averaged over the keys with their probabilities $p_i$:
 
 ```math
 \sum_{i=1}^{N} \left(1 - e^{-p_i T}\right) = C, \qquad h_{\text{LRU}} = \sum_{i=1}^{N} p_i \left(1 - e^{-p_i T}\right)

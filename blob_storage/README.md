@@ -1502,10 +1502,10 @@ Answer each one out loud in under two minutes, then open the answer.
 23. [Staff] Why can random placement lose data almost surely when 1% of nodes fail at once?
     <details><summary>Answer</summary>
 
-    With 10 million random 3-node stripes on 1,000 nodes, almost every triple holds some stripe,
-    so 10 simultaneous failures lose data with P = 0.9993. Copysets (333 fixed groups) give
-    0.00024, at the cost of slower recovery; real systems tune scatter width and failure
-    domains.
+    One random stripe has all 3 nodes among the 10 dead ones of 1,000 with probability
+    $7.2 \times 10^{-7}$ (section 3). That is rare, but there are 10 million stripes: 7.2 are lost on
+    average, and P(at least one) = 0.9993. Copysets (333 fixed groups) give 0.00024, at the cost of
+    slower recovery; real systems tune scatter width and failure domains.
 
     **Follow-up:** Copysets lower the loss probability. Why not scatter width 2 everywhere? — Each
     loss event then loses more (a whole copyset's data at once), and only 2 partners can rebuild a
