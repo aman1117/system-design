@@ -547,7 +547,7 @@ form longer, since they are the most read.
 Durability is a process, not a replication factor. Four fleets run forever:
 
 - **Scrub.** Read every shard, verify its CRC: a mismatch turns the shard into an erasure that the
-  code repairs like a dead disk (`scrub`, `repair` and `_healthy_shards` in
+  code repairs like a dead disk (`scrub`, `repair` and `healthy_shards` in
   [`object_store.hpp`](../blob_storage/object_store.hpp); latent sector errors are a few percent of
   disks, [`blob_storage`](../blob_storage/) section 14). At 20 MB/s per drive a pass takes 14 days;
   an undetected bad shard silently removes one unit of redundancy, so scrub rate is a durability
