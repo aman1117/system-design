@@ -146,8 +146,8 @@ Each module lives in its own folder with:
 
 `./run checks` runs every module's check in learning order, plus a docs check that verifies
 every link, `#anchor`, image, formula, command, answered question and required section.
-`./run tools/mermaid_check` parses every diagram with the real Mermaid parser (needs
-Node.js, the only thing here that is not C++). CI runs all of it on Linux, macOS and Windows
+`./run tools/mermaid_check` parses every diagram with the real Mermaid parser (a JavaScript
+library, so this one tool needs Node.js). CI runs all of it on Linux, macOS and Windows
 on every push (see `.github/workflows/checks.yml`).
 
 ## How to study (a 24-week plan)
