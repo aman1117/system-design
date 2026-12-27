@@ -646,8 +646,10 @@ counts are a navigation aid.
 
 ### 8.1 Multi-stage ranking
 
-BM25 is a cheap first stage. Production search runs a funnel, where
-each stage is ~10x more expensive per document and sees ~10x fewer documents:
+BM25 is a cheap first stage. Production search runs a funnel, where each stage sees ~10x fewer
+documents but may spend 100x more on each, so the last stage usually sets the bill (design
+[`29`](../interviews/29-recommendation-system.md) works one funnel through: 2,000x the cost per item
+on 10x fewer items):
 
 ```mermaid
 flowchart LR

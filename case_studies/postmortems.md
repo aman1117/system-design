@@ -542,9 +542,9 @@ Here: the dependency cascade and why restart was slow.
 | 10:07 | First front-end servers back; only a few hundred per hour could be added (the fleet is many thousands). |
 | 22:23 | Kinesis fully normal (CloudWatch metrics and alarms 22:31; Cognito had recovered at 14:18). |
 
-**Root cause.** Each front-end server kept one thread per other front-end server, so per-host
-threads grew as $O(N)$ and fleet-wide as $O(N^2)$: 100 servers keep 99 threads each, 9,900 in
-total; 200 servers keep 199 each, 39,800 in total. A modest capacity addition crossed the OS limit on
+**Root cause.** Each front-end server kept operating-system threads for every other front-end
+server, so per-host threads grew as $O(N)$ and fleet-wide as $O(N^2)$: with one thread per peer, 100
+servers keep 99 threads each, 9,900 in total; 200 servers keep 199 each, 39,800 in total. A modest capacity addition crossed the OS limit on
 all hosts at once.
 
 **Why it got worse**

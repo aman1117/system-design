@@ -78,15 +78,15 @@ $2^{40} = 1.1 \times 10^{12}$ codes, i.e. $1.1 \times 10^{12} / 36.5 \times 10^9
   per byte $= 1.4$ Gb/s at peak. Trivial.
 - **Click events:** ~200 B each (code, time, IP prefix, UA class, referrer, country): $10^{10} \times 200\ \text{B} = 2$ TB/day $= 730$ TB/year, **40x the link data**.
 - **Cache (the hit ratio follows from the sizing):** clicks are Zipf over links (the $k$-th most
-  popular link gets a share proportional to $1/k$) and skewed to recent ones. Assume ~90% of clicks
+  popular link gets a share proportional to $1/k^{0.86}$) and skewed to recent ones. Assume ~90% of clicks
   go to links created in the last 30 days ($3 \times 10^9$ links) and, within those, the top 20% get
   ~80% of the clicks (80/20). Caching that top 20% costs
   $0.2 \times 3 \times 10^9 \times 300\ \text{B} = 180$ GB and hits $0.9 \times 0.8 = 0.72$ of
   requests (of 100 clicks, 90 go to recent links and 72 of those to the cached fifth); the
   in-process L1 (section 6.3) and the older links that are still hot (LRU keeps what is requested,
   not what is new) lift that to **~75%**. Doubling the cache to 360 GB (the top 40%) adds little.
-  Under this skew the top share $p$ of the links takes $p^{0.139}$ of the clicks (check:
-  $0.2^{0.139} = 0.8$), so the top 40% take $0.4^{0.139} = 0.88$ of the recent clicks and
+  Under this skew the top share $p$ of the links takes about $p^{1-0.86} = p^{0.14}$ of the clicks
+  (check: $0.2^{0.14} = 0.8$), so the top 40% take $0.4^{0.14} = 0.88$ of the recent clicks and
   $0.9 \times 0.88 = 0.79$ of all: only ~5 points more.
 - **Deployment: three regions from year 1.** A 99.99% redirect target for links printed on paper,
   and a redirect hop whose cost is network RTT rather than server time (section 6.2), rule out one

@@ -1051,7 +1051,8 @@ tests (1,000 users per arm per day, 5% conversion):
 ![Peeking inflates false positives](images/peeking.svg)
 
 **What to look at:** left, the false positive rate climbs with every look, simulation on the exact
-curve: daily peeking for 20 days declares a winner in a quarter of experiments that changed nothing.
+curve: daily peeking for 20 days finds a "significant" difference in a quarter of the experiments
+that changed nothing, half of them as a win and half as a loss, so about 1 in 8 would ship as a win.
 The green squares are **Pocock** boundaries found by bisection on the same recursion (2.178 for 2
 looks, 2.413 for 5, 2.555 for 10, matching the published tables), which bring the rate back to ~5%.
 Right, 60 A/A paths: **12 (red) crossed 1.96 on some day** (20%, near the 24.8% expected), and 10

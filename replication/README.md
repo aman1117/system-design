@@ -936,7 +936,8 @@ heartbeats, a threshold on $\varphi$ is an adaptive timeout $\mu + z\sigma$ that
 for itself. Here $z$ is the number of standard deviations above the mean that belongs to the threshold:
 a normal variable is more than 5.61 of them above its mean with probability $10^{-8}$, so $z = 5.61$ for
 $\varphi = 8$. The quiet link in the figure below has $\mu$ = 1,000 ms and $\sigma$ = 4.0 ms, so its
-timeout is 1,000 + 5.61 × 4.0 ≈ 1,023 ms.
+timeout is 1,000 + 5.61 × 4.0 ≈ 1,022 ms (1,023 averaged over the run, because both are learned anew
+at every heartbeat).
 
 ```cpp
 // membership.hpp, PhiAccrual

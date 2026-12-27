@@ -273,14 +273,15 @@ outage. Section 2 showed the stakes: a node loss is +17% database load, an unrep
 | **Owner once + AZ-local near pool of hot keys** | Every key has one owner; each AZ runs a small near pool that caches the hottest keys owned elsewhere, filled on read, TinyLFU admission | Most reads AZ-local; AZ loss costs only the near pools' misses | Two pools, a fan-out for deletes | **Large tenants (our default)** |
 
 **Why "replicate the hot slots" cannot work.** Slots are `hash(key) mod 16,384`, and a good hash
-spreads popular keys uniformly over them: the "hottest" 20% of slots hold ~20% of the reads, not
-80%. Hotness is a property of **keys**, so the AZ-local tier must be key-based: a look-aside **near
-pool** per AZ. A client reading a key owned in its own AZ goes to the owner; otherwise it asks its
-AZ's near pool and, on a miss, reads the owner across the zone and offers the value to the near
-pool. Admission is W-TinyLFU ([`caching/`](../caching/) section 6): a count-min sketch admits the
-key only if it is requested more often than the item it would evict, so one-hit wonders never
-churn the pool. Fills are `set_if_newer` with the owner's version, and CDC deletes go to the owner
-**and** all three near pools, so the stale-set protection of 6.3 covers every copy.
+spreads popular keys over them at random: any 20% of the slots hold ~20% of the reads, and even the
+hottest 20% hold only about a third (32% with Zipf 0.9 over 10 billion keys), not 80%. Hotness is a
+property of **keys**, so the AZ-local tier must be key-based: a look-aside **near pool** per AZ. A
+client reading a key owned in its own AZ goes to the owner; otherwise it asks its AZ's near pool
+and, on a miss, reads the owner across the zone and offers the value to the near pool. Admission is
+W-TinyLFU ([`caching/`](../caching/) section 6): a count-min sketch admits the key only if it is
+requested more often than the item it would evict, so one-hit wonders never churn the pool. Fills
+are `set_if_newer` with the owner's version, and CDC deletes go to the owner **and** all three near
+pools, so the stale-set protection of 6.3 covers every copy.
 
 **Sizing the near pool from the hit-ratio curve.** Each near pool caches only keys owned in the
 other two AZs, 2/3 of the 11 TB. Give it 20% of that: $0.2 \times 7.3 \approx 1.5$ TB = 15 nodes per
