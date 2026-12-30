@@ -2,6 +2,7 @@
 ///
 ///     ./run checks                       all modules, then the docs check
 ///     ./run checks caching consensus docs       just these
+///     ./run checks projects/02-raft-kv          the check of a project
 ///
 /// A module's checks are the programs named *_check in its folder. Each exits non-zero on failure.
 #include <algorithm>
@@ -22,6 +23,14 @@ int main(int argc, char** argv) {
     args.done();
     std::vector<std::string> known = MODULES;
     if (file_exists(repo_path("review/review_check.cpp"))) known.push_back("review");
+    for (const auto& e : fs::directory_iterator(repo_path("projects"))) {  // the projects that have a check
+        if (!e.is_directory()) continue;
+        const std::string project = "projects/" + e.path().filename().string();
+        const fs::directory_iterator files(e.path());
+        if (std::any_of(begin(files), end(files), [](const auto& x) { return x.path().filename().string().ends_with("_check.cpp"); }))
+            known.push_back(project);
+    }
+    std::sort(known.begin() + static_cast<std::ptrdiff_t>(MODULES.size()), known.end());
     known.push_back("docs");
     if (wanted.empty()) wanted = known;
     for (const std::string& m : wanted)

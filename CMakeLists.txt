@@ -55,12 +55,27 @@ foreach(source ${programs})
   set_target_properties(${target} PROPERTIES OUTPUT_NAME ${program}
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/${folder}>")
   if(program MATCHES "_check$" OR folder STREQUAL "tools")
-    if(NOT TARGET checks.${folder})
-      add_custom_target(checks.${folder})  # the checks of one module
-      add_dependencies(checks checks.${folder})
+    string(REPLACE "/" "." group checks.${folder})
+    if(NOT TARGET ${group})
+      add_custom_target(${group})  # the checks of one module
+      add_dependencies(checks ${group})
     endif()
-    add_dependencies(checks.${folder} ${target})
+    add_dependencies(${group} ${target})
   endif()
+  if(folder MATCHES "^projects/" AND program MATCHES "_server$")
+    list(APPEND servers ${target})
+  elseif(folder MATCHES "^projects/")
+    list(APPEND harnesses ${target})
+  endif()
+endforeach()
+# The programs of a project start its servers as separate processes, so the servers must be built too.
+foreach(harness ${harnesses})
+  string(REGEX REPLACE "\\.[^.]*$" "" project ${harness})
+  foreach(server ${servers})
+    if(server MATCHES "^${project}\\.")
+      add_dependencies(${harness} ${server})
+    endif()
+  endforeach()
 endforeach()
 
 # How to compile one program by hand: tools/build_mode grades your own version of a module this way.

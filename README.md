@@ -31,11 +31,11 @@ Each module README names the lessons it needs.
 | What | How much |
 |---|---|
 | Concept modules, each built from scratch and checked | 19 |
-| C++20 without dependencies | 362 files, ~79k lines |
+| C++20 without dependencies | 374 files, ~81k lines |
 | Check assertions, including negative controls | 816, in 22 module checks, run by CI with GCC, Clang and Visual C++ |
 | Build-mode targets (blank them, rebuild them, get graded) | 99, each proven graded in CI |
 | Figures generated from the simulations | 175 |
-| Mermaid diagrams, each parsed in CI | 229 |
+| Mermaid diagrams, each parsed in CI | 230 |
 | Module interview questions, tagged senior/staff/principal, with answers and follow-ups | 517 |
 | Interview design docs at principal depth | 43, with 596 answered follow-ups and variants |
 | Case studies | 151 in the modules, 19 postmortems, 17 end-to-end architectures |

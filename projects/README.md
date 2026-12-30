@@ -19,6 +19,7 @@ that found my stale-read bug, and the fix".
 | File | What it is |
 |------|------------|
 | `README.md` | This page: the rules, what "done" means, the roadmap of eight projects. |
+| [`02-raft-kv/`](02-raft-kv/) | Project 2, started: the test harness is complete, the Raft server is yours to write. |
 | `_template/README.md` | Copy this to start a project: how to run it, the results tables, the write-up skeleton. |
 | `_template/design_doc.md` | The one-page spec you write **before** the code: SLOs, estimates, API, data model, failure modes, rollout. |
 | `_template/failure_log.md` | The running log of every failure found by the load test, the nemesis or the checker. |
@@ -148,6 +149,9 @@ flowchart LR
   store read per hot key per refill.
 
 ### Project 2: Raft-replicated key-value store
+
+**The harness is ready** in [`02-raft-kv/`](02-raft-kv/): real processes, a proxy on every link, the nemesis, recording clients, the judge and the load
+generator, tested against planted bugs. What is missing is the store itself, `raft_server.cpp`. That part is yours.
 
 - **Builds on:** [`../consensus/`](../consensus/) (`raft.hpp` turned into real processes,
   `linearizability.hpp` as the judge), [`../storage_engines/`](../storage_engines/) (a WAL with
@@ -287,14 +291,14 @@ flowchart LR
 
 ## 4. The shared harness (build it once, reuse it everywhere)
 
-Projects 2–7 need the same four tools. Build them in project 2, then copy them forward:
+Projects 2–7 need the same four tools. They are built in [`02-raft-kv/`](02-raft-kv/); copy them forward:
 
-| Tool | What it does | Reference |
+| Tool | What it does | File in `02-raft-kv/` |
 |------|--------------|-----------|
-| Open-loop load generator | Seeded Poisson or bursty schedule; records intended start, latency and outcome per request. | `estimation/queue_sim.hpp` |
-| Nemesis | A TCP proxy per link (drop, delay, partition), kill/restart, an injected clock; seeded schedule, every action logged. | `consensus/raft.hpp` (`Network`) |
-| History recorder | `invoke` / `ok` / `fail` / `info` per operation; an `info` (unknown outcome) op may or may not have happened. | `consensus/linearizability.hpp` (`Op`) |
-| Report | One markdown file per run: config, seed, schedule, latency table, verdict, first failing history. | the `*_check` output format |
+| Open-loop load generator | Seeded Poisson or bursty schedule; records intended start, latency and outcome per request. | `load.hpp` |
+| Nemesis | A TCP proxy per link (drop, delay, partition), kill/restart, an injected clock (not built yet); seeded schedule, every action logged. | `proxy.hpp`, `cluster.hpp`, `nemesis.hpp` |
+| History recorder | `invoke` / `ok` / `fail` / `info` per operation; an `info` (unknown outcome) op may or may not have happened. | `client.hpp` |
+| Report | One markdown file per run: config, seed, schedule, latency table, verdict, first failing history. | `run.cpp` |
 
 ## 5. Why this matters for a principal engineer
 

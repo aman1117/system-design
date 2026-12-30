@@ -9,3 +9,4 @@ compile_commands.json
 # runtime outputs of the programs (logs, data files, temporary stores)
 */out/
 *.bin
+projects/*/out/

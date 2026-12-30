@@ -17,7 +17,7 @@ if ($Name -eq 'checks') {
         $Targets = @('tools.run_checks')
         foreach ($Module in $Rest) {
             if ($Module -eq 'docs') { $Targets += 'tools.docs_check' }
-            elseif (Test-Path $Module) { $Targets += "checks.$Module" }
+            elseif (Test-Path $Module) { $Targets += "checks.$($Module -replace '/', '.')" }
         }
     }
     Build $Targets

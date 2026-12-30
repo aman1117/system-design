@@ -32,7 +32,7 @@ if [ "$name" = checks ]; then
   for module in "$@"; do
     case $module in
       docs) targets="$targets tools.docs_check" ;;
-      *) [ ! -d "$module" ] || targets="$targets checks.$module" ;;
+      *) [ ! -d "$module" ] || targets="$targets checks.$(echo "$module" | tr / .)" ;;
     esac
   done
   build $targets
