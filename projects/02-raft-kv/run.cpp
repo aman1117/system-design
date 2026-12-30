@@ -21,7 +21,7 @@ using namespace raftkv;
 
 namespace {
 
-const std::string OUT = repo_path("projects/02-raft-kv/out");
+const std::string REPORTS = repo_path("projects/02-raft-kv/out");
 
 std::string show(const std::vector<int>& who) {
     std::vector<std::string> names;
@@ -69,11 +69,11 @@ int measure(const Cluster::Options& cluster_options, const std::vector<i64>& rat
         print("{}", row);
         table += row + "\n";
     }
-    write_file(OUT + "/report.md",
+    write_file(REPORTS + "/report.md",
                f("# Load test\n\n{} servers, {} s per rate, seed {}. Latency counts from the time on the schedule.\n\n",
                  cluster_options.nodes, load.seconds, load.seed) +
                    table);
-    print("\nreport: {}", shown_path(OUT + "/report.md"));
+    print("\nreport: {}", shown_path(REPORTS + "/report.md"));
     return 0;
 }
 
@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
     args.done();
 
     RunOptions base;
-    base.cluster = {program_path(server), mode, OUT + "/cluster", nodes, show_output};
+    base.cluster = {program_path(server), mode, REPORTS + "/cluster", nodes, show_output};
     base.seconds = seconds;
     base.clients = clients;
     base.faults.clear();
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
         eprint("--nodes, --runs, --parallel and --seconds must be positive");
         return 2;
     }
-    std::filesystem::create_directories(OUT);
+    std::filesystem::create_directories(REPORTS);
     if (!rates.empty()) {
         LoadOptions load;
         load.seconds = seconds;
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
             table += f("| {} | {} | {} | {} | {} | {:.0f} |\n", o.seed, name(r.verdict), r.done, r.failed, r.unknown,
                        slowest);
             if (r.verdict != TestRun::Correct) {
-                const std::string path = OUT + f("/seed-{}.txt", o.seed);
+                const std::string path = REPORTS + f("/seed-{}.txt", o.seed);
                 write_file(path, story(r, o.seed));
                 print("           {}\n           story: {}", std::string_view(r.why), shown_path(path));
                 bad += f("- seed {}: {}\n", o.seed, r.why);
@@ -179,10 +179,10 @@ int main(int argc, char** argv) {
               "confidence.)",
               runs, std::min(100.0, 300.0 / runs));
     print("\n{}\n{}", std::string_view(summary), good ? "PASSED" : "FAILED");
-    write_file(OUT + "/report.md",
+    write_file(REPORTS + "/report.md",
                f("# Test under faults\n\nServer `{}`{}, {} servers, {} s per run, {} clients, faults: {}.\n\n{}\n\n",
                  server, mode.empty() ? "" : " in mode `" + mode + "`", nodes, seconds, clients, faults, summary) +
                    table + (bad.empty() ? "" : "\n" + bad));
-    print("report: {}", shown_path(OUT + "/report.md"));
+    print("report: {}", shown_path(REPORTS + "/report.md"));
     return good ? 0 : 1;
 }
